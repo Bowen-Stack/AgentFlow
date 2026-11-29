@@ -113,38 +113,45 @@ class Dispatcher:
                 "note": "lease held by another worker",
             }
 
-        dsl = WorkflowDsl.model_validate(req.version_snapshot)
-        if events:
-            state = await rebuild_state_hydrated(req.execution_id, events, self._store)
-            REPLAY_TOTAL.inc()
-            resumed = True
-            # 预算对账：旧执行器已不在，未完成节点重放时会重新 reserve，因此
-            # 清空在途计数后按事件流汇总额重建（§5.6）。不重置会把上一轮残留的
-            # 在途计数带进新执行器，让 checkpoint 的 reconcile 一直空转。
-            await self._budget.reconcile(req.execution_id, state.token_used, reset_inflight=True)
-        else:
-            state = ExecutionState(
-                execution_id=req.execution_id, seed=req.execution_seed or secrets.token_hex(16)
-            )
-            await self._store.put_spec(req.execution_id, req.canonical_dump())
-            await self._event_log.append(
-                req.execution_id,
-                EventType.EXECUTION_CREATED,
-                {
-                    "definitionId": req.definition_id,
-                    "versionId": req.version_id,
-                    "tenantId": req.tenant_id,
-                    "spaceId": req.space_id,
-                    "triggeredBy": req.triggered_by,
-                    "idempotencyKey": req.idempotency_key,
-                    "policy": req.policy.canonical_dump(),
-                    "variablesDigest": _digest(req.initial_variables),
-                    "traceId": req.trace_id,
-                    "executionSeed": state.seed,
-                },
-                apply=state.apply,
-            )
-            resumed = False
+        # AF-06：acquire 后立即 try——后续 DSL 校验、状态重建、事件写入等
+        # 任何失败都必须释放租约，否则租约 TTL 内阻塞接管。
+        try:
+            dsl = WorkflowDsl.model_validate(req.version_snapshot)
+            if events:
+                state = await rebuild_state_hydrated(req.execution_id, events, self._store)
+                REPLAY_TOTAL.inc()
+                resumed = True
+                # 预算对账：旧执行器已不在，未完成节点重放时会重新 reserve，因此
+                # 清空在途计数后按事件流汇总额重建（§5.6）。不重置会把上一轮残留的
+                # 在途计数带进新执行器，让 checkpoint 的 reconcile 一直空转。
+                await self._budget.reconcile(req.execution_id, state.token_used, reset_inflight=True)
+            else:
+                state = ExecutionState(
+                    execution_id=req.execution_id, seed=req.execution_seed or secrets.token_hex(16)
+                )
+                await self._store.put_spec(req.execution_id, req.canonical_dump())
+                await self._event_log.append(
+                    req.execution_id,
+                    EventType.EXECUTION_CREATED,
+                    {
+                        "definitionId": req.definition_id,
+                        "versionId": req.version_id,
+                        "tenantId": req.tenant_id,
+                        "spaceId": req.space_id,
+                        "triggeredBy": req.triggered_by,
+                        "idempotencyKey": req.idempotency_key,
+                        "policy": req.policy.canonical_dump(),
+                        "variablesDigest": _digest(req.initial_variables),
+                        "traceId": req.trace_id,
+                        "executionSeed": state.seed,
+                    },
+                    apply=state.apply,
+                )
+                resumed = False
+        except Exception:
+            # AF-06：准备阶段失败，立即释放租约让其他 worker 接管
+            await lease.release()
+            raise
 
         task = asyncio.create_task(self._run(req, dsl, state, lease))
         self._tasks[req.execution_id] = task

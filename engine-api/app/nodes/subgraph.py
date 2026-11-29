@@ -124,8 +124,8 @@ class SubgraphRunner:
                         {"reason": "BRANCH_NOT_TAKEN_OR_UPSTREAM_SKIPPED"},
                         node_key=key,
                     )
-            await asyncio.gather(
-                *[
+            tasks = [
+                asyncio.create_task(
                     self._runner.run(
                         node=n,
                         dag=dag,
@@ -141,9 +141,19 @@ class SubgraphRunner:
                         variables_override=local_vars,
                         outputs_override=dict(local_outputs),
                     )
-                    for n in ready
-                ]
-            )
+                )
+                for n in ready
+            ]
+            try:
+                results = await asyncio.gather(*tasks, return_exceptions=True)
+            except Exception:
+                for t in tasks:
+                    t.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+            for r in results:
+                if isinstance(r, BaseException) and not isinstance(r, asyncio.CancelledError):
+                    raise r
             # 收集本层完成节点，剥离前缀后供下游以原始 key 引用
             for key in layer:
                 nr = self._state.nodes.get(key)

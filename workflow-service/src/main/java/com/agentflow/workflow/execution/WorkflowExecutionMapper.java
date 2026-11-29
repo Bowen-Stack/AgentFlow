@@ -69,7 +69,7 @@ public interface WorkflowExecutionMapper {
     @Update("UPDATE workflow_execution SET status = #{status}, token_used = #{tokenUsed},"
             + " steps_used = #{stepsUsed}, error_code = #{errorCode}, finished_at = NOW(3)"
             + " WHERE id = #{id}"
-            + " AND status IN ('PENDING','RUNNING','SUSPENDED')")
+            + " AND status IN ('PENDING','RUNNING','SUSPENDED','DISPATCH_UNKNOWN')")
     int markTerminal(@Param("id") String id, @Param("status") String status,
                      @Param("tokenUsed") int tokenUsed, @Param("stepsUsed") int stepsUsed,
                      @Param("errorCode") String errorCode);

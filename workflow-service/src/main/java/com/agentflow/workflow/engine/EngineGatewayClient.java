@@ -9,6 +9,7 @@ import java.util.Optional;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
@@ -90,9 +91,30 @@ public class EngineGatewayClient {
                     .retrieve()
                     .body(new org.springframework.core.ParameterizedTypeReference<>() {
                     });
+        } catch (ResourceAccessException e) {
+            // AF-01：区分「引擎一定没收到」和「引擎可能已收到但响应超时」。
+            // 连接失败（ConnectException/UnknownHostException）→ 引擎没收到 → AGT_UPSTREAM_001
+            // 读超时（SocketTimeoutException 在连接建立后发生）→ 引擎可能已收到 → AGT_UPSTREAM_002
+            if (isReadTimeout(e)) {
+                throw new BusinessException(ErrorCode.AGT_UPSTREAM_002,
+                        "engine dispatch unknown: read timeout, engine may have received");
+            }
+            throw new BusinessException(ErrorCode.AGT_UPSTREAM_001, "engine dispatch failed");
         } catch (RestClientException e) {
             throw new BusinessException(ErrorCode.AGT_UPSTREAM_001, "engine dispatch failed");
         }
+    }
+
+    /** 判断是否为「连接已建立但读取响应超时」——此时引擎可能已写入 ExecutionCreated 事件。 */
+    private static boolean isReadTimeout(ResourceAccessException e) {
+        Throwable cause = e.getCause();
+        while (cause != null) {
+            if (cause instanceof java.net.SocketTimeoutException) {
+                return true;
+            }
+            cause = cause.getCause();
+        }
+        return false;
     }
 
     /**

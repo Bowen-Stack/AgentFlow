@@ -39,7 +39,19 @@ class LoopExecutor:
                     extra_variables={cfg.item_var: item, cfg.index_var: index},
                 )
 
-        results = await asyncio.gather(*[one(i, item) for i, item in enumerate(items)])
+        tasks = [asyncio.create_task(one(i, item)) for i, item in enumerate(items)]
+        try:
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+        except Exception:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        # 如果有任何失败，取第一个真实异常抛出
+        for r in results:
+            if isinstance(r, BaseException) and not isinstance(r, asyncio.CancelledError):
+                raise r
+        results = [r for r in results if not isinstance(r, BaseException)]
 
         output: dict[str, Any] = {"items": results, "count": len(results)}
         if cfg.collect is not None:
