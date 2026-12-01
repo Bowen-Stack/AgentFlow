@@ -6,7 +6,7 @@
     <parent>
         <groupId>com.agentflow</groupId>
         <artifactId>agentflow-parent</artifactId>
-        <version>0.6.0</version>
+        <version>0.6.1</version>
     </parent>
     <artifactId>agent-gateway</artifactId>
 
@@ -14,7 +14,7 @@
         <dependency>
             <groupId>com.agentflow</groupId>
             <artifactId>common</artifactId>
-            <version>0.6.0</version>
+            <version>0.6.1</version>
         </dependency>
         <!-- Gateway MVC 走 Servlet 栈，与其余服务同用 webmvc-api starter -->
         <dependency>
