@@ -25,8 +25,8 @@ cd frontend; npm install; cd ..
   `enforce_admins=true`、线性历史、禁 force push / 删除、`dismiss_stale_reviews=true`、
   要求解决所有 conversation。
 - **审批门槛为 1**：`required_approving_review_count=1`、`require_code_owner_reviews=true`。
-  个人项目由备用账号 `Y-super000` 履行第二人 review 与批准（模拟双人流程）；
-  作者账号不能批准自己的 PR，故合并一律经该备用账号审批。
+  备用账号 `Y-super000` 可提供非作者批准，避免作者账号自批；两个账号由同一维护者控制，
+  因此这只是非作者批准机制，**不构成独立的第二人复核**。
 - 仓库级安全开关**已启用 3 项**：`dependabot_security_updates` / `secret_scanning` /
   `secret_scanning_push_protection`（可用 `gh api repos/ybw0405-study/AgentFlow --jq .security_and_analysis` 反查）。
   `secret_scanning_non_provider_patterns` 与 `secret_scanning_validity_checks` 经 API 提交后
@@ -48,28 +48,15 @@ gh api repos/ybw0405-study/AgentFlow --jq '.security_and_analysis'
 > `contexts` 必须与 PR 上**实际出现的检查名逐字一致**；新增 workflow 时先跑
 > `gh pr checks <PR 号>` 核对，再同步更新分支保护，否则 required check 会永远 pending。
 
-补强审批门槛（**需先有第二个 GitHub 账号**，否则会卡死合并）：
+### 评审边界：非作者批准不等于独立复核
 
-```bash
-gh api -X PATCH \
-  repos/ybw0405-study/AgentFlow/branches/main/protection/required_pull_request_reviews \
-  -H "Accept: application/vnd.github+json" --input - <<'JSON'
-{
-  "dismiss_stale_reviews": true,
-  "require_code_owner_reviews": true,
-  "required_approving_review_count": 1
-}
-JSON
-```
+本仓库由单人维护；`Y-super000` 是同一维护者控制的备用账号。它可以满足非作者批准要求，
+但不能提供独立复核，不能把这种批准描述为「第二人 review」：
 
-### 评审边界：单人仓库无法做到「第二人复核」
-
-**本仓库由单人维护，物理上不存在第二个账号来做独立复核**，不能假装做到了：
-
-- 即便在远端配好 `required_approving_review_count=1` + `require_code_owner_reviews=true`，
-  单人仓库也会变成「自己审自己」或因无人可审而卡死。替代方案：自审 PR +
-  强制检查清单（验证方式 / 回滚方式 / `git diff --check` 输出）+ 延迟合并（留冷却期回看）
-  + 依赖 6 条 CI 全绿作为客观门禁。
+- 备用账号批准与 `required_approving_review_count=1` + `require_code_owner_reviews=true`
+  只保证作者不能直接批准自己的 PR。独立性不足由自审 PR + 强制检查清单
+  （验证方式 / 回滚方式 / `git diff --check` 输出）+ 延迟合并（留冷却期回看）
+  + 全部必需 CI 检查全绿来补偿；这些补偿仍不等同于独立第二人复核。
 - 涉及数据库迁移、鉴权、跨语言契约、审计表结构的 PR 仍必须在描述里写清
   「验证方式 + 回滚方式」并附门禁输出与 `git diff --check` 结果；这是**人工纪律**，
   在分支保护启用前没有机器强制力。
@@ -87,10 +74,12 @@ JSON
 ./scripts/verify-all.ps1
 ```
 
-它等价于 CI 的静态门禁：`mvn verify`（单测 + Checkstyle + ArchUnit）、`ruff check` +
-`ruff format --check` + `pytest`、`tsc` + `eslint` + `vitest` + `build`，外加两条契约检查
-（引擎 OpenAPI 基线 diff、Java 路由静态粗筛）。只改一端时可加
-`-SkipJava` / `-SkipPython` / `-SkipFrontend` / `-SkipContract` 缩短反馈。
+它等价于 CI 的静态门禁：`mvn verify`（单测 + JaCoCo 覆盖率阈值 + Checkstyle + ArchUnit）、
+`ruff check` + `ruff format --check` + `pytest`（分支覆盖率报告与阈值）、`tsc` + `eslint` +
+`vitest --coverage`（V8 覆盖率报告与阈值）+ `build`，外加环境变量契约、引擎 OpenAPI 基线 diff、
+Java 路由静态粗筛。只改一端时可加
+`-SkipJava` / `-SkipPython` / `-SkipFrontend` / `-SkipContract` 缩短反馈；Shell 对应参数为
+`--skip-java` / `--skip-python` / `--skip-frontend` / `--skip-contract`。
 
 ## 契约变更
 

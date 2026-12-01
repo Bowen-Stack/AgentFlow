@@ -105,7 +105,7 @@ curl -fsS http://127.0.0.1:8000/internal/health
 ## 6. 机检产物（真跑时生成）
 
 - Prometheus 快照（每级起止时间戳）；
-- 跨进程 e2e 输出（`drill_e2e_crossprocess.py --execute --report ...`）；
+- 跨进程 e2e 输出：`scripts/drill_e2e_crossprocess.py --execute --definition-id <id> --version-id <id> --access-token <jwt> --internal-token <token> --allow-event-injection --restart-engine --report ...`；仅在可丢弃环境执行，注入只针对本次 drill execution，真实执行中任一阶段缺失或失败都会返回非零。
 - 月度额度跨月压测报表（`drill_loadtest_monthly_quota.py --execute --report ...`）；
 - 故障注入观测（`drill_fault_injection.sh <case> --apply --target ...`）；
 - 本 runbook 第 7 节填写的演练记录。

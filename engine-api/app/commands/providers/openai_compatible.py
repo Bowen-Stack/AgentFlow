@@ -455,9 +455,9 @@ class OpenAICompatibleProvider:
                     detail = f"status={resp.status_code}"
                     return self._failure(code, transient, started, detail)
 
-                parts: list[str] = []
                 deltas: list[str] = []
                 upstream_usage: dict[str, Any] | None = None
+                total_chars = 0
                 async for line in resp.aiter_lines():
                     if not line or not line.startswith("data:"):
                         continue
@@ -466,15 +466,34 @@ class OpenAICompatibleProvider:
                         break
                     try:
                         event = json.loads(chunk)
-                    except ValueError:
-                        # 上游偶发空行/心跳；跳过不中断整段流。
-                        continue
+                    except ValueError as exc:
+                        # Do not include the payload or decoder text in diagnostics: upstream
+                        # data may contain credentials or other sensitive content.
+                        return self._failure(
+                            "LLM-RESPONSE-001",
+                            False,
+                            started,
+                            f"malformed SSE data JSON ({type(exc).__name__})",
+                        )
+                    if not isinstance(event, dict):
+                        return self._failure(
+                            "LLM-RESPONSE-001", False, started, "SSE data is not a JSON object"
+                        )
                     # 末帧可能携带 usage（请求侧需 include_usage=true），与非流式口径对齐。
                     if isinstance(event.get("usage"), dict):
                         upstream_usage = event["usage"]
                     delta = self._extract_delta(event)
                     if delta:
-                        parts.append(delta)
+                        # Enforce the limit before retaining or forwarding any part of
+                        # an over-limit delta. Leaving the context manager closes the stream.
+                        total_chars += len(delta)
+                        if total_chars > self._max_response_chars:
+                            return self._failure(
+                                "LLM-RESPONSE-001",
+                                False,
+                                started,
+                                "content exceeds AF_LLM_MAX_RESPONSE_CHARS",
+                            )
                         deltas.append(delta)
                         # 真实时推送：上游每产出一个 delta 立即回调，不等整段流读完。
                         # 回调内由调用方（llm.py）emit OUTPUT_DELTA 事件；失败不阻断生成。
@@ -490,14 +509,10 @@ class OpenAICompatibleProvider:
         except httpx.HTTPError as exc:
             return self._failure("LLM-UPSTREAM-001", True, started, type(exc).__name__)
 
-        text = "".join(parts).strip()
+        text = "".join(deltas).strip()
         if not text:
             return self._failure(
                 "LLM-RESPONSE-001", False, started, "empty content (stream returned no delta)"
-            )
-        if len(text) > self._max_response_chars:
-            return self._failure(
-                "LLM-RESPONSE-001", False, started, "content exceeds AF_LLM_MAX_RESPONSE_CHARS"
             )
 
         parsed: dict[str, Any] | list[Any] | None = None

@@ -42,7 +42,20 @@ flowchart LR
 
 ## 快速开始
 
-前置：Docker Desktop（`docker info` 可用）；开发模式另需 JDK 17、Node 22、Python 3.13。
+前置：Docker Desktop（`docker info` 可用）；开发模式另需 JDK 17、Maven 3.9+、Node 22、Python 3.13。
+
+宿主机开发模式首次检出后，先准备 Maven、Python 虚拟环境和前端依赖（全容器模式不需要这些本机工具）：
+
+```bash
+python -m venv engine-api/.venv
+engine-api/.venv/bin/python -m pip install -e "./engine-api[dev]"
+cd frontend && npm ci && cd ..
+mvn -version  # 确认 Maven 3.9+ 使用 JDK 17
+```
+
+Windows PowerShell 使用 `python -m venv engine-api/.venv`，随后执行
+`.\engine-api\.venv\Scripts\python.exe -m pip install -e ".\engine-api[dev]"` 与
+`cd frontend; npm ci; cd ..`。完整说明见 [CONTRIBUTING 环境章节](CONTRIBUTING.md#环境)。
 
 ```bash
 # 全容器一条命令（中间件 + 5 服务 + 前端；镜像不在本地时自动从源码构建，无需本机 JDK/Maven）

@@ -1,7 +1,8 @@
 name: Release
 
-# tag 驱动的发布，刻意与 CI 分离（CI 的 push 只看 main，推 tag 不会重跑门禁）。
-# 校验与 DocQA release.yml 对齐：tag 严格 vX.Y.Z 格式、真实存在、--verify-tag、
+# tag 驱动的发布不重复运行完整 CI，但发布前会读取 main 的 required checks，
+# 并逐一确认它们在 tag 指向的 commit 上已完成且 conclusion=success。
+# 校验：tag 严格 vX.Y.Z 格式、真实存在、--verify-tag、
 # tag 指向的 commit 必须是 origin/main 的祖先（git merge-base --is-ancestor）、
 # CHANGELOG 必须有对应版本段；workflow_dispatch 的手工 tag 输入走同一套校验。
 # 另增加 images job：构建多阶段镜像、推送到 GHCR，并把每个镜像的
@@ -35,9 +36,12 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      checks: read
+      statuses: read
     outputs:
       tag: ${{ steps.notes.outputs.tag }}
       version: ${{ steps.notes.outputs.version }}
+      commit: ${{ steps.notes.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,12 +98,87 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "commit=$TAG_COMMIT" >> "$GITHUB_OUTPUT"
           {
             echo '### Release notes preview'
             echo '```'
             cat release-notes.md
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Require every protected-branch check to pass at the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TAG_COMMIT: ${{ steps.notes.outputs.commit }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.request
+
+          repository = os.environ["REPOSITORY"]
+          commit = os.environ["TAG_COMMIT"]
+          token = os.environ["GH_TOKEN"]
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+
+          def get(path):
+              request = urllib.request.Request(
+                  f"https://api.github.com/repos/{repository}/{path}", headers=headers
+              )
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  return json.load(response)
+
+          protection = get("branches/main/protection")
+          required = protection.get("required_status_checks") or {}
+          contexts = list(required.get("contexts") or [])
+          contexts.extend(
+              item["context"] for item in required.get("checks") or []
+              if item.get("context") and item["context"] not in contexts
+          )
+          if not contexts:
+              print("::error::main has no required status checks; refusing to publish.", file=sys.stderr)
+              sys.exit(1)
+
+          runs = []
+          page = 1
+          while True:
+              payload = get(f"commits/{commit}/check-runs?per_page=100&page={page}")
+              batch = payload.get("check_runs") or []
+              runs.extend(batch)
+              if len(batch) < 100:
+                  break
+              page += 1
+          statuses = (get(f"commits/{commit}/status").get("statuses") or [])
+
+          failures = []
+          for context in contexts:
+              matching = [run for run in runs if run.get("name") == context]
+              checks_pass = bool(matching) and all(
+                  run.get("status") == "completed" and run.get("conclusion") == "success"
+                  for run in matching
+              )
+              legacy = next((item for item in statuses if item.get("context") == context), None)
+              legacy_pass = legacy is not None and legacy.get("state") == "success"
+              if checks_pass or legacy_pass:
+                  print(f"PASS {context}: successful at {commit}")
+              else:
+                  detail = [
+                      f"{run.get('status')}/{run.get('conclusion')}" for run in matching
+                  ] or ["missing"]
+                  failures.append(f"{context}: {', '.join(detail)}")
+          if failures:
+              print("::error::Required checks are not green at the tagged commit:", file=sys.stderr)
+              for failure in failures:
+                  print(f" - {failure}", file=sys.stderr)
+              sys.exit(1)
+          print(f"All {len(contexts)} required checks passed at {commit}.")
+          PY
 
       - name: Create the Release
         env:

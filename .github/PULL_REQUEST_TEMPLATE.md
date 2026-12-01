@@ -9,7 +9,7 @@
 - [ ] 仅内部实现，外部行为不变
 - [ ] 接口契约（`docs/openapi/` 基线需同步）
 - [ ] 数据库迁移（新增 `V***__*.sql`，已确认幂等且不修改历史迁移）
-- [ ] 配置项 / 环境变量（README 环境变量表需同步）
+- [ ] 配置项 / 环境变量（`docs/product-guide.md` 环境变量章节与 `ops/env/local.env.example` 需同步，并通过 `python scripts/check_env_contract.py`）
 - [ ] 安全边界（鉴权、租户隔离、脱敏、出网沙箱）
 
 ## 验证方式（必填）
@@ -20,9 +20,9 @@
 ./scripts/verify-all.sh
 ```
 
-- [ ] Java：`mvn verify`（含 Checkstyle 与 ArchUnit）
-- [ ] Python：`ruff check`、`ruff format --check`、`pytest`
-- [ ] 前端：`typecheck`、`lint`、`vitest`、`build`
+- [ ] Java：`mvn verify`（含 JaCoCo 覆盖率阈值、Checkstyle 与 ArchUnit）
+- [ ] Python：`ruff check`、`ruff format --check`、`pytest`（含分支覆盖率阈值）
+- [ ] 前端：`typecheck`、`lint`、`test:coverage`、`build`
 - [ ] 端到端：`pytest e2e`（需先 `scripts/start-dev`）
 - [ ] CI 新增门禁（SBOM / 版本下限 / 配置守卫 / 跨服务 e2e）均已跑绿
 

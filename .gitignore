@@ -11,6 +11,10 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 *.egg-info/
+.coverage
+coverage.xml
+htmlcov/
+coverage/
 
 # --- Node ---
 node_modules/

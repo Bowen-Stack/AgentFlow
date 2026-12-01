@@ -17,6 +17,8 @@ on:
       - "docs/**"
       - "db/mysql/migration/**"
       - ".github/workflows/**"
+      - "engine-api/app/**/*.py"
+      - "**/src/main/resources/application*.yml"
       - "Dockerfile"
       - ".nvmrc"
       - ".python-version"
@@ -41,6 +43,11 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .python-version
+
+      - name: Java / Python 环境变量契约与空用户名语义
+        run: |
+          python scripts/check_env_contract.py
+          python scripts/test_env_contract.py
 
       - name: 安装 PyYAML
         run: python -m pip install --quiet pyyaml

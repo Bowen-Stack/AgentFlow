@@ -18,12 +18,13 @@ run_step() {
   }
 }
 
-SKIP_JAVA=0; SKIP_PYTHON=0; SKIP_FRONTEND=0
+SKIP_JAVA=0; SKIP_PYTHON=0; SKIP_FRONTEND=0; SKIP_CONTRACT=0
 for arg in "$@"; do
   case "$arg" in
     --skip-java) SKIP_JAVA=1 ;;
     --skip-python) SKIP_PYTHON=1 ;;
     --skip-frontend) SKIP_FRONTEND=1 ;;
+    --skip-contract) SKIP_CONTRACT=1 ;;
   esac
 done
 
@@ -49,12 +50,23 @@ if [ "$SKIP_FRONTEND" = 0 ]; then
   (cd "$ROOT/frontend" && timeout "$STEP_TIMEOUT" npm run typecheck) || FAILED+=('frontend-typecheck')
   (cd "$ROOT/frontend" && timeout "$STEP_TIMEOUT" npm run lint) || FAILED+=('frontend-lint')
   # vitest 完成后 worker 可能残留，用 timeout 兜底；vitest 自身仍以退出码判定成败
-  (cd "$ROOT/frontend" && timeout "$STEP_TIMEOUT" npm run test) || {
+  (cd "$ROOT/frontend" && timeout "$STEP_TIMEOUT" npm run test:coverage) || {
     rc=$?
     [ "$rc" -eq 124 ] && echo '    TIMEOUT after vitest (worker residue; results above are authoritative)'
     FAILED+=('frontend-test')
   }
   (cd "$ROOT/frontend" && timeout "$STEP_TIMEOUT" npm run build) || FAILED+=('frontend-build')
+fi
+
+if [ "$SKIP_CONTRACT" = 0 ]; then
+  CONTRACT_PY="$ROOT/engine-api/.venv/Scripts/python.exe"
+  [ -x "$CONTRACT_PY" ] || CONTRACT_PY="$ROOT/engine-api/.venv/bin/python"
+  echo '==> contract: environment + engine OpenAPI + Java routes'
+  (cd "$ROOT" && "$CONTRACT_PY" scripts/check_env_contract.py) || FAILED+=('env-contract')
+  (cd "$ROOT" && "$CONTRACT_PY" scripts/test_env_contract.py) || FAILED+=('env-contract-tests')
+  (cd "$ROOT" && "$CONTRACT_PY" scripts/dump-openapi.py) || FAILED+=('engine-openapi-dump')
+  (cd "$ROOT" && git diff --exit-code -- docs/openapi/engine-api.json) || FAILED+=('engine-openapi-drift')
+  (cd "$ROOT" && "$CONTRACT_PY" scripts/check-java-routes.py) || FAILED+=('java-route-guard')
 fi
 
 echo ''
