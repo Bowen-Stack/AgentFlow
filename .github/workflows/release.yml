@@ -163,10 +163,49 @@ jobs:
                   run.get("status") == "completed" and run.get("conclusion") == "success"
                   for run in matching
               )
+              pass_detail = f"successful at {commit}"
+
+              # dependency-review-action only runs for pull_request events, so its
+              # check is normally skipped on the merge commit's push workflows.
+              # Do not treat that skip as success: require the same check to have
+              # succeeded at the head of the PR that produced this merge commit.
+              if (
+                  not checks_pass
+                  and context == "Dependency Review (PR)"
+                  and matching
+                  and all(
+                      run.get("status") == "completed"
+                      and run.get("conclusion") in ("success", "skipped")
+                      for run in matching
+                  )
+              ):
+                  for pr in get(f"commits/{commit}/pulls"):
+                      if not pr.get("merged_at") or pr.get("merge_commit_sha") != commit:
+                          continue
+                      pr_head = (pr.get("head") or {}).get("sha")
+                      if not pr_head:
+                          continue
+                      pr_runs = (
+                          get(f"commits/{pr_head}/check-runs?per_page=100").get("check_runs")
+                          or []
+                      )
+                      if any(
+                          run.get("name") == context
+                          and run.get("status") == "completed"
+                          and run.get("conclusion") == "success"
+                          for run in pr_runs
+                      ):
+                          checks_pass = True
+                          pass_detail = (
+                              f"successful at PR #{pr['number']} head {pr_head}; "
+                              "merge-commit push run is PR-only and skipped"
+                          )
+                          break
+
               legacy = next((item for item in statuses if item.get("context") == context), None)
               legacy_pass = legacy is not None and legacy.get("state") == "success"
               if checks_pass or legacy_pass:
-                  print(f"PASS {context}: successful at {commit}")
+                  print(f"PASS {context}: {pass_detail}")
               else:
                   detail = [
                       f"{run.get('status')}/{run.get('conclusion')}" for run in matching
