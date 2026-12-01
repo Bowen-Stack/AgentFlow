@@ -1,7 +1,8 @@
 name: Release
 
-# tag 驱动的发布不重复运行完整 CI，但发布前会读取 main 的 required checks，
-# 并逐一确认它们在 tag 指向的 commit 上已完成且 conclusion=success。
+# tag 驱动的发布不重复运行完整 CI，但发布前会逐一确认 main 的 required checks
+# 在 tag 指向的 commit 上已完成且 conclusion=success。检查名单显式固定在下方，
+# 因为 GitHub Actions GITHUB_TOKEN 无权读取 Administration 级的 Branch Protection API。
 # 校验：tag 严格 vX.Y.Z 格式、真实存在、--verify-tag、
 # tag 指向的 commit 必须是 origin/main 的祖先（git merge-base --is-ancestor）、
 # CHANGELOG 必须有对应版本段；workflow_dispatch 的手工 tag 输入走同一套校验。
@@ -134,16 +135,24 @@ jobs:
               with urllib.request.urlopen(request, timeout=30) as response:
                   return json.load(response)
 
-          protection = get("branches/main/protection")
-          required = protection.get("required_status_checks") or {}
-          contexts = list(required.get("contexts") or [])
-          contexts.extend(
-              item["context"] for item in required.get("checks") or []
-              if item.get("context") and item["context"] not in contexts
-          )
-          if not contexts:
-              print("::error::main has no required status checks; refusing to publish.", file=sys.stderr)
-              sys.exit(1)
+          # Keep this list in sync with the required checks on main. Reading
+          # branches/main/protection requires Administration access, which the
+          # workflow's GITHUB_TOKEN deliberately does not have.
+          contexts = [
+              "verify",
+              "engine-openapi",
+              "Java 路由粗筛（秒级，无需起服务）",
+              "最小授权脚本与迁移表集合对账",
+              "SBOM (syft / CycloneDX + SPDX)",
+              "Dependency Review (PR)",
+              "npm audit (prod deps, high)",
+              "CodeQL (java-kotlin)",
+              "CodeQL (javascript-typescript)",
+              "CodeQL (python)",
+              "版本下限矩阵 java 17",
+              "版本下限矩阵 node 22.22.0",
+              "版本下限矩阵 python 3.11",
+          ]
 
           runs = []
           page = 1
