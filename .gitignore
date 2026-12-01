@@ -3,6 +3,7 @@ target/
 dist/
 *.jar
 !gradle-wrapper.jar
+!.mvn/wrapper/maven-wrapper.jar
 
 # --- Python ---
 .venv/
