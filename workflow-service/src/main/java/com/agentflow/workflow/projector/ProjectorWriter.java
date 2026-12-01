@@ -39,6 +39,7 @@ public class ProjectorWriter {
     private final GateApprovers approvers;
     private final int monthlyCallLimit;
     private final long monthlyTokenLimit;
+    private final String projectorKey;
     private final ObjectMapper json = new ObjectMapper();
 
     public ProjectorWriter(WorkflowExecutionMapper executions, NodeExecutionMapper nodes,
@@ -48,7 +49,8 @@ public class ProjectorWriter {
                            GateApprovers approvers,
                            @Value("${agentflow.tenant.monthly-call-limit:10000}") int callLimit,
                            @Value("${agentflow.tenant.monthly-token-limit:50000}")
-                           long tokenLimit) {
+                           long tokenLimit,
+                           @Value("${agentflow.projector.space-id:}") String spaceId) {
         this.executions = executions;
         this.nodes = nodes;
         this.cursors = cursors;
@@ -59,10 +61,12 @@ public class ProjectorWriter {
         this.approvers = approvers;
         this.monthlyCallLimit = callLimit;
         this.monthlyTokenLimit = tokenLimit;
+        // AF-07：游标按 space 分区——分片部署时各 space 有独立游标，互不干扰
+        this.projectorKey = spaceId.isEmpty() ? "engine-events" : "engine-events:" + spaceId;
     }
 
     public long currentCursor() {
-        Long v = cursors.findLastSeq();
+        Long v = cursors.findLastSeq(projectorKey);
         return v == null ? 0L : v;
     }
 
@@ -73,7 +77,7 @@ public class ProjectorWriter {
             project(e);
             maxSeq = Math.max(maxSeq, e.seq());
         }
-        cursors.upsert(maxSeq);
+        cursors.upsert(projectorKey, maxSeq);
         return maxSeq;
     }
 

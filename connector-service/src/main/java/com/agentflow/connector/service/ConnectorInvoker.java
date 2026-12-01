@@ -30,6 +30,10 @@ import java.util.Set;
 import java.util.StringJoiner;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import org.slf4j.Logger;
@@ -58,6 +62,14 @@ public class ConnectorInvoker {
     private static final Duration CACHE_TTL = Duration.ofHours(24);
     /** 幂等执行锁 TTL：足够覆盖一次出网，防同 callId 并发双出网（TOCTOU）。 */
     private static final Duration LOCK_TTL = Duration.ofSeconds(30);
+    /** AF-05：锁续约间隔——TTL 的 1/3，确保长调用期间锁不过期。 */
+    private static final long LOCK_RENEW_INTERVAL_SECONDS = LOCK_TTL.toSeconds() / 3;
+    /** AF-05：锁续约 watchdog——长调用期间定期续约，防止 TTL 到期后同 callId 重复出网。 */
+    private final ScheduledExecutorService lockRenewer = Executors.newScheduledThreadPool(1, r -> {
+        Thread t = new Thread(r, "connector-lock-renewer");
+        t.setDaemon(true);
+        return t;
+    });
     /** 释放锁只在持有者是自己时才删——否则 TTL 过期后被别人拿到，会误删他人锁。 */
     private static final String RELEASE_LOCK_SCRIPT =
             "if redis.call('get', KEYS[1]) == ARGV[1] then "
@@ -760,9 +772,18 @@ public class ConnectorInvoker {
             return InvokeResult.failure("CONN-INFLIGHT", true, elapsed(started));
         }
         try {
-            return doInvoke(cmd, started, cacheKey);
+            // AF-05：启动锁续约 watchdog，防止长调用（最大 600s）期间 30s TTL 到期
+            ScheduledFuture<?> renewTask = lockRenewer.scheduleAtFixedRate(
+                    () -> renewLock(cacheKey, lockToken),
+                    LOCK_RENEW_INTERVAL_SECONDS, LOCK_RENEW_INTERVAL_SECONDS, TimeUnit.SECONDS);
+            try {
+                return doInvoke(cmd, started, cacheKey);
+            } finally {
+                renewTask.cancel(false);
+                releaseLock(cacheKey, lockToken);
+            }
         } finally {
-            releaseLock(cacheKey, lockToken);
+            // 外层 finally 已不需要 releaseLock——内层 finally 已处理
         }
     }
 
@@ -1105,6 +1126,18 @@ public class ConnectorInvoker {
                     List.of(cacheKey + ":lock"), token);
         } catch (Exception e) {
             log.warn("redis lock release failed: {}", e.toString());
+        }
+    }
+
+    /** AF-05：续约锁 TTL——仅当锁值仍是自己的 token 时才续约，防止误续他人锁。 */
+    private void renewLock(String cacheKey, String token) {
+        try {
+            String script = "if redis.call('get', KEYS[1]) == ARGV[1] then "
+                    + "return redis.call('expire', KEYS[1], ARGV[2]) else return 0 end";
+            redis.execute(new DefaultRedisScript<>(script, Long.class),
+                    List.of(cacheKey + ":lock"), token, String.valueOf(LOCK_TTL.toSeconds()));
+        } catch (Exception e) {
+            log.warn("redis lock renew failed: {}", e.toString());
         }
     }
 

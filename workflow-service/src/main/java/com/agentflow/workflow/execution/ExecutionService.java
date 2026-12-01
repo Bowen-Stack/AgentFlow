@@ -230,7 +230,16 @@ public class ExecutionService {
         try {
             dispatch = engine.submitExecution(engineRequest);
         } catch (BusinessException e) {
-            executions.markFailedDispatch(executionId, "FAILED", ErrorCode.AGT_UPSTREAM_001.code());
+            if (ErrorCode.AGT_UPSTREAM_002 == e.errorCode()) {
+                // AF-01：读超时——引擎可能已写入 ExecutionCreated 并正在执行。
+                // 标记 DISPATCH_UNKNOWN 而非 FAILED，由对账任务查询引擎真实状态后决定终态。
+                executions.markFailedDispatch(executionId, "DISPATCH_UNKNOWN", ErrorCode.AGT_UPSTREAM_002.code());
+                audit.publish(AuditMessage.of(tenantId, executionId, userId,
+                        "DISPATCH_UNKNOWN", Map.of("definitionId", definitionId,
+                                "reason", "read timeout, engine may have received")));
+            } else {
+                executions.markFailedDispatch(executionId, "FAILED", ErrorCode.AGT_UPSTREAM_001.code());
+            }
             throw e;
         }
         // 引擎「接受但未派发」（租约被占 / 关停中，或旧版引擎的 202+RUNNING）

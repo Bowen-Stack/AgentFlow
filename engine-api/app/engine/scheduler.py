@@ -165,10 +165,14 @@ class Scheduler:
     ) -> None:
         async with sem:
             await self._check_stop_conditions(execution_id, state, deadline_at, lease)
-            if policy.max_steps is not None and state.steps_used >= policy.max_steps:
-                raise PermanentNodeError(
-                    "EXEC-MAX_STEPS_EXCEEDED", f"max steps {policy.max_steps} exceeded"
-                )
+            # AF-04：预占步数——asyncio 单线程保证 check+increment 之间无 await，
+            # 同层并行节点不能同时通过 max_steps 检查。
+            if policy.max_steps is not None:
+                if state.steps_used >= policy.max_steps:
+                    raise PermanentNodeError(
+                        "EXEC-MAX_STEPS_EXCEEDED", f"max steps {policy.max_steps} exceeded"
+                    )
+                state.steps_used += 1  # 预占，NODE_COMPLETED 不再重复计数
             await self._runner.run(
                 node=dag.nodes[key],
                 dag=dag,
@@ -274,6 +278,11 @@ class Scheduler:
                     # 先把全部异常记进日志再抛首个。
                     for exc in failures:
                         logger.error("parallel branch failed execution=%s: %r", execution_id, exc)
+                    # LeaseLostError 优先级最高：租约丢失意味着另一实例已接管，
+                    # 必须立即停止而非写入普通 FAILED 终态。
+                    for exc in failures:
+                        if isinstance(exc, LeaseLostError):
+                            raise exc
                     raise failures[0]
 
             # 收口只认真正跑成功的 end：分支工作流里 end 可以有多个，

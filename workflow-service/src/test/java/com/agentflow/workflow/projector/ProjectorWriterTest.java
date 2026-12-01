@@ -41,7 +41,7 @@ class ProjectorWriterTest {
     private final NotificationMapper notifications = mock(NotificationMapper.class);
     private final GateApprovers approvers = mock(GateApprovers.class);
     private final ProjectorWriter writer = new ProjectorWriter(executions, nodes, cursors, budgets,
-            budgetSeen, gateTasks, notifications, approvers, 10_000, 50_000L);
+            budgetSeen, gateTasks, notifications, approvers, 10_000, 50_000L, "");
 
     @BeforeEach
     void stubBudgetSeen() {
@@ -56,8 +56,8 @@ class ProjectorWriterTest {
                 String.class, int.class, int.class, String.class);
         Update update = method.getAnnotation(Update.class);
         String sql = String.join(" ", update.value());
-        assertTrue(sql.contains("status IN ('PENDING','RUNNING','SUSPENDED')"),
-                "markTerminal 必须带前置状态条件，否则乱序事件可把终态改回去");
+        assertTrue(sql.contains("status IN ('PENDING','RUNNING','SUSPENDED','DISPATCH_UNKNOWN')"),
+                "markTerminal 必须只允许非终态（含派发结果未知），乱序事件不得覆盖已有终态");
     }
 
     @Test
@@ -85,7 +85,7 @@ class ProjectorWriterTest {
 
     @Test
     void nodeCompletedAccruesTokenUsage() {
-        when(cursors.findLastSeq()).thenReturn(0L);
+        when(cursors.findLastSeq("engine-events")).thenReturn(0L);
 
         writer.writeBatch(List.of(event(1, "NodeCompleted",
                 Map.of("tokenUsed", 120, "outputDigest", "abc", "attempt", 1))));
@@ -95,7 +95,7 @@ class ProjectorWriterTest {
 
     @Test
     void otherEventsDoNotAccrue() {
-        when(cursors.findLastSeq()).thenReturn(0L);
+        when(cursors.findLastSeq("engine-events")).thenReturn(0L);
 
         writer.writeBatch(List.of(
                 event(1, "NodeStarted", Map.of("attempt", 1)),
@@ -106,7 +106,7 @@ class ProjectorWriterTest {
 
     @Test
     void everyCompletedNodeAccruesOnce() {
-        when(cursors.findLastSeq()).thenReturn(0L);
+        when(cursors.findLastSeq("engine-events")).thenReturn(0L);
 
         writer.writeBatch(List.of(
                 event(1, "NodeCompleted", Map.of("tokenUsed", 10)),
@@ -119,14 +119,14 @@ class ProjectorWriterTest {
 
     @Test
     void cursorAdvancesToMaxSeq() {
-        when(cursors.findLastSeq()).thenReturn(0L);
+        when(cursors.findLastSeq("engine-events")).thenReturn(0L);
 
         long next = writer.writeBatch(List.of(
                 event(5, "NodeStarted", Map.of()),
                 event(9, "NodeCompleted", Map.of("tokenUsed", 1))));
 
         assertEquals(9L, next);
-        verify(cursors).upsert(eq(9L));
+        verify(cursors).upsert(eq("engine-events"), eq(9L));
         verify(nodes, times(2)).upsert(any()); // NodeStarted + NodeCompleted 各一行
     }
 
@@ -222,7 +222,7 @@ class ProjectorWriterTest {
     @Test
     void duplicateEventSeqDoesNotAccrueTwice() {
         // 同一事件 seq 被两个副本/重放投影时，INSERT IGNORE 返回 0，不重复计费
-        when(cursors.findLastSeq()).thenReturn(0L);
+        when(cursors.findLastSeq("engine-events")).thenReturn(0L);
         when(budgetSeen.claim(eq(1L), eq("exec-1"))).thenReturn(1, 0); // 首次成功，第二次重复
 
         writer.writeBatch(List.of(event(1, "NodeCompleted", Map.of("tokenUsed", 100))));

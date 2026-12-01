@@ -20,10 +20,9 @@ Write-Host '==> [1/5] 基础设施 (docker compose)'
 docker compose -f (Join-Path $root 'ops/docker-compose.infra.yml') up -d
 if ($LASTEXITCODE -ne 0) { throw 'docker compose up failed — 请先启动 Docker Desktop' }
 
-Write-Host '==> [2/5] 等待 MySQL / RocketMQ 就绪并落地迁移/授权'
-# 不依赖 flyway/grants 容器的退出码：grants 容器在部分机器上因卷挂载路径
-# 解析偏差会拿不到 SQL 而 Exit(1)，死等它的退出码会导致脚本卡住。
-# 改为等健康检查通过，再从宿主机主动重放授权 SQL（幂等）。
+Write-Host '==> [2/5] 等待 MySQL / RocketMQ 就绪并等待 Flyway 迁移和 grants 授权'
+# Flyway 与 grants 都是一次性容器：等待 exited=0；非零退出立即打印尾部日志并终止。
+# 之后的授权 SQL 重放与种子也必须成功，不能把启动失败伪装成就绪。
 function Wait-Healthy([string] $container, [int] $timeoutSec = 180) {
   $limit = (Get-Date).AddSeconds($timeoutSec)
   do {
@@ -32,20 +31,75 @@ function Wait-Healthy([string] $container, [int] $timeoutSec = 180) {
   } until ($state -eq 'healthy' -or (Get-Date) -ge $limit)
   return $state -eq 'healthy'
 }
+
 # broker 必须一起等：workflow-service 启动时会连 namesrv 建 producer，
 # broker 还没起来的话审计消息发不出去（业务侧只记日志，本地就丢审计）。
 foreach ($c in @('agentflow-mysql', 'agentflow-rmq-broker')) {
   if (-not (Wait-Healthy $c)) { throw "$c 未在 3 分钟内 healthy；docker compose logs 查看" }
 }
 
-Write-Host '==> [2.5/5] 授权 + 种子数据（幂等）'
-# 管道必须按 UTF-8 发送字节给 mysql（PS5.1 默认 ASCII 会毁掉中文），并显式声明 utf8mb4
+Write-Host '==> [2.5/5] 等待 Flyway 迁移和 grants 授权完成'
+function Wait-ContainerSuccess([string] $container, [int] $timeoutSec = 180) {
+  $limit = (Get-Date).AddSeconds($timeoutSec)
+  do {
+    $status = docker inspect -f '{{.State.Status}}' $container 2>$null
+    $exitCode = docker inspect -f '{{.State.ExitCode}}' $container 2>$null
+    if ($status -eq 'exited' -and $exitCode -eq '0') { return }
+    if ($exitCode -match '^[1-9][0-9]*$') {
+      docker logs --tail 50 $container 2>&1 | ForEach-Object { Write-Host $_ }
+      throw "$container 执行失败（exit $exitCode）"
+    }
+    Start-Sleep -Seconds 3
+  } while ((Get-Date) -lt $limit)
+  docker logs --tail 50 $container 2>&1 | ForEach-Object { Write-Host $_ }
+  throw "$container 未在 $timeoutSec 秒内成功结束"
+}
+Wait-ContainerSuccess 'agentflow-flyway'
+Wait-ContainerSuccess 'agentflow-grants'
+
+Write-Host '==> [2.6/5] 授权复核 + 种子数据（幂等，任一失败即终止）'
+# 管道必须按 UTF-8 发送字节给 mysql（PS5.1 默认 ASCII 会毁掉中文），并显式声明 utf8mb4。
+# MYSQL_ROOT_PASSWORD 已由 Compose 注入 MySQL 容器；在容器内通过 MYSQL_PWD 使用它，
+# 不把真实密码放到宿主命令行，也不因 PowerShell 展开语法而误传字面量。
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 Get-Content (Join-Path $root 'db/mysql/grants/least-privilege.sql') -Raw -Encoding UTF8 |
-  docker exec -i agentflow-mysql mysql --default-character-set=utf8mb4 -uroot -proot agentflow 2>$null
+  docker exec -i agentflow-mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --default-character-set=utf8mb4 -uroot agentflow'
+if ($LASTEXITCODE -ne 0) { throw 'least-privilege grants 重放失败；请检查上方脱敏数据库错误' }
 Get-Content (Join-Path $root 'scripts/seed-demo.sql') -Raw -Encoding UTF8 |
-  docker exec -i agentflow-mysql mysql --default-character-set=utf8mb4 -uroot -proot agentflow 2>$null
-Write-Host '    grants + seed applied (duplicate key 可忽略)'
+  docker exec -i agentflow-mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --default-character-set=utf8mb4 -uroot agentflow'
+if ($LASTEXITCODE -ne 0) { throw 'seed-demo.sql 执行失败；不会继续启动服务' }
+Write-Host '    grants + seed applied'
+
+# 网关 /health 只探 Redis，不能代表下游。每个 Java 服务、engine 和前端都必须独立就绪。
+function Test-Ready([string] $url) {
+  try {
+    Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop | Out-Null
+    return $true
+  } catch {
+    return $false
+  }
+}
+function Wait-AllServices([string] $frontendUrl) {
+  $pending = @(
+    @{ Name = 'workflow-service';  Url = 'http://127.0.0.1:8084/health' },
+    @{ Name = 'agent-gateway';     Url = 'http://127.0.0.1:8080/health' },
+    @{ Name = 'audit-service';     Url = 'http://127.0.0.1:8086/health' },
+    @{ Name = 'connector-service'; Url = 'http://127.0.0.1:8085/health' },
+    @{ Name = 'engine-api';        Url = 'http://127.0.0.1:8000/internal/health/ready' },
+    @{ Name = 'frontend';          Url = $frontendUrl }
+  )
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  $limit = (Get-Date).AddSeconds(120)
+  while ($pending.Count -gt 0 -and (Get-Date) -lt $limit) {
+    $pending = @($pending | Where-Object { -not (Test-Ready $_.Url) })
+    if ($pending.Count -gt 0) { Start-Sleep -Seconds 2 }
+  }
+  if ($pending.Count -gt 0) {
+    $names = ($pending | ForEach-Object { $_.Name }) -join ', '
+    throw "以下服务未在 120 秒内就绪：$names；请查看 logs/*.log 或 docker compose logs"
+  }
+  Write-Host ("    全部服务就绪（{0:N1}s）" -f $timer.Elapsed.TotalSeconds)
+}
 
 # 真实模型（可选）。显式设置 AF_LLM_* 时直接使用；未设置而其厂商密钥已在环境里时按该厂商派生，
 # 免得每次手工导出。密钥只留在进程环境，不写入仓库与磁盘；两者都没有时引用真实模型的
@@ -72,6 +126,7 @@ if ($Containers) {
   docker compose -f (Join-Path $root 'ops/docker-compose.infra.yml') `
                  -f (Join-Path $root 'ops/docker-compose.app.yml') up -d
   if ($LASTEXITCODE -ne 0) { throw 'docker compose up (app) failed' }
+  Wait-AllServices 'http://127.0.0.1:8081'
   Write-Host '==> 网关 http://127.0.0.1:8080 / 前端 http://127.0.0.1:8081'
   return
 }
@@ -178,42 +233,7 @@ $feProc = Start-Process -FilePath 'cmd.exe' -WorkingDirectory (Join-Path $root '
 $feProc.Id | Out-File -FilePath (Join-Path $logs 'frontend.pid') -Encoding ascii
 
 Write-Host '==> 等待全部服务就绪'
-# 不能只探 gateway：gateway 的 /health 只连带探 Redis，下游 workflow/audit/connector
-# 任意一个启动崩溃时它仍返回 200，旧版脚本会误报「已启动」，登录等接口却 502。
-# 逐个探每个服务自己的 /health（Java 依赖不可用返回 503，engine 有独立 readiness）。
-$healthTargets = @(
-  @{ Name = 'workflow-service';  Url = 'http://127.0.0.1:8084/health' },
-  @{ Name = 'agent-gateway';     Url = 'http://127.0.0.1:8080/health' },
-  @{ Name = 'audit-service';     Url = 'http://127.0.0.1:8086/health' },
-  @{ Name = 'connector-service'; Url = 'http://127.0.0.1:8085/health' },
-  @{ Name = 'engine-api';        Url = 'http://127.0.0.1:8000/internal/health/ready' }
-)
-# 必须带 -UseBasicParsing：Windows PowerShell 5.1 默认走 IE DOM 解析，
-# 非交互模式下一律抛错，探测会永远判不成就绪。
-function Test-Ready([string] $url) {
-  try {
-    Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop | Out-Null
-    return $true
-  } catch {
-    return $false
-  }
-}
-$readyTimer = [Diagnostics.Stopwatch]::StartNew()
-$notReady = @()
-foreach ($t in $healthTargets) {
-  $ok = $false
-  foreach ($i in 1..40) {
-    if (Test-Ready $t.Url) { $ok = $true; break }
-    Start-Sleep -Seconds 2
-  }
-  if (-not $ok) { $notReady += $t.Name }
-}
-if ($notReady.Count -eq 0) {
-  Write-Host ("    全部就绪（{0:N1}s）" -f $readyTimer.Elapsed.TotalSeconds)
-} else {
-  foreach ($n in $notReady) { Write-Warning ("  {0} 未在 80s 内就绪" -f $n) }
-  Write-Warning '部分服务未就绪，登录等功能可能不可用；查看 logs/*.log 中对应服务的启动异常'
-}
+Wait-AllServices 'http://127.0.0.1:5174'
 
 Write-Host ''
 Write-Host 'AgentFlow 已启动：'

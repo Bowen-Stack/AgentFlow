@@ -3,6 +3,7 @@ target/
 dist/
 *.jar
 !gradle-wrapper.jar
+!.mvn/wrapper/maven-wrapper.jar
 
 # --- Python ---
 .venv/
@@ -11,6 +12,10 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 *.egg-info/
+.coverage
+coverage.xml
+htmlcov/
+coverage/
 
 # --- Node ---
 node_modules/

@@ -529,7 +529,6 @@ async def test_stream_skips_reasoning_and_heartbeat_lines():
             b"data: " + reasoning + b"\n\n",
             b": heartbeat\n\n",
             b"data: " + delta + b"\n\n",
-            b"data: not-json\n\n",
             b"data: [DONE]\n\n",
         ]
         return httpx.Response(200, content=b"".join(chunks))
@@ -541,6 +540,97 @@ async def test_stream_skips_reasoning_and_heartbeat_lines():
     assert result.ok is True
     assert result.data["text"] == "正文"
     assert result.extra["deltas"] == ["正文"]
+
+
+async def test_stream_malformed_data_between_valid_frames_is_not_success(caplog):
+    secret_payload = "broken-json-containing-sensitive-upstream-data"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        chunks = [
+            _sse_body(_delta("before")).replace(b"data: [DONE]\n\n", b""),
+            f"data: {secret_payload}\n\n".encode(),
+            _sse_body(_delta("after")),
+        ]
+        return httpx.Response(200, content=b"".join(chunks))
+
+    provider = _provider(handler, stream=True)
+    with caplog.at_level(logging.WARNING, logger="app.commands.providers.openai_compatible"):
+        result = await _complete(provider)
+    await provider.aclose()
+
+    assert result.ok is False
+    assert result.error_code == "LLM-RESPONSE-001"
+    assert result.transient is False
+    assert "malformed SSE data JSON" in caplog.text
+    assert secret_payload not in caplog.text
+
+
+class _TrackingStream(httpx.AsyncByteStream):
+    def __init__(self, chunks: list[bytes]):
+        self.chunks = chunks
+        self.chunks_read = 0
+
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            self.chunks_read += 1
+            yield chunk
+
+
+async def test_stream_limit_stops_consumption_and_never_forwards_over_limit_delta():
+    chunks = [(_sse_body(_delta("abc"))).replace(b"data: [DONE]\n\n", b"") for _ in range(1)]
+    chunks.extend(
+        [
+            (_sse_body(_delta("def"))).replace(b"data: [DONE]\n\n", b""),
+            _sse_body(_delta("must-not-be-read")),
+        ]
+    )
+    stream = _TrackingStream(chunks)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=stream)
+
+    forwarded: list[str] = []
+
+    async def on_delta(text: str) -> None:
+        forwarded.append(text)
+
+    provider = _provider(handler, stream=True, max_response_chars=5)
+    result = await _complete(provider, on_delta=on_delta)
+    await provider.aclose()
+
+    assert result.ok is False
+    assert result.error_code == "LLM-RESPONSE-001"
+    assert forwarded == ["abc"]
+    assert stream.chunks_read == 2
+
+
+async def test_stream_limit_bounds_sustained_small_deltas():
+    stream = _TrackingStream(
+        [(_sse_body(_delta("x"))).replace(b"data: [DONE]\n\n", b"") for _ in range(20)]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=stream)
+
+    provider = _provider(handler, stream=True, max_response_chars=5)
+    result = await _complete(provider)
+    await provider.aclose()
+
+    assert result.ok is False
+    assert result.error_code == "LLM-RESPONSE-001"
+    assert stream.chunks_read == 6
+
+
+async def test_stream_non_object_data_is_permanent_error():
+    provider = _provider(
+        lambda request: httpx.Response(200, content=b"data: []\n\ndata: [DONE]\n\n"),
+        stream=True,
+    )
+    result = await _complete(provider)
+    await provider.aclose()
+
+    assert result.ok is False
+    assert result.error_code == "LLM-RESPONSE-001"
 
 
 async def test_stream_empty_result_is_permanent_error():

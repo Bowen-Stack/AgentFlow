@@ -33,15 +33,19 @@ if (-not $SkipFrontend) {
   if (-not (Test-Path 'node_modules')) { npm ci }
   npm run typecheck; if ($LASTEXITCODE -ne 0) { $failed += 'frontend-typecheck' }
   npm run lint;      if ($LASTEXITCODE -ne 0) { $failed += 'frontend-lint' }
-  npm run test;      if ($LASTEXITCODE -ne 0) { $failed += 'frontend-test' }
+  npm run test:coverage; if ($LASTEXITCODE -ne 0) { $failed += 'frontend-test' }
   npm run build;     if ($LASTEXITCODE -ne 0) { $failed += 'frontend-build' }
   Pop-Location
 }
 
 if (-not $SkipContract) {
-  Write-Host '==> contract: engine OpenAPI 基线 + Java 路由粗筛'
+  Write-Host '==> contract: environment + engine OpenAPI 基线 + Java 路由粗筛'
   Push-Location $root
   $py = Join-Path $root 'engine-api/.venv/Scripts/python.exe'
+  & $py 'scripts/check_env_contract.py'
+  if ($LASTEXITCODE -ne 0) { $failed += 'env-contract' }
+  & $py 'scripts/test_env_contract.py'
+  if ($LASTEXITCODE -ne 0) { $failed += 'env-contract-tests' }
   & $py 'scripts/dump-openapi.py' | Out-Null
   if ($LASTEXITCODE -ne 0) { $failed += 'engine-openapi-dump' }
   git diff --exit-code -- docs/openapi/engine-api.json

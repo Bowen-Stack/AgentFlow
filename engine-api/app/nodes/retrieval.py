@@ -7,6 +7,7 @@ hybrid（两路 RRF 融合）。vector/hybrid 采用查询触发懒索引：按 
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import time
 from typing import Any, Protocol
@@ -57,7 +58,13 @@ def build_context(results: list[dict[str, Any]]) -> str:
         header = f"[{index}] 《{title}》 片段 {int(ordinal) + 1}（相关度 {float(score):.2f}）"
         block = f"{header}\n{content}"
         if used + len(block) > MAX_CONTEXT_CHARS:
-            break
+            # AF-08：当前块超限时尝试截断而非直接 break——后续小块可能仍放得下
+            remaining = MAX_CONTEXT_CHARS - used
+            if remaining > len(header) + 10:  # 至少留 header + 少量内容
+                truncated = block[:remaining]
+                parts.append(truncated)
+                used += len(truncated)
+            continue  # 尝试后续小块而非直接退出
         parts.append(block)
         used += len(block)
     return "\n\n".join(parts)
@@ -87,6 +94,8 @@ class RetrievalExecutor:
         self._reranker = reranker
         self._rerank_timeout_s = rerank_timeout_s
         self._rerank_candidate_factor = max(1, rerank_candidate_factor)
+        # AF-09：per-tenant 锁串行化懒索引构建，防止并发 embed/upsert 导致的不一致
+        self._index_locks: dict[str, asyncio.Lock] = {}
 
     async def aclose(self) -> None:
         closer = getattr(self._client, "aclose", None)
@@ -102,39 +111,49 @@ class RetrievalExecutor:
     async def _ensure_index(
         self, tenant_id: str, kb_ids: list[str], chunks: list[dict[str, Any]], trace_id: str
     ) -> dict[str, int]:
-        hashes = {str(c.get("chunkId")): _content_hash(str(c.get("content") or "")) for c in chunks}
-        indexed = await self._vector_store.indexed_hashes(tenant_id, kb_ids, self._embedding.model)
-        stale = [cid for cid in indexed if cid not in hashes]
-        if stale:
-            await self._vector_store.delete_stale(
-                tenant_id, kb_ids, self._embedding.model, set(hashes)
+        # AF-09：per-tenant 锁串行化——同一 tenant 的索引构建互斥，
+        # 防止并发请求同时 embed/upsert 导致的重复写入和版本混乱。
+        lock = self._index_locks.setdefault(tenant_id, asyncio.Lock())
+        async with lock:
+            hashes = {
+                str(c.get("chunkId")): _content_hash(str(c.get("content") or "")) for c in chunks
+            }
+            indexed = await self._vector_store.indexed_hashes(
+                tenant_id, kb_ids, self._embedding.model
             )
-        todo = [
-            c for c in chunks if indexed.get(str(c.get("chunkId"))) != hashes[str(c.get("chunkId"))]
-        ]
-        embedded = 0
-        for start in range(0, len(todo), _EMBED_BATCH):
-            batch = todo[start : start + _EMBED_BATCH]
-            vectors = await self._embedding.embed(
-                [str(c.get("content") or "") for c in batch], timeout_s=10.0
-            )
-            rows = []
-            for chunk, vector in zip(batch, vectors, strict=True):
-                rows.append(
-                    {
-                        "chunkId": str(chunk.get("chunkId")),
-                        "kbId": str(chunk.get("kbId")),
-                        "documentId": str(chunk.get("documentId")),
-                        "documentTitle": str(chunk.get("documentTitle") or "文档"),
-                        "ordinal": int(chunk.get("ordinal") or 0),
-                        "content": str(chunk.get("content") or ""),
-                        "contentHash": hashes[str(chunk.get("chunkId"))],
-                        "embedding": vector,
-                    }
+            stale = [cid for cid in indexed if cid not in hashes]
+            if stale:
+                await self._vector_store.delete_stale(
+                    tenant_id, kb_ids, self._embedding.model, set(hashes)
                 )
-            await self._vector_store.upsert(tenant_id, self._embedding.model, rows)
-            embedded += len(rows)
-        return {"embedded": embedded, "cached": len(chunks) - embedded, "deleted": len(stale)}
+            todo = [
+                c
+                for c in chunks
+                if indexed.get(str(c.get("chunkId"))) != hashes[str(c.get("chunkId"))]
+            ]
+            embedded = 0
+            for start in range(0, len(todo), _EMBED_BATCH):
+                batch = todo[start : start + _EMBED_BATCH]
+                vectors = await self._embedding.embed(
+                    [str(c.get("content") or "") for c in batch], timeout_s=10.0
+                )
+                rows = []
+                for chunk, vector in zip(batch, vectors, strict=True):
+                    rows.append(
+                        {
+                            "chunkId": str(chunk.get("chunkId")),
+                            "kbId": str(chunk.get("kbId")),
+                            "documentId": str(chunk.get("documentId")),
+                            "documentTitle": str(chunk.get("documentTitle") or "文档"),
+                            "ordinal": int(chunk.get("ordinal") or 0),
+                            "content": str(chunk.get("content") or ""),
+                            "contentHash": hashes[str(chunk.get("chunkId"))],
+                            "embedding": vector,
+                        }
+                    )
+                await self._vector_store.upsert(tenant_id, self._embedding.model, rows)
+                embedded += len(rows)
+            return {"embedded": embedded, "cached": len(chunks) - embedded, "deleted": len(stale)}
 
     async def execute(self, node: RetrievalNode, ctx: NodeContext) -> NodeResult:
         if self._client is None:

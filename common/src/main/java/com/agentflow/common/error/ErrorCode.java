@@ -21,6 +21,7 @@ public enum ErrorCode {
     AGT_AUTH_001("AGT-AUTH-001", HttpStatus.UNAUTHORIZED, "auth", "未认证"),
     AGT_RATE_LIMIT_001("AGT-RATE_LIMIT-001", HttpStatus.TOO_MANY_REQUESTS, "rate-limit", "触发限流"),
     AGT_UPSTREAM_001("AGT-UPSTREAM-001", HttpStatus.BAD_GATEWAY, "upstream", "执行引擎暂不可用"),
+    AGT_UPSTREAM_002("AGT-UPSTREAM-002", HttpStatus.BAD_GATEWAY, "dispatch-unknown", "派发状态未知，引擎可能已接收"),
     AGT_UPSTREAM_003("AGT-UPSTREAM-003", HttpStatus.SERVICE_UNAVAILABLE, "kill-switch", "AI 能力已被管理员关闭"),
 
     WF_NOT_FOUND_001("WF-NOT_FOUND-001", HttpStatus.NOT_FOUND, "not-found", "资源不存在"),

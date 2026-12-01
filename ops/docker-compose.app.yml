@@ -1,8 +1,9 @@
 # AgentFlow 应用层（全容器交付）。与 infra 叠加启动：
 # AF_CONTAINERS=1 scripts/start-dev.sh # 推荐：脚本注入 env 并预建 topic
 # docker compose -f ops/docker-compose.infra.yml -f ops/docker-compose.app.yml up -d
-# 直接 compose 时进程环境需自带 AF_* （密钥类），或先复制 ops/env/local.env.example
-# 为 ops/env/local.env 填写后经 env_file 注入（required: false，缺文件不报错）。
+# 直接 compose 时进程环境需自带 AF_*（密钥类）。可先从 ops/env/local.env.example
+# 复制为 ops/env/local.env，再由调用者显式加载（例如 Bash 的 `set -a; . ops/env/local.env; set +a`）。
+# 本文件不使用 env_file，避免 Compose 对凭据中的 $ 做二次插值；仅复制 local.env 不会自动生效。
 #
 # image 为 GHCR 制品名（release 推送）；同时声明 build，镜像不在本地时从源码构建，
 # 私有 package 或未登录 GHCR 的克隆者也能一条命令起全栈。

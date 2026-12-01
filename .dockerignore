@@ -9,6 +9,31 @@
 **/dist
 **/__pycache__
 **/*.pyc
+# Local environment files and credentials must never enter a build context.
+.env
+.env.*
+**/.env
+**/.env.*
+ops/env/local.env
+ops/env/*.env
+!ops/env/local.env.example
+
+# Local agent/tool configuration and generated state are not build inputs.
+.agents
+.claude
+.codex
+.impeccable
+.qoder
+**/.agents
+**/.claude
+**/.codex
+**/.impeccable
+**/.qoder
+
 logs
 .artifacts
 ops/backup
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx

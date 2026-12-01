@@ -25,7 +25,15 @@ jobs:
           distribution: temurin
           java-version: '17' # 与根目录 .java-version / pom.xml <java.version> 一致
           cache: maven
-      - name: mvnw verify (tests + checkstyle + ArchUnit)
-        # 用仓库内 Maven wrapper（.mvn/wrapper/maven-wrapper.properties 固定版本），
-        # 不依赖 runner 预装的 mvn 版本；与 DocQA 统一使用 ubuntu-latest。
+      - name: mvnw verify (tests + coverage thresholds + checkstyle + ArchUnit)
+        id: java-verify
+        # JaCoCo prepare-agent/report/check 在 verify 中采集覆盖率并执行基线阈值。
         run: bash ./mvnw -B -ntp verify
+      - name: Upload JaCoCo reports
+        if: ${{ always() && steps.java-verify.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: java-coverage
+          path: '**/target/site/jacoco/'
+          if-no-files-found: error
+          retention-days: 14

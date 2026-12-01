@@ -53,7 +53,7 @@
       "sideEffectCount": 1,
       "skipped": [],
       "status": "SUCCEEDED",
-      "stepsUsed": 5,
+      "stepsUsed": 3,
       "tokenUsed": 33
     },
     "condition-high": {
@@ -308,7 +308,7 @@
       "retryDelays": [],
       "skipped": [],
       "status": "SUCCEEDED",
-      "stepsUsed": 7,
+      "stepsUsed": 3,
       "tokenUsed": 0
     },
     "retry-backoff": {
@@ -381,7 +381,7 @@
       ],
       "skipped": [],
       "status": "FAILED",
-      "stepsUsed": 1,
+      "stepsUsed": 2,
       "tokenUsed": 0
     },
     "tool-no-retry": {
@@ -409,7 +409,7 @@
       "retryDelays": [],
       "skipped": [],
       "status": "FAILED",
-      "stepsUsed": 1,
+      "stepsUsed": 2,
       "tokenUsed": 0
     }
   },

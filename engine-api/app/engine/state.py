@@ -101,7 +101,7 @@ class ExecutionState:
                 nr.output = p.get("output")
                 nr.token_used += p.get("tokenUsed", 0)
                 self.token_used += p.get("tokenUsed", 0)
-                self.steps_used += 1
+                # AF-04：steps_used 已在 Scheduler._run_one 预占，此处不再重复计数
             elif et == EventType.NODE_FAILED:
                 nr.status = "FAILED"
                 nr.error_code = p.get("errorCode")
