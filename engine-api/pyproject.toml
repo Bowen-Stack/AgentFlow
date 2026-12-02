@@ -1,6 +1,6 @@
 [project]
 name = "agentflow-engine"
-version = "0.6.1"
+version = "0.6.2"
 description = "AgentFlow execution engine (data plane)"
 requires-python = ">=3.11"
 dependencies = [
