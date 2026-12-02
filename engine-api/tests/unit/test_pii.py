@@ -34,6 +34,12 @@ def test_email_masked_first_in_category_order():
     assert r.count == 2
 
 
+def test_email_domain_uses_unambiguous_labels():
+    assert mask_text("联系 user@mail.example.com").masked == "联系 [EMAIL]"
+    assert not contains_pii("user@example..com")
+    assert not contains_pii(f"{'a' * 65}@example.com")
+
+
 def test_fullwidth_digits_normalized():
     r = mask_text("电话１３８１２３４５６７８")  # 全角数字
     assert "[PHONE]" in r.masked
