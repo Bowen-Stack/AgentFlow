@@ -1,67 +1,101 @@
 /* ============================================================
-   AgentFlow · 瑞士精密仪器（Swiss Precision）设计令牌
-   暖纸底 + 克莱因蓝 + 发丝线网格 + 等宽仪表标注。
+   AgentFlow · 模块即章节（Acetate Tab Manual）设计令牌
+   奶油底 + 模块全饱和色卡 + 奶白醋酸页 + 打孔 + 硬 1px 投影。
    本文件是唯一允许写原始色值的地方，其余文件只引用变量。
-   状态色仅三种：强调蓝（进行中/焦点）、砖红（失败/危险）、中性墨（完成）。
-   禁止绿色（任何色值、任何语义）。
+   模块色只做分区与强调；状态色：青（运行）/ 群青（待审批）/ 朱红（失败勘误）/ 墨（就绪）。
+   无绿。动效统一 90ms steps(2) 两帧铰接，全局无缓动曲线。
    ============================================================ */
 
 :root {
-  /* 纸面阶：页面是暖纸，卡片是更浅的描图纸，输入控件是纯白 */
-  --af-bg: #F4F3EF;
-  --af-panel: #FBFAF7;
+  /* 纸面阶：页面是奶油底，醋酸页是近白半透明，输入控件是纯白 */
+  --af-bg: #F7F3E8;
+  --af-panel: #FFFFFF;
   --af-surface: #FFFFFF;
-  --af-raised: #EAE8E1;
+  --af-raised: #EFEADC;
 
-  /* 描边：1px 发丝线，强描边只给框架与表头 */
-  --af-border: rgba(22, 21, 15, 0.14);
-  --af-border-strong: rgba(22, 21, 15, 0.26);
+  /* 奶白醋酸页：内容浮于模块分隔卡之上；落地时解到固定亮度带保正文对比 */
+  --af-leaf: rgba(255, 255, 255, 0.93);
+  --af-leaf-opaque: #FDFCF8;
 
-  /* 文字：墨色、次级墨、仪器刻度 */
-  --af-text: #16150F;
-  --af-text-dim: rgba(22, 21, 15, 0.62);
-  --af-text-faint: rgba(22, 21, 15, 0.42);
+  /* 描边：墨色发丝线，强描边给框架与表头 */
+  --af-border: rgba(26, 26, 26, 0.16);
+  --af-border-strong: rgba(26, 26, 26, 0.42);
+  --af-ink: #1A1A1A;
 
-  /* 唯一强调色：克莱因蓝 */
-  --af-accent: #002FA7;
-  --af-accent-hover: #1A44C0;
-  --af-accent-dim: rgba(0, 47, 167, 0.08);
-  --af-accent-border: rgba(0, 47, 167, 0.32);
+  /* 文字：墨色、次级墨、刻度 */
+  --af-text: #1A1A1A;
+  --af-text-dim: rgba(26, 26, 26, 0.68);
+  --af-text-faint: rgba(26, 26, 26, 0.46);
 
-  /* 失败/危险：印版砖红 */
-  --af-danger: #D93A25;
-  --af-danger-dim: rgba(217, 58, 37, 0.09);
+  /* 通用强调（链接 / 焦点 / 待审批）：群青 */
+  --af-accent: #2456C4;
+  --af-accent-hover: #1B439C;
+  --af-accent-dim: rgba(36, 86, 196, 0.08);
+  --af-accent-border: rgba(36, 86, 196, 0.32);
 
-  /* 中性/完成 */
+  /* 主操作色：铬黄（全局主按钮，墨字） */
+  --af-primary: #F5C400;
+  --af-primary-hover: #E3B600;
+
+  /* 模块色卡：每个模块一张全饱和分隔卡 */
+  --af-mod-workflow: #F5C400;   /* 工作流 · 铬黄 */
+  --af-mod-execution: #E8622C;  /* 执行 · 氧化橙 */
+  --af-mod-governance: #2456C4; /* 治理审批 · 群青 */
+  --af-mod-connector: #0E8F8B;  /* 连接器 · 青 */
+  --af-mod-eval: #7A4FBF;       /* 评测 · 紫 */
+  --af-mod-usage: #9C5A3C;      /* 用量 · 赭 */
+  --af-mod-knowledge: #0E8F8B;  /* 知识库 · 青（与连接器同族） */
+  --af-mod-admin: #1A1A1A;      /* 管理 · 墨 */
+
+  /* 当前模块色：由 App 壳按路由覆写，驱动分隔卡 / 标签 / 边栏标题 */
+  --af-module: var(--af-mod-workflow);
+
+  /* 失败 / 危险：朱红勘误 */
+  --af-danger: #D93A2B;
+  --af-danger-dim: rgba(217, 58, 43, 0.09);
+
+  /* 运行 / 成功：青（非绿） */
+  --af-run: #0E8F8B;
+  --af-run-dim: rgba(14, 143, 139, 0.08);
+
+  /* 中性 / 就绪 */
   --af-neutral: #6E6C63;
 
-  /* 节点分类色：只用于画布节点标题栏细条与端口圆点，不参与状态表达。 */
-  --af-node-control: #B9761F;
+  /* 节点分类色：画布节点标题栏细条与端口圆点，不参与状态表达 */
+  --af-node-control: #9C5A3C;
 
-  /* 字体：展示体 Space Grotesk，正文 Inter，标注 JetBrains Mono */
-  --af-font: 'Inter', 'Noto Sans SC', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  --af-font-display: 'Space Grotesk', 'Inter', 'Noto Sans SC', 'Segoe UI', sans-serif;
+  /* 字体：浓缩标题 Roboto Condensed，衬线正文 Source Serif 4，数据 JetBrains Mono */
+  --af-font: 'Source Serif 4', 'Noto Serif SC', Georgia, 'Songti SC', serif;
+  --af-font-display: 'Roboto Condensed', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   --af-font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
   --af-mono: var(--af-font-mono);
 
-  /* 几何：3/4px 小圆角，保持直角的制图感 */
-  --af-radius: 4px;
-  --af-radius-sm: 3px;
+  /* 几何：硬直角为主，标签页左侧圆角 */
+  --af-radius: 2px;
+  --af-radius-sm: 2px;
+  --af-radius-tab: 10px;
 
-  /* 网格与遮罩：48px 制图网格 */
-  --af-grid-line: rgba(22, 21, 15, 0.045);
-  --af-backdrop: rgba(22, 21, 15, 0.42);
+  /* 遮罩（无制图网格，奶油底平涂） */
+  --af-grid-line: transparent;
+  --af-backdrop: rgba(26, 26, 26, 0.42);
 
-  /* 反色面板（终端 / 指标带）里的可读前景与分隔线 */
-  --af-on-dark-dim: rgba(244, 243, 239, 0.55);
-  --af-on-dark-line: rgba(244, 243, 239, 0.16);
-  --af-accent-on-dark: #7DA2FF;
+  /* 反色面板里的可读前景与分隔线 */
+  --af-on-dark-dim: rgba(247, 243, 232, 0.62);
+  --af-on-dark-line: rgba(247, 243, 232, 0.18);
+  --af-accent-on-dark: #8FB0FF;
   --af-danger-on-dark: #FF8A70;
 
-  /* 硬投影：像图纸叠在台面上，不用柔光 */
-  --af-shadow: 5px 5px 0 rgba(22, 21, 15, 0.07);
-  --af-shadow-accent: 5px 5px 0 rgba(0, 47, 167, 0.10);
+  /* 硬投影：醋酸页叠在分隔卡上，不用柔光 */
+  --af-shadow: 2px 2px 0 rgba(26, 26, 26, 0.15);
+  --af-shadow-hard: 2px 2px 0 #1A1A1A;
+  --af-shadow-leaf: 1px 0 0 #1A1A1A, 8px 8px 0 rgba(26, 26, 26, 0.10);
+  --af-shadow-accent: 2px 2px 0 rgba(36, 86, 196, 0.18);
+  --af-shadow-board: 6px 6px 0 rgba(26, 26, 26, 0.18);
+  --af-tint-primary: rgba(245, 196, 0, 0.16);
+  --af-on-danger: rgba(255, 255, 255, 0.8);
+  --af-punch-ring: rgba(26, 26, 26, 0.5);
+  --af-punch-inner: rgba(26, 26, 26, 0.25);
 
-  /* 动效：短促、ease-out、只反馈状态 */
-  --af-motion: 150ms ease-out;
+  /* 动效：90ms 两帧铰接，无缓动 */
+  --af-motion: 90ms steps(2, end);
 }

@@ -1,9 +1,10 @@
 @import './tokens.css';
 
 /* ============================================================
-   瑞士精密仪器 · 全局样式
-   纸面用 48px 制图网格，所有层级靠发丝线与纸色差表达；
-   主按钮为实心克莱因蓝，卡片保持平坦，只有「图纸」类容器用硬投影。
+   模块即章节 · 全局样式
+   奶油底平涂（无制图网格）；模块=全饱和分隔卡，内容=奶白醋酸页；
+   主按钮为铬黄实块墨字硬投影；层级靠墨色发丝线与硬投影表达。
+   动效统一 90ms steps(2) 两帧铰接，全局无缓动曲线。
    ============================================================ */
 
 * {
@@ -19,20 +20,16 @@ body,
 
 body {
   background-color: var(--af-bg);
-  background-image:
-    linear-gradient(var(--af-grid-line) 1px, transparent 1px),
-    linear-gradient(90deg, var(--af-grid-line) 1px, transparent 1px);
-  background-size: 48px 48px;
   color: var(--af-text);
   font-family: var(--af-font);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
 }
 
 ::selection {
-  background: var(--af-accent);
-  color: var(--af-panel);
+  background: var(--af-primary);
+  color: var(--af-ink);
 }
 
 ::-webkit-scrollbar {
@@ -45,7 +42,7 @@ body {
 
 ::-webkit-scrollbar-thumb {
   background: var(--af-border-strong);
-  border-radius: 5px;
+  border-radius: 0;
 }
 
 a {
@@ -62,7 +59,7 @@ h2,
 h3 {
   font-family: var(--af-font-display);
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: 0.01em;
 }
 
 code,
@@ -74,21 +71,25 @@ pre,
 
 /* ---------- 通用标注体 ---------- */
 
-/* 章节编号 / 单位 / 状态标签：小字号等宽 + 大字距 */
 .af-kicker {
   display: inline-flex;
   align-items: center;
   gap: 9px;
-  font-family: var(--af-mono);
-  font-size: 10px;
-  letter-spacing: 0.18em;
-  color: var(--af-accent);
+  font-family: var(--af-font-display);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: var(--af-text-dim);
   text-transform: uppercase;
 }
 
 .af-kicker::before {
-  content: '+';
-  font-size: 13px;
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--af-module);
+  box-shadow: inset 0 0 0 1px rgba(26, 26, 26, 0.5);
 }
 
 .af-mono-label {
@@ -99,7 +100,6 @@ pre,
   text-transform: uppercase;
 }
 
-/* 只有真正像图纸的容器才用硬投影 */
 .af-board {
   box-shadow: var(--af-shadow);
 }
@@ -120,9 +120,9 @@ pre,
   display: flex;
   align-items: center;
   gap: 18px;
-  height: 52px;
-  padding: 0 20px;
-  background: var(--af-panel);
+  height: 56px;
+  padding: 0 24px;
+  background: var(--af-bg);
   border-bottom: 1px solid var(--af-border-strong);
   flex: none;
 }
@@ -132,34 +132,34 @@ pre,
   align-items: center;
   gap: 10px;
   font-family: var(--af-font-display);
-  font-size: 16px;
+  font-size: 20px;
   font-weight: 700;
-  letter-spacing: -0.01em;
+  letter-spacing: 0.04em;
   color: var(--af-text);
   white-space: nowrap;
 }
 
-/* 品牌标记：蓝色方块里挖一枚白色准星，代替图形素材 */
+/* 品牌标记：铬黄方块挖一枚打孔，代替图形素材 */
 .af-brand::before {
   content: '';
-  width: 18px;
-  height: 18px;
-  border-radius: 2px;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--af-ink);
   background:
-    radial-gradient(circle at 50% 50%, var(--af-panel) 0 2.5px, transparent 2.5px),
-    var(--af-accent);
-  box-shadow: inset 0 0 0 3px var(--af-accent);
+    radial-gradient(circle at 50% 50%, var(--af-bg) 0 3px, transparent 3px),
+    var(--af-primary);
+  flex: none;
 }
 
 .af-brand span {
-  color: var(--af-accent);
+  color: var(--af-text);
 }
 
 .af-brand sup {
   font-family: var(--af-mono);
   font-size: 8px;
   letter-spacing: 0.1em;
-  color: var(--af-accent);
+  color: var(--af-text-faint);
   align-self: flex-start;
   margin-top: 3px;
 }
@@ -172,11 +172,12 @@ pre,
 
 .af-nav a {
   color: var(--af-text-dim);
-  font-size: 12px;
-  font-weight: 500;
+  font-family: var(--af-font-display);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
   padding: 5px 10px;
   border-radius: var(--af-radius-sm);
-  transition: color var(--af-motion), background var(--af-motion);
 }
 
 .af-nav a:hover {
@@ -186,8 +187,8 @@ pre,
 }
 
 .af-nav a.router-link-active {
-  color: var(--af-accent);
-  background: var(--af-accent-dim);
+  color: var(--af-ink);
+  background: var(--af-module);
 }
 
 .af-main {
@@ -205,6 +206,7 @@ pre,
   background: var(--af-panel);
   border: 1px solid var(--af-border-strong);
   border-radius: var(--af-radius);
+  box-shadow: var(--af-shadow);
 }
 
 .af-page {
@@ -219,50 +221,52 @@ pre,
   gap: 10px;
   margin: 0 0 20px;
   padding-bottom: 12px;
-  border-bottom: 1px solid var(--af-border-strong);
+  border-bottom: 2px solid var(--af-ink);
   font-family: var(--af-font-display);
-  font-size: 21px;
+  font-size: 24px;
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: 0.02em;
   line-height: 1.2;
 }
 
 .af-page-title::before {
   content: '';
-  width: 6px;
-  height: 6px;
-  background: var(--af-accent);
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--af-module);
+  box-shadow: inset 0 0 0 1px rgba(26, 26, 26, 0.5);
   flex: none;
 }
 
 .af-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: 14px;
 }
 
 .af-table th {
   text-align: left;
-  font-family: var(--af-mono);
-  font-size: 10px;
-  font-weight: 500;
-  letter-spacing: 0.14em;
+  font-family: var(--af-font-display);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: var(--af-text-faint);
-  padding: 9px 10px;
-  background: var(--af-raised);
-  border-bottom: 1px solid var(--af-border-strong);
+  color: var(--af-text-dim);
+  padding: 8px 10px;
+  border-bottom: 2px solid var(--af-ink);
   white-space: nowrap;
 }
 
 .af-table td {
-  padding: 8px 10px;
+  padding: 12px 10px;
   border-bottom: 1px solid var(--af-border);
   color: var(--af-text);
+  vertical-align: middle;
 }
 
 .af-table tr:hover td {
-  background: var(--af-accent-dim);
+  background: rgba(245, 196, 0, 0.10);
 }
 
 /* ---------- 控件 ---------- */
@@ -272,38 +276,44 @@ pre,
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 7px 14px;
+  padding: 8px 16px;
   border-radius: var(--af-radius-sm);
-  border: 1px solid var(--af-border-strong);
+  border: 1px solid var(--af-ink);
   background: var(--af-panel);
   color: var(--af-text);
-  font-size: 12.5px;
-  font-weight: 600;
+  font-family: var(--af-font-display);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
   cursor: pointer;
-  transition: border-color var(--af-motion), color var(--af-motion), background var(--af-motion);
+  box-shadow: var(--af-shadow);
 }
 
 .af-btn:hover {
-  border-color: var(--af-text);
-  color: var(--af-text);
+  background: var(--af-raised);
   text-decoration: none;
+}
+
+.af-btn:active {
+  box-shadow: 1px 1px 0 rgba(26, 26, 26, 0.15);
 }
 
 .af-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+  box-shadow: none;
 }
 
 .af-btn--primary {
-  background: var(--af-accent);
-  border-color: var(--af-accent);
-  color: var(--af-panel);
+  background: var(--af-primary);
+  border-color: var(--af-ink);
+  color: var(--af-ink);
+  box-shadow: var(--af-shadow-hard);
 }
 
 .af-btn--primary:hover {
-  background: var(--af-accent-hover);
-  border-color: var(--af-accent-hover);
-  color: var(--af-surface);
+  background: var(--af-primary-hover);
+  color: var(--af-ink);
 }
 
 .af-btn--danger {
@@ -312,8 +322,8 @@ pre,
 }
 
 .af-btn--sm {
-  padding: 4px 9px;
-  font-size: 12px;
+  padding: 4px 10px;
+  font-size: 12.5px;
 }
 
 .af-input,
@@ -325,17 +335,16 @@ pre,
   border-radius: var(--af-radius-sm);
   color: var(--af-text);
   padding: 7px 10px;
-  font-size: 12.5px;
+  font-size: 13px;
   font-family: var(--af-font);
   outline: none;
-  transition: border-color var(--af-motion), box-shadow var(--af-motion);
 }
 
 .af-input:focus,
 .af-select:focus,
 .af-textarea:focus {
   border-color: var(--af-accent);
-  box-shadow: 0 0 0 2px var(--af-accent-dim);
+  box-shadow: 2px 2px 0 var(--af-accent-dim);
 }
 
 .af-textarea {
@@ -345,22 +354,28 @@ pre,
 
 .af-label {
   display: block;
-  font-family: var(--af-mono);
-  font-size: 10px;
-  color: var(--af-text-faint);
+  font-family: var(--af-font-display);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--af-text-dim);
   margin: 10px 0 4px;
   text-transform: uppercase;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.12em;
 }
 
-/* ---------- 状态 ---------- */
+/* ---------- 状态 chip ---------- */
 
 .af-status {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-family: var(--af-mono);
-  font-size: 11px;
+  font-family: var(--af-font-display);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 3px 9px;
+  border: 1px solid var(--af-border-strong);
+  background: var(--af-panel);
   color: var(--af-neutral);
 }
 
@@ -369,47 +384,47 @@ pre,
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--af-neutral);
+  border: 1.5px solid currentColor;
 }
 
 .af-status--running {
-  color: var(--af-accent);
+  color: var(--af-run);
+  border-color: var(--af-run);
+  background: var(--af-run-dim);
 }
 
 .af-status--running::before {
-  background: var(--af-accent);
-  animation: af-pulse 1.2s ease-out infinite;
+  background: var(--af-run);
 }
 
 .af-status--failed,
 .af-status--timed_out {
-  color: var(--af-danger);
+  color: #fff;
+  background: var(--af-danger);
+  border-color: var(--af-ink);
+  transform: rotate(-2deg);
+  box-shadow: 1px 1px 0 var(--af-ink);
 }
 
 .af-status--failed::before,
 .af-status--timed_out::before {
-  background: var(--af-danger);
+  border-color: #fff;
 }
 
-.af-status--skipped::before,
-.af-status--pending::before,
-.af-status--scheduled::before {
-  background: var(--af-text-faint);
-}
-
-.af-status--skipped,
 .af-status--pending,
 .af-status--scheduled {
+  color: var(--af-accent);
+  border-color: var(--af-accent);
+  background: var(--af-panel);
+  box-shadow: 2px -2px 0 var(--af-accent-dim);
+}
+
+.af-status--skipped {
   color: var(--af-text-faint);
 }
 
-@keyframes af-pulse {
-  0% {
-    box-shadow: 0 0 0 0 var(--af-accent-border);
-  }
-  100% {
-    box-shadow: 0 0 0 6px transparent;
-  }
+.af-status--skipped::before {
+  background: var(--af-text-faint);
 }
 
 .af-dim {
@@ -429,46 +444,280 @@ pre,
 }
 
 .af-error-box {
-  border: 1px solid var(--af-danger);
-  background: var(--af-danger-dim);
-  border-left-width: 3px;
+  border: 1px solid var(--af-ink);
+  background: var(--af-danger);
+  color: #fff;
   border-radius: var(--af-radius);
   padding: 10px 12px;
-  font-size: 12.5px;
+  font-size: 13px;
+  box-shadow: var(--af-shadow-hard);
+  transform: rotate(-0.6deg);
 }
 
 /* ---------- 计量条 ---------- */
 
-/* 横向条：宽度就是已用比例，可以由多段拼成（例如「执行 / 试跑」同账本的两个来源）。
-   段与段之间不留缝，加起来正好是已用量——留白会让人以为中间还有一段没用掉。 */
 .af-meter {
   display: flex;
-  height: 4px;
-  border-radius: 2px;
+  height: 5px;
+  border-radius: 0;
   overflow: hidden;
   background: var(--af-raised);
+  border: 1px solid var(--af-border);
 }
 
 .af-meter__fill {
   display: block;
   height: 100%;
   background: var(--af-accent);
-  transition: width var(--af-motion);
 }
 
-/* 与每日柱状图里「试跑」同色：同一页面上同一种消耗只有一种颜色 */
 .af-meter__fill--preview {
   background: var(--af-neutral);
 }
 
-/*
- * 非零但不足 1% 的一段：百分比宽度不到 1px 时浏览器画不出来，
- * 给它一个最小宽度，退化成一条能看见的刻度（真正的 0 不挂这个类）。
- */
 .af-meter__fill--tick {
   min-width: 2px;
 }
 
 .af-meter__fill--danger {
   background: var(--af-danger);
+}
+
+/* ---------- 模块即章节：分隔卡 / 醋酸页 / 标签轨 ---------- */
+
+/* 模块分隔卡：当前模块的全饱和色板，醋酸页浮于其上 */
+.af-board-mod {
+  background: var(--af-module);
+  position: relative;
+}
+
+/* 奶白醋酸页 */
+.af-leaf {
+  background: var(--af-leaf);
+  box-shadow: var(--af-shadow-leaf);
+  position: relative;
+}
+
+/* 打孔：选中实孔 / 未选空孔 */
+.af-punch {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--af-module);
+  box-shadow: inset 0 0 0 1px rgba(26, 26, 26, 0.45), inset 1px 1px 0 rgba(26, 26, 26, 0.25);
+}
+
+.af-punch--filled {
+  background: var(--af-ink);
+}
+
+/* 右侧阶梯标签轨 */
+.af-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 0;
+  background: var(--af-bg);
+  flex: none;
+}
+
+.af-tab {
+  border-radius: var(--af-radius-tab) 0 0 var(--af-radius-tab);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 12px;
+  color: #fff;
+  cursor: pointer;
+  border: none;
+  width: 100%;
+}
+
+.af-tab .af-tab__hole {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--af-bg);
+  border: 1px solid rgba(26, 26, 26, 0.55);
+  margin-bottom: 10px;
+}
+
+.af-tab .af-tab__lbl {
+  writing-mode: vertical-rl;
+  font-family: var(--af-font-display);
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 3px;
+}
+
+.af-tab--active {
+  color: var(--af-ink);
+  box-shadow: -1px 0 0 var(--af-ink);
+}
+
+.af-tab--active .af-tab__hole {
+  background: var(--af-ink);
+  border-color: var(--af-ink);
+  box-shadow: 0 0 0 2px var(--af-bg);
+}
+
+/* 第五列边栏：挂浓缩编号标题 */
+.af-margin {
+  border-left: 1px solid var(--af-border);
+  padding-left: 22px;
+}
+
+.af-mhead {
+  font-family: var(--af-font-display);
+  font-weight: 700;
+  font-size: 14px;
+  letter-spacing: 0.14em;
+  margin: 0 0 6px -34px;
+  background: var(--af-module);
+  border: 1px solid var(--af-ink);
+  display: inline-block;
+  padding: 2px 8px;
+  box-shadow: 1px 1px 0 var(--af-ink);
+}
+
+.af-mnote {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--af-text-dim);
+  margin-bottom: 26px;
+}
+
+/* 指标带 */
+.af-stat-strip {
+  display: flex;
+  border: 1px solid var(--af-border-strong);
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.af-stat-strip__cell {
+  flex: 1;
+  padding: 12px 18px;
+  border-right: 1px solid var(--af-border);
+}
+
+.af-stat-strip__cell:last-child {
+  border-right: 0;
+}
+
+.af-stat-strip__cell b {
+  font-family: var(--af-font-display);
+  font-size: 26px;
+  font-weight: 700;
+  display: block;
+  line-height: 1;
+}
+
+.af-stat-strip__cell span {
+  font-size: 12px;
+  color: var(--af-text-dim);
+}
+
+/* 半掀页（子图下钻 / 待审批） */
+.af-ply {
+  background: rgba(255, 255, 255, 0.97);
+  border: 1px solid var(--af-ink);
+  box-shadow: 3px 3px 0 rgba(26, 26, 26, 0.22);
+  transform: rotate(-1.4deg);
+  padding: 10px 14px;
+}
+
+/* 朱红勘误 slip */
+.af-errata {
+  color: #fff;
+  background: var(--af-danger);
+  border: 1px solid var(--af-ink);
+  transform: rotate(-2deg);
+  box-shadow: 1px 1px 0 var(--af-ink);
+  font-family: var(--af-font-display);
+  font-weight: 700;
+  font-size: 12px;
+  padding: 3px 9px;
+  display: inline-block;
+}
+
+/* ---------- 计量卡（Admin / Usage 沿用） ---------- */
+
+.af-stats {
+  display: flex;
+  border: 1px solid var(--af-border-strong);
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.af-stat {
+  flex: 1;
+  padding: 12px 18px;
+}
+
+.af-stat + .af-stat {
+  border-left: 1px solid var(--af-border);
+}
+
+.af-stat b {
+  display: block;
+  font-family: var(--af-font-display);
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.af-stat b em {
+  font-style: normal;
+  color: var(--af-accent);
+  font-size: 13px;
+}
+
+.af-stat span {
+  font-family: var(--af-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--af-text-faint);
+}
+
+.af-admin-card,
+.af-usage-card {
+  position: relative;
+  padding-top: 30px !important;
+}
+
+.af-admin-card::before,
+.af-usage-card::before {
+  position: absolute;
+  top: 10px;
+  left: 14px;
+  font-family: var(--af-font-display);
+  font-weight: 700;
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  color: var(--af-ink);
+  background: var(--af-module);
+  border: 1px solid var(--af-ink);
+  padding: 1px 6px;
+  content: 'METRIC';
+}
+
+.af-admin-card:hover,
+.af-usage-card:hover {
+  box-shadow: var(--af-shadow);
+}
+
+.af-table tbody tr td:first-child {
+  font-weight: 600;
+}
+
+/* ---------- 动效降级 ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

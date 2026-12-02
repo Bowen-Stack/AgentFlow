@@ -1,25 +1,10 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { workflowApi } from '@/api'
 import { ApiError } from '@/api/http'
 import { formatInstant } from '@/utils/instant'
 import type { WorkflowDefinitionDto } from '@/types/api'
-import BlueprintBoard from '@/components/design/BlueprintBoard.vue'
-import DesignIcon from '@/components/design/DesignIcon.vue'
-import IsoInstrument from '@/components/design/IsoInstrument.vue'
-import SectionHead from '@/components/design/SectionHead.vue'
-import TickerBar from '@/components/design/TickerBar.vue'
-
-const tickerItems = ['DSL FIRST', 'IDEMPOTENT RUNS', 'HUMAN GATES', 'BUDGET LEDGER', 'FULL TRACE']
-const nodeKinds = [
-  { code: 'llm', icon: 'llm', title: '模型推理', desc: '统一接入多家模型，能力与预算同屏可见。' },
-  { code: 'retrieval', icon: 'retrieval', title: '知识检索', desc: '段落级召回，结果进入可引用的上下文。' },
-  { code: 'branch', icon: 'branch', title: '条件分支', desc: '按表达式分路，复杂流程保持可读。' },
-  { code: 'loop', icon: 'loop', title: '循环与批处理', desc: '受上限约束的重复执行，防止跑飞。' },
-  { code: 'human', icon: 'human', title: '人工审批', desc: '高风险动作停在人这一侧再继续。' },
-  { code: 'tool', icon: 'tool', title: '工具调用', desc: 'MCP 工具以最小权限挂接到节点。' },
-] as const
 
 const router = useRouter()
 const items = ref<WorkflowDefinitionDto[]>([])
@@ -30,6 +15,21 @@ const loading = ref(false)
 const error = ref<string | null>(null)
 const creating = ref(false)
 const newName = ref('')
+const selectedId = ref<string | null>(null)
+
+const publishedCount = computed(() => items.value.filter((i) => i.status === 'PUBLISHED').length)
+const draftCount = computed(() => items.value.filter((i) => i.status === 'DRAFT').length)
+
+const statusLabel: Record<WorkflowDefinitionDto['status'], string> = {
+  PUBLISHED: '已发布',
+  DRAFT: '草稿',
+  ARCHIVED: '已归档',
+}
+const statusClass: Record<WorkflowDefinitionDto['status'], string> = {
+  PUBLISHED: 'af-status--running',
+  DRAFT: 'af-status--pending',
+  ARCHIVED: '',
+}
 
 async function load(reset = true) {
   loading.value = true
@@ -66,116 +66,100 @@ onMounted(() => load())
 </script>
 
 <template>
-  <div class="af-page af-show-page">
-    <section class="af-show-hero">
-      <div class="af-show-hero__grid">
-        <div class="af-reveal is-in">
-          <span class="af-fig-tag">FIG. 01 / WORKFLOW REGISTRY</span>
-          <h1 class="af-display">
-            Work<span class="bl">flow</span>
-            <span class="af-display__zh">工作流登记台</span>
+  <div class="af-home">
+    <div class="af-home__content">
+      <div class="af-headrow">
+        <div>
+          <h1 class="af-h1">
+            工作流目录
           </h1>
-          <p class="af-show-sub">
-            每条流程都是一张可复现的图纸：节点、连线、预算与审批在同一份 DSL 里对齐。
+          <p class="af-intro">
+            把 Agent 编排成可审查、可重放的流程。
           </p>
-          <div class="af-stats">
-            <div class="af-stat">
-              <b>{{ items.length }}<em>条</em></b>
-              <span>REGISTERED</span>
-            </div>
-            <div class="af-stat">
-              <b>{{ items.filter((item) => item.status === 'PUBLISHED').length }}<em>条</em></b>
-              <span>PUBLISHED</span>
-            </div>
-            <div class="af-stat">
-              <b>06<em>类</em></b>
-              <span>NODE KINDS</span>
-            </div>
-          </div>
         </div>
-        <div class="af-reveal is-in">
-          <BlueprintBoard />
+        <div class="af-create">
+          <input
+            v-model="newName"
+            class="af-input"
+            placeholder="新工作流名称"
+            @keyup.enter="create"
+          >
+          <button
+            class="af-btn af-btn--primary"
+            :disabled="creating || !newName.trim()"
+            @click="create"
+          >
+            ＋ 新建工作流
+          </button>
         </div>
       </div>
-    </section>
 
-    <TickerBar :items="tickerItems" />
+      <div class="af-stat-strip">
+        <div class="af-stat-strip__cell">
+          <b>{{ items.length }}</b><span>登记总数</span>
+        </div>
+        <div class="af-stat-strip__cell">
+          <b>{{ publishedCount }}</b><span>已发布</span>
+        </div>
+        <div class="af-stat-strip__cell">
+          <b>{{ draftCount }}</b><span>草稿</span>
+        </div>
+      </div>
 
-    <SectionHead
-      no="01"
-      title="REGISTRY"
-      zh="流程图纸目录"
-      aside="查询、新建与发布都从这里进入。状态只保留草稿 / 已发布 / 已归档三种。"
-    />
+      <div class="af-filters">
+        <input
+          v-model="keyword"
+          class="af-input af-search"
+          placeholder="搜索名称或描述…"
+          @keyup.enter="load()"
+        >
+        <select
+          v-model="status"
+          class="af-select"
+          style="width: 140px"
+          @change="load()"
+        >
+          <option value="">
+            全部状态
+          </option>
+          <option value="DRAFT">
+            草稿
+          </option>
+          <option value="PUBLISHED">
+            已发布
+          </option>
+          <option value="ARCHIVED">
+            已归档
+          </option>
+        </select>
+        <button
+          class="af-btn"
+          :disabled="loading"
+          @click="load()"
+        >
+          查询
+        </button>
+        <span class="af-count">共 {{ items.length }} 条 · 按更新时间排序</span>
+      </div>
 
-    <div style="display: flex; gap: 8px; margin-bottom: 16px">
-      <input
-        v-model="keyword"
-        class="af-input"
-        style="max-width: 260px"
-        placeholder="搜索名称/描述"
-        @keyup.enter="load()"
+      <div
+        v-if="error"
+        class="af-error-box"
+        style="margin-bottom: 12px"
       >
-      <select
-        v-model="status"
-        class="af-select"
-        style="width: 140px"
-        @change="load()"
-      >
-        <option value="">
-          全部状态
-        </option>
-        <option value="DRAFT">
-          DRAFT
-        </option>
-        <option value="PUBLISHED">
-          PUBLISHED
-        </option>
-        <option value="ARCHIVED">
-          ARCHIVED
-        </option>
-      </select>
-      <button
-        class="af-btn"
-        :disabled="loading"
-        @click="load()"
-      >
-        查询
-      </button>
-      <div class="af-spacer" />
-      <input
-        v-model="newName"
-        class="af-input"
-        style="max-width: 220px"
-        placeholder="新工作流名称"
-        @keyup.enter="create"
-      >
-      <button
-        class="af-btn af-btn--primary"
-        :disabled="creating || !newName.trim()"
-        @click="create"
-      >
-        新建
-      </button>
-    </div>
+        {{ error }}
+      </div>
 
-    <div
-      v-if="error"
-      class="af-error-box"
-      style="margin-bottom: 12px"
-    >
-      {{ error }}
-    </div>
-
-    <div class="af-panel">
       <table class="af-table">
         <thead>
           <tr>
-            <th>名称</th>
+            <th style="width: 36%">
+              名称
+            </th>
             <th>状态</th>
-            <th>当前版本</th>
+            <th>版本</th>
             <th>更新时间</th>
-            <th style="width: 200px">
+            <th style="width: 190px">
               操作
             </th>
           </tr>
@@ -184,13 +168,22 @@ onMounted(() => load())
           <tr
             v-for="wf in items"
             :key="wf.id"
+            :class="{ 'af-row--sel': selectedId === wf.id }"
+            @click="selectedId = wf.id"
           >
             <td>
-              <router-link :to="{ name: 'editor', params: { id: wf.id } }">{{ wf.name }}</router-link>
+              <span
+                class="af-dot"
+                :class="{ 'af-dot--filled': selectedId === wf.id }"
+              />
+              <router-link
+                :to="{ name: 'editor', params: { id: wf.id } }"
+                class="af-name"
+              >{{ wf.name }}</router-link>
+              <span class="af-id">{{ wf.id }}</span>
               <div
                 v-if="wf.description"
-                class="af-faint"
-                style="font-size: 11px"
+                class="af-faint af-desc"
               >
                 {{ wf.description }}
               </div>
@@ -198,18 +191,16 @@ onMounted(() => load())
             <td>
               <span
                 class="af-status"
-                :class="{ 'af-status--running': wf.status === 'PUBLISHED' }"
-              >
-                {{ wf.status }}
-              </span>
+                :class="statusClass[wf.status]"
+              >{{ statusLabel[wf.status] }}</span>
             </td>
             <td class="mono af-dim">
-              {{ wf.currentVersionId ? '已发布' : '—' }}
+              {{ wf.currentVersionId ? '已发布' : '草稿' }}
             </td>
             <td class="mono af-dim">
               {{ formatInstant(wf.updatedAt) }}
             </td>
-            <td>
+            <td @click.stop>
               <router-link :to="{ name: 'editor', params: { id: wf.id } }">
                 <button class="af-btn af-btn--sm">画布</button>
               </router-link>
@@ -230,79 +221,218 @@ onMounted(() => load())
           <tr v-if="!items.length && !loading">
             <td
               colspan="5"
-              class="af-faint"
-              style="text-align: center; padding: 24px"
+              class="af-empty"
             >
-              暂无工作流
+              暂无工作流——从右上角「新建工作流」开始第一张图纸。
             </td>
           </tr>
         </tbody>
       </table>
+
+      <div class="af-leaffoot">
+        <span>leaf 03 / 工作流 · 最近同步 {{ formatInstant(new Date().toISOString()) }}</span>
+        <button
+          v-if="nextCursor"
+          class="af-btn af-btn--sm"
+          :disabled="loading"
+          @click="load(false)"
+        >
+          加载更多 ›
+        </button>
+      </div>
     </div>
 
-    <div
-      v-if="nextCursor"
-      style="margin-top: 12px"
-    >
-      <button
-        class="af-btn"
-        :disabled="loading"
-        @click="load(false)"
-      >
-        加载更多
-      </button>
-    </div>
-
-    <SectionHead
-      no="02"
-      title="NODE LIBRARY"
-      zh="节点库"
-      aside="六类节点覆盖推理、检索、分支、循环、审批与工具调用。"
-    />
-    <div class="af-nodelib">
-      <article
-        v-for="node in nodeKinds"
-        :key="node.code"
-        class="af-ncard af-reveal"
-      >
-        <div class="af-ncard__ico"><DesignIcon :name="node.icon" /></div>
+    <aside class="af-margin">
+      <div class="af-mhead">
+        01 · 目录
+      </div>
+      <p class="af-mnote">
+        全部工作流按更新时间排序；选中行以实孔标记。查询、新建与发布都从这里进入。
+      </p>
+      <div class="af-mhead">
+        02 · 视图
+      </div>
+      <p class="af-mnote">
+        表格视图之外，进入画布可查看节点依赖与子图分页（页层下钻）。
+      </p>
+      <div class="af-mhead">
+        03 · 图例
+      </div>
+      <div class="af-legend">
         <div>
-          <h3>{{ node.title }}<code>{{ node.code }}</code></h3>
-          <p>{{ node.desc }}</p>
+          <span
+            class="af-sw"
+            style="background: var(--af-run)"
+          />已发布 · 可执行
         </div>
-      </article>
-    </div>
-
-    <div class="af-band af-reveal">
-      <div class="af-band__inner">
-        <div class="af-band__cell">
-          <b>1<em>份</em></b><span>DSL / SINGLE SOURCE</span>
+        <div>
+          <span
+            class="af-sw"
+            style="background: var(--af-accent)"
+          />草稿 · 编辑中
         </div>
-        <div class="af-band__cell">
-          <b>3<em>色</em></b><span>STATE SEMANTICS</span>
-        </div>
-        <div class="af-band__cell">
-          <b>0<em>次</em></b><span>UNTRACED EXECUTION</span>
-        </div>
-        <div class="af-band__cell">
-          <b>∞<em>可复现</em></b><span>REPLAYABLE RUNS</span>
+        <div>
+          <span
+            class="af-sw"
+            style="background: var(--af-neutral)"
+          />已归档 · 只读
         </div>
       </div>
-    </div>
-
-    <div class="af-show-hero" style="margin-top: 40px">
-      <div class="af-show-hero__grid">
-        <div class="af-reveal">
-          <span class="af-fig-tag">FIG. 02 / RUNTIME INSTRUMENT</span>
-          <h2 class="af-section-head__title" style="margin-top: 14px">
-            INSTRUMENT<span class="af-section-head__zh">执行仪器剖面</span>
-          </h2>
-          <p class="af-show-sub">
-            画布、执行图与 DSL 是同一对象的三种视图；倾斜观察时仍能读出每条边的方向。
-          </p>
-        </div>
-        <div class="af-reveal"><IsoInstrument /></div>
-      </div>
-    </div>
+    </aside>
   </div>
 </template>
+
+<style scoped>
+.af-home {
+  display: grid;
+  grid-template-columns: 1fr 200px;
+  gap: 0;
+  min-height: 100%;
+}
+
+.af-home__content {
+  padding-right: 36px;
+  display: flex;
+  flex-direction: column;
+}
+
+.af-headrow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.af-h1 {
+  font-size: 36px;
+  line-height: 1.05;
+  letter-spacing: 0.02em;
+  margin: 0;
+}
+
+.af-intro {
+  font-size: 15px;
+  color: var(--af-text-dim);
+  margin: 8px 0 0;
+  font-style: italic;
+}
+
+.af-create {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.af-create .af-input {
+  width: 200px;
+}
+
+.af-stat-strip {
+  margin: 24px 0 20px;
+}
+
+.af-filters {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.af-search {
+  max-width: 260px;
+  font-family: var(--af-mono);
+  font-size: 12px;
+}
+
+.af-count {
+  margin-left: auto;
+  font-family: var(--af-mono);
+  font-size: 11px;
+  color: var(--af-text-faint);
+}
+
+.af-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid var(--af-ink);
+  margin-right: 10px;
+  vertical-align: 1px;
+}
+
+.af-dot--filled {
+  background: var(--af-ink);
+}
+
+.af-name {
+  font-weight: 600;
+  color: var(--af-text);
+}
+
+.af-id {
+  font-family: var(--af-mono);
+  font-size: 11px;
+  color: var(--af-text-faint);
+  display: block;
+  margin-top: 2px;
+}
+
+.af-desc {
+  font-size: 11px;
+  margin-top: 2px;
+}
+
+.af-row--sel td {
+  background: var(--af-tint-primary);
+}
+
+.af-empty {
+  text-align: center;
+  padding: 28px;
+  color: var(--af-text-faint);
+  font-style: italic;
+}
+
+.af-leaffoot {
+  display: flex;
+  align-items: center;
+  margin-top: 16px;
+  font-family: var(--af-mono);
+  font-size: 11px;
+  color: var(--af-text-faint);
+}
+
+.af-leaffoot .af-btn {
+  margin-left: auto;
+}
+
+.af-legend {
+  font-size: 12px;
+  line-height: 2;
+  color: var(--af-text-dim);
+}
+
+.af-sw {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-right: 8px;
+  vertical-align: -1px;
+}
+
+@media (max-width: 1024px) {
+  .af-home {
+    grid-template-columns: 1fr;
+  }
+
+  .af-margin {
+    display: none;
+  }
+
+  .af-home__content {
+    padding-right: 0;
+  }
+}
+</style>

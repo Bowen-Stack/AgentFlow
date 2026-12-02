@@ -5,17 +5,6 @@ import { authApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { errorDebugInfo, errorText } from '@/api/errors'
 import type { DemoAccount } from '@/types/api'
-import BlueprintBoard from '@/components/design/BlueprintBoard.vue'
-import DesignIcon from '@/components/design/DesignIcon.vue'
-import IsoInstrument from '@/components/design/IsoInstrument.vue'
-import TickerBar from '@/components/design/TickerBar.vue'
-
-const tickerItems = ['DETERMINISTIC DSL', 'HUMAN-IN-THE-LOOP', 'BUDGET GUARD', 'TRACE EVERY STEP', 'MCP READY']
-const capabilities = [
-  { no: '01 / CANVAS', icon: 'canvas', title: '可视化编排', desc: '拖拽节点、连线与分支，画布即 DSL。', tag: 'NODE · 12 TYPES' },
-  { no: '02 / ENGINE', icon: 'engine', title: '可追溯执行', desc: '每次运行都有节点级输入、输出与耗时。', tag: 'TRACE · FULL' },
-  { no: '03 / GUARD', icon: 'shield', title: '治理与审批', desc: '高风险动作停在人这一侧，预算与权限同账本。', tag: 'APPROVAL · ON' },
-] as const
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -27,6 +16,12 @@ const errorMain = ref('')
 const errorDebug = ref('')
 const busy = ref(false)
 const demoAccounts = ref<DemoAccount[]>([])
+
+const modules = [
+  { label: '工作流', hue: 'var(--af-mod-workflow)', note: '画布编排 DAG' },
+  { label: '执行', hue: 'var(--af-mod-execution)', note: '事件溯源可重放' },
+  { label: '治理', hue: 'var(--af-mod-governance)', note: '审批 · 预算 · 审计' },
+] as const
 
 onMounted(async () => {
   try {
@@ -72,145 +67,113 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-  <div class="af-login af-show-shell">
-    <section class="af-show-hero">
-      <div class="af-show-hero__grid">
-        <div class="af-reveal is-in">
-          <span class="af-fig-tag">FIG. A3 / PRECISION BUILD</span>
-          <h1 class="af-display">
-            Agent<span class="bl">Flow</span>
-            <span class="af-display__zh">把智能体流程做成一台精密仪器</span>
+  <div class="af-login">
+    <div class="af-login__board">
+      <div class="af-leaf af-login__leaf">
+        <span class="af-punch af-login__punch af-login__punch--p1" />
+        <span class="af-punch af-login__punch af-login__punch--p2" />
+
+        <div class="af-login__intro">
+          <div class="af-brand af-login__brand">
+            AgentFlow
+          </div>
+          <h1 class="af-login__h1">
+            把智能体流程<br>装订成册。
           </h1>
-          <p class="af-show-sub">
-            从节点编排到受审批约束的执行，每一步都可追溯、可复现、可计量。
+          <p class="af-login__sub">
+            每个模块是一章分隔卡，每次执行是一页可重放的记录。登录即翻开你的工作手册。
           </p>
-          <div class="af-cta-row">
-            <span class="af-kicker">CONTROL CONSOLE / 01</span>
-            <span class="af-mono-label">v0.6 · PRECISION EDITION</span>
-          </div>
-          <div class="af-stats">
-            <div class="af-stat">
-              <b>12</b>
-              <span>NODE TYPES</span>
-            </div>
-            <div class="af-stat">
-              <b>100<em>%</em></b>
-              <span>TRACED RUNS</span>
-            </div>
-            <div class="af-stat">
-              <b>3<em>色</em></b>
-              <span>状态语义</span>
+          <div class="af-login__modules">
+            <div
+              v-for="m in modules"
+              :key="m.label"
+              class="af-login__module"
+            >
+              <span
+                class="af-login__swatch"
+                :style="{ background: m.hue }"
+              />
+              <span class="af-login__module-label">{{ m.label }}</span>
+              <span class="af-login__module-note">{{ m.note }}</span>
             </div>
           </div>
+          <span class="af-mono-label af-login__ver">cn-east-1 · v0.6 · ACETATE EDITION</span>
         </div>
-        <div class="af-reveal is-in">
-          <BlueprintBoard />
-          <div style="margin-top: 12px">
-            <IsoInstrument />
-          </div>
-        </div>
-      </div>
-    </section>
 
-    <TickerBar :items="tickerItems" />
-
-    <div class="af-login__lower">
-      <form
-        class="af-panel af-login__card"
-        @submit.prevent="submit"
-      >
-        <div class="af-brand af-login__brand">
-          Agent<span>Flow</span>
-        </div>
-        <p class="af-faint af-login__sub">
-          可视化 Agent 工作流编排平台
-        </p>
-
-        <label
-        class="af-label"
-        for="login-email"
-      >邮箱</label>
-      <input
-        id="login-email"
-        v-model="email"
-        class="af-input"
-        type="email"
-        required
-        autocomplete="username"
-        placeholder="you@example.com"
-      >
-
-      <label
-        class="af-label"
-        for="login-password"
-      >密码</label>
-      <input
-        id="login-password"
-        v-model="password"
-        class="af-input"
-        type="password"
-        required
-        autocomplete="current-password"
-        placeholder="请输入密码"
-      >
-
-      <div
-        v-if="errorMain"
-        class="af-error-box af-login__error"
-        role="alert"
-      >
-        <span class="af-login__error-main">{{ errorMain }}</span>
-        <span
-          v-if="errorDebug"
-          class="af-faint mono af-login__debug"
-        >{{ errorDebug }}</span>
-      </div>
-
-      <button
-        class="af-btn af-btn--primary af-login__submit"
-        :disabled="busy"
-        type="submit"
-      >
-        {{ busy ? '登录中…' : '登录' }}
-      </button>
-
-      <div
-        v-if="demoAccounts.length"
-        class="af-login__demo"
-      >
-        <p class="af-faint af-login__demo-title">
-          演示账号（点击填入）
-        </p>
-        <button
-          v-for="account in demoAccounts"
-          :key="account.email"
-          class="af-login__demo-item"
-          type="button"
-          @click="fill(account)"
+        <form
+          class="af-login__form"
+          @submit.prevent="submit"
         >
-          <span class="af-login__demo-label">{{ account.label }}</span>
-          <span class="af-faint mono">{{ account.email }}</span>
-        </button>
-      </div>
-      </form>
+          <div class="af-mhead af-login__formhead">
+            登录 · SIGN IN
+          </div>
+          <label
+            class="af-label"
+            for="login-email"
+          >邮箱</label>
+          <input
+            id="login-email"
+            v-model="email"
+            class="af-input"
+            type="email"
+            required
+            autocomplete="username"
+            placeholder="you@example.com"
+          >
 
-      <div class="af-feature-grid af-login__features">
-        <article
-          v-for="cap in capabilities"
-          :key="cap.no"
-          class="af-feature-cell af-reveal"
-        >
-          <div class="af-feature-cell__no">
-            <span>{{ cap.no }}</span>
-            <span>→</span>
+          <label
+            class="af-label"
+            for="login-password"
+          >密码</label>
+          <input
+            id="login-password"
+            v-model="password"
+            class="af-input"
+            type="password"
+            required
+            autocomplete="current-password"
+            placeholder="请输入密码"
+          >
+
+          <div
+            v-if="errorMain"
+            class="af-error-box af-login__error"
+            role="alert"
+          >
+            <span class="af-login__error-main">{{ errorMain }}</span>
+            <span
+              v-if="errorDebug"
+              class="mono af-login__debug"
+            >{{ errorDebug }}</span>
           </div>
-          <div class="af-feature-cell__ico">
-            <DesignIcon :name="cap.icon" />
+
+          <button
+            class="af-btn af-btn--primary af-login__submit"
+            :disabled="busy"
+            type="submit"
+          >
+            {{ busy ? '登录中…' : '登录 →' }}
+          </button>
+
+          <div
+            v-if="demoAccounts.length"
+            class="af-login__demo"
+          >
+            <p class="af-login__demo-title">
+              演示账号（点击填入）
+            </p>
+            <button
+              v-for="account in demoAccounts"
+              :key="account.email"
+              class="af-login__demo-item"
+              type="button"
+              @click="fill(account)"
+            >
+              <span class="af-login__demo-label">{{ account.label }}</span>
+              <span class="af-faint mono">{{ account.email }}</span>
+            </button>
           </div>
-          <h3>{{ cap.title }}</h3>
-          <p>{{ cap.desc }}</p>
-          <div class="af-feature-cell__tag"><b>{{ cap.tag }}</b></div>
-        </article>
+        </form>
       </div>
     </div>
   </div>
@@ -218,35 +181,113 @@ async function submit(): Promise<void> {
 
 <style scoped>
 .af-login {
-  height: 100%;
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 24px;
 }
 
-.af-login__lower {
-  display: grid;
-  grid-template-columns: 360px minmax(0, 1fr);
-  gap: 20px;
-  align-items: start;
-  max-width: 1240px;
-  margin: 24px auto 0;
-}
-
-.af-login__card {
+.af-login__board {
   width: 100%;
-  padding: 28px;
-  box-shadow: var(--af-shadow);
+  max-width: 920px;
+  background: var(--af-mod-workflow);
+  border: 1px solid var(--af-ink);
+  box-shadow: var(--af-shadow-board);
+  padding: 22px;
 }
 
-.af-login__features.af-feature-grid {
-  margin: 0;
-  grid-template-columns: repeat(3, 1fr);
+.af-login__leaf {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0;
+  padding: 36px 40px 36px 64px;
+  position: relative;
+}
+
+.af-login__punch {
+  position: absolute;
+  left: 24px;
+}
+
+.af-login__punch--p1 {
+  top: 24%;
+}
+
+.af-login__punch--p2 {
+  top: 72%;
+}
+
+.af-login__intro {
+  padding-right: 36px;
+  border-right: 1px solid var(--af-border);
+  display: flex;
+  flex-direction: column;
 }
 
 .af-login__brand {
-  font-size: 18px;
+  font-size: 22px;
+}
+
+.af-login__h1 {
+  font-size: 34px;
+  line-height: 1.1;
+  letter-spacing: 0.02em;
+  margin: 20px 0 12px;
 }
 
 .af-login__sub {
-  margin: 4px 0 20px;
+  font-size: 14px;
+  color: var(--af-text-dim);
+  font-style: italic;
+  margin: 0 0 24px;
+}
+
+.af-login__modules {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 24px;
+}
+
+.af-login__module {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.af-login__swatch {
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--af-ink);
+  border-radius: 3px;
+  flex: none;
+}
+
+.af-login__module-label {
+  font-family: var(--af-font-display);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.af-login__module-note {
+  color: var(--af-text-faint);
+  font-size: 12px;
+}
+
+.af-login__ver {
+  margin-top: auto;
+}
+
+.af-login__form {
+  padding-left: 36px;
+  display: flex;
+  flex-direction: column;
+}
+
+.af-login__formhead {
+  margin: 0 0 18px;
 }
 
 .af-login__error {
@@ -258,11 +299,12 @@ async function submit(): Promise<void> {
 
 .af-login__debug {
   font-size: 11px;
+  color: var(--af-on-danger);
 }
 
 .af-login__submit {
   width: 100%;
-  margin-top: 16px;
+  margin-top: 18px;
 }
 
 .af-login__demo {
@@ -274,6 +316,7 @@ async function submit(): Promise<void> {
 .af-login__demo-title {
   margin: 0 0 8px;
   font-size: 12px;
+  color: var(--af-text-faint);
 }
 
 .af-login__demo-item {
@@ -290,25 +333,36 @@ async function submit(): Promise<void> {
   background: transparent;
   border: 1px solid transparent;
   border-radius: var(--af-radius-sm);
-  transition: background var(--af-motion), border-color var(--af-motion);
 }
 
 .af-login__demo-item:hover {
-  background: var(--af-accent-dim);
-  border-color: var(--af-accent-border);
+  background: var(--af-tint-primary);
+  border-color: var(--af-border-strong);
 }
 
 .af-login__demo-label {
   font-size: 12px;
   color: var(--af-text);
+  font-family: var(--af-font-display);
+  font-weight: 700;
 }
 
-@media (max-width: 960px) {
-  .af-login__lower {
+@media (max-width: 860px) {
+  .af-login__leaf {
     grid-template-columns: 1fr;
+    padding: 32px 28px 32px 56px;
   }
-  .af-login__features.af-feature-grid {
-    grid-template-columns: 1fr;
+
+  .af-login__intro {
+    padding-right: 0;
+    border-right: 0;
+    border-bottom: 1px solid var(--af-border);
+    padding-bottom: 24px;
+    margin-bottom: 24px;
+  }
+
+  .af-login__form {
+    padding-left: 0;
   }
 }
 </style>

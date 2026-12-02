@@ -40,6 +40,25 @@ secrets/
 *_secret*
 !ops/**/*.example
 
+# --- Impeccable（本机配置与运行时产物不入库；config.json / live/config.json / surfaces/ 需提交）---
+.impeccable/config.local.json
+.impeccable/questions/
+.impeccable/mocks/
+.impeccable/review/
+.impeccable/critique/*
+!.impeccable/critique/ignore.md
+.impeccable/live/*
+!.impeccable/live/config.json
+.impeccable/shots/
+.impeccable/reference/
+
+# --- 其他 AI 工具本机配置与缓存（不入库）---
+.agents/
+.claude/
+.codex/
+.qoder/
+.impeccable/
+
 # --- IDE ---
 .idea/
 .vscode/
@@ -47,3 +66,6 @@ secrets/
 # --- 系统 ---
 Thumbs.db
 .DS_Store
+
+# --- 插件产物（impeccable 生成，不入库）---
+PRODUCT.md
