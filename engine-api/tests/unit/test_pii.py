@@ -37,6 +37,7 @@ def test_email_masked_first_in_category_order():
 def test_email_domain_uses_unambiguous_labels():
     assert mask_text("联系 user@mail.example.com").masked == "联系 [EMAIL]"
     assert not contains_pii("user@example..com")
+    assert not contains_pii(f"{'a' * 65}@example.com")
 
 
 def test_fullwidth_digits_normalized():

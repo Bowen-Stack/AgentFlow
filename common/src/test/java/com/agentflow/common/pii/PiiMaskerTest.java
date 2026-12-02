@@ -84,6 +84,7 @@ class PiiMaskerTest {
     void emailDomainUsesLabelsWithoutAmbiguousDotBacktracking() {
         assertEquals("联系 [EMAIL]", PiiMasker.mask("联系 user@mail.example.com").masked());
         assertFalse(PiiMasker.containsPii("user@example..com"));
+        assertFalse(PiiMasker.containsPii("a".repeat(65) + "@example.com"));
     }
 
     @Test

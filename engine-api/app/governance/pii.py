@@ -15,8 +15,9 @@ from dataclasses import dataclass
 VERSION = "pii-v2"
 
 _ZERO_WIDTH = re.compile("[" + chr(0x200B) + "-" + chr(0x200D) + chr(0x2060) + chr(0xFEFF) + "]")
+# RFC 5321 local-part limit also bounds failed-match work on adversarial input.
 _EMAIL = re.compile(
-    r"(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@(?:[A-Z0-9-]+\.)+[A-Z]{2,}(?![A-Z0-9-])",
+    r"(?<![A-Z0-9._%+-])[A-Z0-9._%+-]{1,64}@(?:[A-Z0-9-]+\.)+[A-Z]{2,}(?![A-Z0-9-])",
     re.IGNORECASE,
 )
 _ID_CARD_18 = re.compile(
