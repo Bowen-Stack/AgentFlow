@@ -61,3 +61,6 @@ secrets/
 # --- 系统 ---
 Thumbs.db
 .DS_Store
+
+# --- 插件产物（impeccable 生成，不入库）---
+PRODUCT.md
