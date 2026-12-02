@@ -6,7 +6,7 @@
 
     <groupId>com.agentflow</groupId>
     <artifactId>agentflow-parent</artifactId>
-    <version>0.6.0</version>
+    <version>0.6.2</version>
     <packaging>pom</packaging>
 
     <modules>
@@ -41,6 +41,7 @@
         <pdfbox.version>3.0.8</pdfbox.version>
         <!-- POI 5.5.x 为 Java 8 基线的维护线；6.0.0 起要求 JDK 17+，暂留 5.5.x 降低迁移面 -->
         <poi.version>5.5.1</poi.version>
+        <jacoco.version>0.8.16</jacoco.version>
     </properties>
 
     <dependencyManagement>
@@ -182,6 +183,41 @@
                         <version>${checkstyle.version}</version>
                     </dependency>
                 </dependencies>
+            </plugin>
+            <plugin>
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+                <version>${jacoco.version}</version>
+                <executions>
+                    <execution>
+                        <id>prepare-agent</id>
+                        <goals><goal>prepare-agent</goal></goals>
+                    </execution>
+                    <execution>
+                        <id>report</id>
+                        <phase>test</phase>
+                        <goals><goal>report</goal></goals>
+                    </execution>
+                    <execution>
+                        <id>coverage-check</id>
+                        <phase>verify</phase>
+                        <goals><goal>check</goal></goals>
+                        <configuration>
+                            <rules>
+                                <rule>
+                                    <element>BUNDLE</element>
+                                    <limits>
+                                        <limit>
+                                            <counter>LINE</counter>
+                                            <value>COVEREDRATIO</value>
+                                            <minimum>0.20</minimum>
+                                        </limit>
+                                    </limits>
+                                </rule>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

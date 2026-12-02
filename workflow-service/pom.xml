@@ -6,7 +6,7 @@
     <parent>
         <groupId>com.agentflow</groupId>
         <artifactId>agentflow-parent</artifactId>
-        <version>0.6.0</version>
+        <version>0.6.2</version>
     </parent>
     <artifactId>workflow-service</artifactId>
 
@@ -14,7 +14,7 @@
         <dependency>
             <groupId>com.agentflow</groupId>
             <artifactId>common</artifactId>
-            <version>0.6.0</version>
+            <version>0.6.2</version>
         </dependency>
         <!-- OpenAPI 生成物由 scripts/dump-openapi-java.py 抓取并入库，CI 比对漂移 -->
         <dependency>

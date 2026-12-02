@@ -115,15 +115,21 @@ class RetrievalExecutor:
         # 防止并发请求同时 embed/upsert 导致的重复写入和版本混乱。
         lock = self._index_locks.setdefault(tenant_id, asyncio.Lock())
         async with lock:
-            hashes = {str(c.get("chunkId")): _content_hash(str(c.get("content") or "")) for c in chunks}
-            indexed = await self._vector_store.indexed_hashes(tenant_id, kb_ids, self._embedding.model)
+            hashes = {
+                str(c.get("chunkId")): _content_hash(str(c.get("content") or "")) for c in chunks
+            }
+            indexed = await self._vector_store.indexed_hashes(
+                tenant_id, kb_ids, self._embedding.model
+            )
             stale = [cid for cid in indexed if cid not in hashes]
             if stale:
                 await self._vector_store.delete_stale(
                     tenant_id, kb_ids, self._embedding.model, set(hashes)
                 )
             todo = [
-                c for c in chunks if indexed.get(str(c.get("chunkId"))) != hashes[str(c.get("chunkId"))]
+                c
+                for c in chunks
+                if indexed.get(str(c.get("chunkId"))) != hashes[str(c.get("chunkId"))]
             ]
             embedded = 0
             for start in range(0, len(todo), _EMBED_BATCH):

@@ -40,9 +40,17 @@ jobs:
       - name: lint
         working-directory: frontend
         run: npm run lint
-      - name: test
+      - name: test with V8 coverage and baseline thresholds
         working-directory: frontend
-        run: npm run test
+        run: npm run test:coverage
+      - name: Upload frontend coverage reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontend-coverage
+          path: frontend/coverage/
+          if-no-files-found: error
+          retention-days: 14
       - name: build
         working-directory: frontend
         run: npm run build

@@ -39,9 +39,21 @@ jobs:
       - name: ruff format --check
         working-directory: engine-api
         run: ruff format --check app tests
-      - name: pytest (unit + integration, testcontainers 自举 PG)
+      - name: pytest (unit + integration, branch coverage and baseline threshold)
+        id: pytest
         working-directory: engine-api
+        # pyproject addopts 启用 branch coverage、XML/HTML 报告及 fail-under 基线。
         run: pytest -q
+      - name: Upload Python coverage reports
+        if: ${{ always() && steps.pytest.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-coverage
+          path: |
+            engine-api/coverage.xml
+            engine-api/htmlcov/
+          if-no-files-found: error
+          retention-days: 14
       - name: workflow eval 回归（离线基线门禁，无网络无密钥）
         working-directory: engine-api
         run: python -m app.eval --check-baseline

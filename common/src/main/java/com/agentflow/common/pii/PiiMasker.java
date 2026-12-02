@@ -20,8 +20,10 @@ public final class PiiMasker {
     public static final String VERSION = "pii-v2";
 
     private static final Pattern ZERO_WIDTH = Pattern.compile("[\u200B-\u200D\u2060\uFEFF]");
-    private static final Pattern EMAIL =
-            Pattern.compile("[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}", Pattern.CASE_INSENSITIVE);
+    // RFC 5321 local-part limit also bounds failed-match work on adversarial input.
+    private static final Pattern EMAIL = Pattern.compile(
+            "(?<![A-Z0-9._%+-])[A-Z0-9._%+-]{1,64}@(?:[A-Z0-9-]+\\.)+[A-Z]{2,}(?![A-Z0-9-])",
+            Pattern.CASE_INSENSITIVE);
     private static final Pattern ID_CARD_18 = Pattern.compile(
             "(?<!\\d)[1-9]\\d{5}(?:18|19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])"
                     + "\\d{3}[\\dXx](?!\\d)");

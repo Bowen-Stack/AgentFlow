@@ -6,7 +6,7 @@
     <parent>
         <groupId>com.agentflow</groupId>
         <artifactId>agentflow-parent</artifactId>
-        <version>0.6.0</version>
+        <version>0.6.2</version>
     </parent>
     <artifactId>audit-service</artifactId>
 
@@ -14,7 +14,7 @@
         <dependency>
             <groupId>com.agentflow</groupId>
             <artifactId>common</artifactId>
-            <version>0.6.0</version>
+            <version>0.6.2</version>
         </dependency>
         <dependency>
             <groupId>org.springdoc</groupId>

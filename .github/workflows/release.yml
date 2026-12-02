@@ -1,7 +1,9 @@
 name: Release
 
-# tag 驱动的发布，刻意与 CI 分离（CI 的 push 只看 main，推 tag 不会重跑门禁）。
-# 校验与 DocQA release.yml 对齐：tag 严格 vX.Y.Z 格式、真实存在、--verify-tag、
+# tag 驱动的发布不重复运行完整 CI，但发布前会逐一确认 main 的 required checks
+# 在 tag 指向的 commit 上已完成且 conclusion=success。检查名单显式固定在下方，
+# 因为 GitHub Actions GITHUB_TOKEN 无权读取 Administration 级的 Branch Protection API。
+# 校验：tag 严格 vX.Y.Z 格式、真实存在、--verify-tag、
 # tag 指向的 commit 必须是 origin/main 的祖先（git merge-base --is-ancestor）、
 # CHANGELOG 必须有对应版本段；workflow_dispatch 的手工 tag 输入走同一套校验。
 # 另增加 images job：构建多阶段镜像、推送到 GHCR，并把每个镜像的
@@ -35,9 +37,12 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      checks: read
+      statuses: read
     outputs:
       tag: ${{ steps.notes.outputs.tag }}
       version: ${{ steps.notes.outputs.version }}
+      commit: ${{ steps.notes.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,12 +99,134 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "commit=$TAG_COMMIT" >> "$GITHUB_OUTPUT"
           {
             echo '### Release notes preview'
             echo '```'
             cat release-notes.md
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Require every protected-branch check to pass at the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TAG_COMMIT: ${{ steps.notes.outputs.commit }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.request
+
+          repository = os.environ["REPOSITORY"]
+          commit = os.environ["TAG_COMMIT"]
+          token = os.environ["GH_TOKEN"]
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+
+          def get(path):
+              request = urllib.request.Request(
+                  f"https://api.github.com/repos/{repository}/{path}", headers=headers
+              )
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  return json.load(response)
+
+          # Keep this list in sync with the required checks on main. Reading
+          # branches/main/protection requires Administration access, which the
+          # workflow's GITHUB_TOKEN deliberately does not have.
+          contexts = [
+              "verify",
+              "engine-openapi",
+              "Java 路由粗筛（秒级，无需起服务）",
+              "最小授权脚本与迁移表集合对账",
+              "SBOM (syft / CycloneDX + SPDX)",
+              "Dependency Review (PR)",
+              "npm audit (prod deps, high)",
+              "CodeQL (java-kotlin)",
+              "CodeQL (javascript-typescript)",
+              "CodeQL (python)",
+              "版本下限矩阵 java 17",
+              "版本下限矩阵 node 22.22.0",
+              "版本下限矩阵 python 3.11",
+          ]
+
+          runs = []
+          page = 1
+          while True:
+              payload = get(f"commits/{commit}/check-runs?per_page=100&page={page}")
+              batch = payload.get("check_runs") or []
+              runs.extend(batch)
+              if len(batch) < 100:
+                  break
+              page += 1
+          statuses = (get(f"commits/{commit}/status").get("statuses") or [])
+
+          failures = []
+          for context in contexts:
+              matching = [run for run in runs if run.get("name") == context]
+              checks_pass = bool(matching) and all(
+                  run.get("status") == "completed" and run.get("conclusion") == "success"
+                  for run in matching
+              )
+              pass_detail = f"successful at {commit}"
+
+              # dependency-review-action only runs for pull_request events, so its
+              # check is normally skipped on the merge commit's push workflows.
+              # Do not treat that skip as success: require the same check to have
+              # succeeded at the head of the PR that produced this merge commit.
+              if (
+                  not checks_pass
+                  and context == "Dependency Review (PR)"
+                  and matching
+                  and all(
+                      run.get("status") == "completed"
+                      and run.get("conclusion") in ("success", "skipped")
+                      for run in matching
+                  )
+              ):
+                  for pr in get(f"commits/{commit}/pulls"):
+                      if not pr.get("merged_at") or pr.get("merge_commit_sha") != commit:
+                          continue
+                      pr_head = (pr.get("head") or {}).get("sha")
+                      if not pr_head:
+                          continue
+                      pr_runs = (
+                          get(f"commits/{pr_head}/check-runs?per_page=100").get("check_runs")
+                          or []
+                      )
+                      if any(
+                          run.get("name") == context
+                          and run.get("status") == "completed"
+                          and run.get("conclusion") == "success"
+                          for run in pr_runs
+                      ):
+                          checks_pass = True
+                          pass_detail = (
+                              f"successful at PR #{pr['number']} head {pr_head}; "
+                              "merge-commit push run is PR-only and skipped"
+                          )
+                          break
+
+              legacy = next((item for item in statuses if item.get("context") == context), None)
+              legacy_pass = legacy is not None and legacy.get("state") == "success"
+              if checks_pass or legacy_pass:
+                  print(f"PASS {context}: {pass_detail}")
+              else:
+                  detail = [
+                      f"{run.get('status')}/{run.get('conclusion')}" for run in matching
+                  ] or ["missing"]
+                  failures.append(f"{context}: {', '.join(detail)}")
+          if failures:
+              print("::error::Required checks are not green at the tagged commit:", file=sys.stderr)
+              for failure in failures:
+                  print(f" - {failure}", file=sys.stderr)
+              sys.exit(1)
+          print(f"All {len(contexts)} required checks passed at {commit}.")
+          PY
 
       - name: Create the Release
         env:
@@ -133,6 +260,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.publish.outputs.commit }}
           fetch-depth: 0
 
       - name: 确认 Buildx 可用

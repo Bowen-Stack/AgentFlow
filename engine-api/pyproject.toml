@@ -1,6 +1,6 @@
 [project]
 name = "agentflow-engine"
-version = "0.6.0"
+version = "0.6.2"
 description = "AgentFlow execution engine (data plane)"
 requires-python = ">=3.11"
 dependencies = [
@@ -22,6 +22,7 @@ dependencies = [
 dev = [
     "pytest>=8",
     "pytest-asyncio>=0.24",
+    "pytest-cov>=7",
     "fakeredis>=2.26",
     "testcontainers[postgres]>=4.8",
     "ruff>=0.8",
@@ -54,3 +55,14 @@ asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = ["."]
 markers = ["integration: 需要 ephemeral docker 容器的集成测试"]
+addopts = "--cov=app --cov-branch --cov-report=term-missing --cov-report=xml --cov-report=html --cov-fail-under=50"
+
+[tool.coverage.run]
+source = ["app"]
+relative_files = true
+
+[tool.coverage.xml]
+output = "coverage.xml"
+
+[tool.coverage.html]
+directory = "htmlcov"

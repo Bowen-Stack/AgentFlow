@@ -170,6 +170,10 @@ public class ExecutionController {
 
     @PostMapping("/api/v1/executions/{id}/cancel")
     public ApiResponse<Map<String, Object>> cancel(@PathVariable String id) {
+        var tenant = TenantContext.require();
+        if (!tenant.atLeast("EDITOR")) {
+            throw new BusinessException(ErrorCode.WF_FORBIDDEN_001, "insufficient role");
+        }
         requireOwned(id);
         return ApiResponse.ok(engine.cancelExecution(id));
     }

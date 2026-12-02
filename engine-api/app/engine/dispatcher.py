@@ -124,7 +124,9 @@ class Dispatcher:
                 # 预算对账：旧执行器已不在，未完成节点重放时会重新 reserve，因此
                 # 清空在途计数后按事件流汇总额重建（§5.6）。不重置会把上一轮残留的
                 # 在途计数带进新执行器，让 checkpoint 的 reconcile 一直空转。
-                await self._budget.reconcile(req.execution_id, state.token_used, reset_inflight=True)
+                await self._budget.reconcile(
+                    req.execution_id, state.token_used, reset_inflight=True
+                )
             else:
                 state = ExecutionState(
                     execution_id=req.execution_id, seed=req.execution_seed or secrets.token_hex(16)

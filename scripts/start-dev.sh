@@ -17,7 +17,35 @@ for c in agentflow-mysql agentflow-rmq-broker; do
   done
   [ "$state" = "healthy" ] || { echo "$c 未在 3 分钟内 healthy" >&2; exit 1; }
 done
-docker exec -i agentflow-mysql mysql --default-character-set=utf8mb4 -uroot -p"${AF_MYSQL_ROOT_PASSWORD:-root}" agentflow < "$ROOT/scripts/seed-demo.sql" || true
+
+echo '==> [2.5/5] 等待 Flyway 迁移和 grants 授权完成'
+wait_container_success() {
+  local container="$1" status="" exit_code=""
+  for i in $(seq 1 60); do
+    status="$(docker inspect -f '{{.State.Status}}' "$container" 2>/dev/null)" || status="missing"
+    exit_code="$(docker inspect -f '{{.State.ExitCode}}' "$container" 2>/dev/null)" || exit_code=""
+    if [ "$status" = "exited" ] && [ "$exit_code" = "0" ]; then
+      return 0
+    fi
+    if [[ "$exit_code" =~ ^[1-9][0-9]*$ ]]; then
+      echo "$container 执行失败（exit $exit_code）" >&2
+      docker logs --tail 50 "$container" >&2 || :
+      return 1
+    fi
+    sleep 3
+  done
+  echo "$container 未在 3 分钟内成功结束" >&2
+  docker logs --tail 50 "$container" >&2 || :
+  return 1
+}
+wait_container_success agentflow-flyway
+wait_container_success agentflow-grants
+
+echo '==> [2.6/5] 应用种子数据（幂等）'
+# 从 MySQL 容器自身读取 Compose 注入的 root 口令，不在宿主命令行暴露真实密码。
+docker exec -i agentflow-mysql sh -c \
+  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --default-character-set=utf8mb4 -uroot agentflow' \
+  < "$ROOT/scripts/seed-demo.sql"
 
 # 全容器模式下 jar 由 Dockerfile 的 java-build stage 打包，宿主机 mvn 产物根本不被使用；
 # 移入开发模式分支，避免只装了 Docker 的机器因缺 mvn 直接退出。
@@ -53,6 +81,36 @@ if [ -z "${AF_LLM_API_KEY:-}" ] && [ -n "${DEEPSEEK_API_KEY:-}" ]; then
 fi
 
 # 全容器模式下 topic 由 compose 的 mq-init 服务预建，宿主机无需重复
+wait_all_services() {
+  local frontend_url="$1"
+  local targets=(
+    "workflow-service|http://127.0.0.1:8084/health"
+    "agent-gateway|http://127.0.0.1:8080/health"
+    "audit-service|http://127.0.0.1:8086/health"
+    "connector-service|http://127.0.0.1:8085/health"
+    "engine-api|http://127.0.0.1:8000/internal/health/ready"
+    "frontend|$frontend_url"
+  )
+  local pending=("${targets[@]}")
+  for i in $(seq 1 60); do
+    local next=() target name url code
+    for target in "${pending[@]}"; do
+      name="${target%%|*}"
+      url="${target#*|}"
+      code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$url" || printf '000')"
+      [ "$code" = "200" ] || next+=("$target")
+    done
+    pending=("${next[@]}")
+    [ "${#pending[@]}" -eq 0 ] && return 0
+    sleep 2
+  done
+  echo '以下服务未在 120 秒内就绪：' >&2
+  for target in "${pending[@]}"; do echo " - ${target%%|*}" >&2; done
+  echo '请查看 logs/*.log 或 docker compose logs；启动失败。' >&2
+  return 1
+}
+
+# 全容器模式下 topic 由 compose 的 mq-init 服务预建，宿主机无需重复
 if [ "${AF_CONTAINERS:-0}" != "1" ]; then
 echo '==> [3.5/5] 预建 MQ topic（避免消费端等首条消息才拿到路由）'
 # autoCreateTopicEnable 只在「第一次发送」时建 topic；消费端在消息到来前查路由会拿到 17。
@@ -83,6 +141,7 @@ if [ "${AF_CONTAINERS:-0}" = "1" ]; then
   echo '==> [4/5] AF_CONTAINERS=1：全栈 compose 起应用层'
   docker compose -f "$ROOT/ops/docker-compose.infra.yml" \
                  -f "$ROOT/ops/docker-compose.app.yml" up -d
+  wait_all_services 'http://127.0.0.1:8081'
   echo '==> 网关 http://127.0.0.1:8080 / 前端 http://127.0.0.1:8081'
   exit 0
 fi
@@ -113,16 +172,8 @@ echo '==> [5/5] 前端 :5174'
 (cd "$ROOT/frontend" && nohup npm run dev > "$LOGS/frontend.out.log" 2> "$LOGS/frontend.err.log" &
   echo $! > "$LOGS/frontend.pid")
 
-echo '==> 等待 gateway 就绪'
-for i in $(seq 1 60); do
-  # /health 会连带探 Redis：依赖不可用时返回 503，正好当作 readiness 用
-  code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/health || true)"
-  if [ "$code" = "200" ]; then
-    echo "    就绪（约 $((i * 2))s）"
-    break
-  fi
-  sleep 2
-done
+echo '==> 等待全部服务就绪'
+wait_all_services 'http://127.0.0.1:5174'
 
 echo ''
 echo 'AgentFlow 已启动：http://127.0.0.1:5174  (admin@agentflow.dev / agentflow123)'
