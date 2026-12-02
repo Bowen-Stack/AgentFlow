@@ -2,8 +2,10 @@ package com.agentflow.common.pii;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -76,6 +78,22 @@ class PiiMaskerTest {
     void bankCardNotMaskedWhenLuhnInvalid() {
         var r = PiiMasker.mask("流水号 1234567890123456");
         assertFalse(r.masked().contains("[BANK_CARD]"));
+    }
+
+    @Test
+    void emailDomainUsesLabelsWithoutAmbiguousDotBacktracking() {
+        assertEquals("联系 [EMAIL]", PiiMasker.mask("联系 user@mail.example.com").masked());
+        assertFalse(PiiMasker.containsPii("user@example..com"));
+    }
+
+    @Test
+    void emailMaskingDoesNotBacktrackOnLongMalformedInput() {
+        String malformed = "%".repeat(50_000);
+        assertTimeoutPreemptively(Duration.ofSeconds(1), () -> {
+            var result = PiiMasker.mask(malformed);
+            assertEquals(0, result.count());
+            assertEquals(malformed, result.masked());
+        });
     }
 
     @Test
