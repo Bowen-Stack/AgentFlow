@@ -9,6 +9,14 @@
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-02
+
+### 安全修复与依赖维护
+
+- 修复 PII 邮箱本地部分正则的无锚点贪婪回溯 ReDoS：将本地部分长度约束到 64 字符上限，并补充 65 字符非法输入不得误匹配的回归测试，Java 与 Python 规则保持 parity。
+- 聚合维护更新：JaCoCo 0.8.16；sbom-action 固定 v0.24.4、codeql-action 固定 v4.39.5 完整提交 SHA；8 个 Python minor/patch 依赖更新并刷新全部 58 个精确 pin 的真实 PyPI sha256。
+- PR #56、#57 的全部检查及合并后的 main 工作流成功；本版本由 Release tag 工作流最终验证。
+
 ## [0.6.1] - 2026-12-01
 
 ### 深度体检修复
