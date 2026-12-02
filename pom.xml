@@ -41,7 +41,7 @@
         <pdfbox.version>3.0.8</pdfbox.version>
         <!-- POI 5.5.x 为 Java 8 基线的维护线；6.0.0 起要求 JDK 17+，暂留 5.5.x 降低迁移面 -->
         <poi.version>5.5.1</poi.version>
-        <jacoco.version>0.8.13</jacoco.version>
+        <jacoco.version>0.8.16</jacoco.version>
     </properties>
 
     <dependencyManagement>
