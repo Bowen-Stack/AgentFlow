@@ -27,7 +27,7 @@
 
 ```bash
 export PREV_TAG=v0.5.0
-export OWNER=ybw0405-study
+export OWNER=Bowen-Stack
 export REPO=AgentFlow
 
 # 从该 Release 下载 digests.txt（也可在 Actions 的 image-digests-<tag> artifact 里取）
@@ -38,8 +38,8 @@ cat ./rollback/digests.txt
 `digests.txt` 每行形如：
 
 ```
-ghcr.io/ybw0405-study/agentflow-workflow-service:0.5.0@sha256:0123...
-ghcr.io/ybw0405-study/agentflow-engine-api:0.5.0@sha256:abcd...
+ghcr.io/Bowen-Stack/agentflow-workflow-service:0.5.0@sha256:0123...
+ghcr.io/Bowen-Stack/agentflow-engine-api:0.5.0@sha256:abcd...
 ```
 
 把它解析成可复用的映射（不改写文件、不猜 digest）：
@@ -79,9 +79,9 @@ done
 # ops/rollback/prev-version.override.yml —— 由 digests.txt 生成，勿手写 digest
 services:
   workflow-service:
-    image: ghcr.io/ybw0405-study/agentflow-workflow-service:0.5.0@sha256:0123...
+    image: ghcr.io/Bowen-Stack/agentflow-workflow-service:0.5.0@sha256:0123...
   engine-api:
-    image: ghcr.io/ybw0405-study/agentflow-engine-api:0.5.0@sha256:abcd...
+    image: ghcr.io/Bowen-Stack/agentflow-engine-api:0.5.0@sha256:abcd...
 ```
 
 ```bash

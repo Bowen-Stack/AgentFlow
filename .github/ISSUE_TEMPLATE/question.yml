@@ -6,8 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        提问前请先看 [docs/README.md](https://github.com/ybw0405-study/AgentFlow/blob/main/docs/README.md)
-        与 [SUPPORT.md](https://github.com/ybw0405-study/AgentFlow/blob/main/SUPPORT.md)。
+        提问前请先看 [docs/README.md](https://github.com/Bowen-Stack/AgentFlow/blob/main/docs/README.md)
+        与 [SUPPORT.md](https://github.com/Bowen-Stack/AgentFlow/blob/main/SUPPORT.md)。
 
   - type: textarea
     id: question

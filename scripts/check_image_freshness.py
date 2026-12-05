@@ -21,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MIGRATION_DIR = ROOT / "db" / "mysql" / "migration"
-IMAGE = os.environ.get("AF_WORKFLOW_IMAGE", "ghcr.io/ybw0405-study/agentflow-workflow-service:0.6.0")
+IMAGE = os.environ.get("AF_WORKFLOW_IMAGE", "ghcr.io/Bowen-Stack/agentflow-workflow-service:0.6.0")
 
 
 def _run(argv: list[str]) -> str:
