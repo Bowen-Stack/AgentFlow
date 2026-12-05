@@ -1,11 +1,11 @@
 # AgentFlow · 可视化 Agent 工作流编排平台
 
-[![java-ci](https://github.com/ybw0405-study/AgentFlow/actions/workflows/java-ci.yml/badge.svg)](https://github.com/ybw0405-study/AgentFlow/actions/workflows/java-ci.yml)
-[![python-ci](https://github.com/ybw0405-study/AgentFlow/actions/workflows/python-ci.yml/badge.svg)](https://github.com/ybw0405-study/AgentFlow/actions/workflows/python-ci.yml)
-[![frontend-ci](https://github.com/ybw0405-study/AgentFlow/actions/workflows/frontend-ci.yml/badge.svg)](https://github.com/ybw0405-study/AgentFlow/actions/workflows/frontend-ci.yml)
-[![contract-drift](https://github.com/ybw0405-study/AgentFlow/actions/workflows/contract-drift.yml/badge.svg)](https://github.com/ybw0405-study/AgentFlow/actions/workflows/contract-drift.yml)
-[![e2e](https://github.com/ybw0405-study/AgentFlow/actions/workflows/e2e.yml/badge.svg)](https://github.com/ybw0405-study/AgentFlow/actions/workflows/e2e.yml)
-[![eval-nightly](https://github.com/ybw0405-study/AgentFlow/actions/workflows/eval-nightly.yml/badge.svg)](https://github.com/ybw0405-study/AgentFlow/actions/workflows/eval-nightly.yml)
+[![java-ci](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/java-ci.yml/badge.svg)](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/java-ci.yml)
+[![python-ci](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/python-ci.yml/badge.svg)](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/python-ci.yml)
+[![frontend-ci](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/frontend-ci.yml/badge.svg)](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/frontend-ci.yml)
+[![contract-drift](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/contract-drift.yml/badge.svg)](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/contract-drift.yml)
+[![e2e](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/e2e.yml/badge.svg)](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/e2e.yml)
+[![eval-nightly](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/eval-nightly.yml/badge.svg)](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/eval-nightly.yml)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 Vue3 画布拖拽编排 DAG（LLM / 工具 / 检索 / 条件 / 循环 / 人工审批），**事件溯源执行引擎**

@@ -28,7 +28,7 @@ cd frontend; npm install; cd ..
   备用账号 `Y-super000` 可提供非作者批准，避免作者账号自批；两个账号由同一维护者控制，
   因此这只是非作者批准机制，**不构成独立的第二人复核**。
 - 仓库级安全开关**已启用 3 项**：`dependabot_security_updates` / `secret_scanning` /
-  `secret_scanning_push_protection`（可用 `gh api repos/ybw0405-study/AgentFlow --jq .security_and_analysis` 反查）。
+  `secret_scanning_push_protection`（可用 `gh api repos/Bowen-Stack/AgentFlow --jq .security_and_analysis` 反查）。
   `secret_scanning_non_provider_patterns` 与 `secret_scanning_validity_checks` 经 API 提交后
   仍回 `disabled`，需到 Settings → Code security and analysis 网页确认是否受账户计划限制。
 - `.github/workflows/` 的流水线与 `security.yml`、`CODEOWNERS` 仍**需合并推送到 `main`**
@@ -38,11 +38,11 @@ cd frontend; npm install; cd ..
 ### 回读校验 / 剩余待办
 
 ```bash
-gh api repos/ybw0405-study/AgentFlow/branches/main/protection \
+gh api repos/Bowen-Stack/AgentFlow/branches/main/protection \
   --jq '{contexts:.required_status_checks.contexts, strict:.required_status_checks.strict,
          reviews:.required_pull_request_reviews, enforce_admins:.enforce_admins.enabled,
          linear:.required_linear_history.enabled}'
-gh api repos/ybw0405-study/AgentFlow --jq '.security_and_analysis'
+gh api repos/Bowen-Stack/AgentFlow --jq '.security_and_analysis'
 ```
 
 > `contexts` 必须与 PR 上**实际出现的检查名逐字一致**；新增 workflow 时先跑

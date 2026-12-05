@@ -12,34 +12,34 @@
 #
 # 评审边界：单人维护仓库，第二个账号仅用于满足分支保护的「非作者批准」要求，
 # 不构成独立复核；真正的把关来自 required_status_checks 与发布 runbook。
-# PR 作者不能批准自己的 PR，因此 ybw0405-study 开的 PR 由 Y-super000 批准。
+# PR 作者不能批准自己的 PR，因此 Bowen-Stack 开的 PR 由 Y-super000 批准。
 
 # 默认兜底：以上未列出的路径由维护者负责
-* @ybw0405-study @Y-super000
+* @Bowen-Stack @Y-super000
 
 # 引擎（Python）
-/engine-api/ @ybw0405-study @Y-super000
+/engine-api/ @Bowen-Stack @Y-super000
 # 前端（Vue / Vite）
-/frontend/ @ybw0405-study @Y-super000
+/frontend/ @Bowen-Stack @Y-super000
 # Java 控制面各服务
-/agent-gateway/ @ybw0405-study @Y-super000
-/workflow-service/ @ybw0405-study @Y-super000
-/connector-service/ @ybw0405-study @Y-super000
-/audit-service/ @ybw0405-study @Y-super000
-/common/ @ybw0405-study @Y-super000
+/agent-gateway/ @Bowen-Stack @Y-super000
+/workflow-service/ @Bowen-Stack @Y-super000
+/connector-service/ @Bowen-Stack @Y-super000
+/audit-service/ @Bowen-Stack @Y-super000
+/common/ @Bowen-Stack @Y-super000
 # 配置与数据
-/config/ @ybw0405-study @Y-super000
-/db/ @ybw0405-study @Y-super000
+/config/ @Bowen-Stack @Y-super000
+/db/ @Bowen-Stack @Y-super000
 # 文档 / 运维 / 脚本 / 端到端
-/docs/ @ybw0405-study @Y-super000
-/ops/ @ybw0405-study @Y-super000
-/scripts/ @ybw0405-study @Y-super000
-/e2e/ @ybw0405-study @Y-super000
+/docs/ @Bowen-Stack @Y-super000
+/ops/ @Bowen-Stack @Y-super000
+/scripts/ @Bowen-Stack @Y-super000
+/e2e/ @Bowen-Stack @Y-super000
 # CI 与仓库治理
-/.github/ @ybw0405-study @Y-super000
-/pom.xml @ybw0405-study @Y-super000
-/CONTRIBUTING.md @ybw0405-study @Y-super000
-/SECURITY.md @ybw0405-study @Y-super000
-/SUPPORT.md @ybw0405-study @Y-super000
-/CHANGELOG.md @ybw0405-study @Y-super000
-/.gitignore @ybw0405-study @Y-super000
+/.github/ @Bowen-Stack @Y-super000
+/pom.xml @Bowen-Stack @Y-super000
+/CONTRIBUTING.md @Bowen-Stack @Y-super000
+/SECURITY.md @Bowen-Stack @Y-super000
+/SUPPORT.md @Bowen-Stack @Y-super000
+/CHANGELOG.md @Bowen-Stack @Y-super000
+/.gitignore @Bowen-Stack @Y-super000

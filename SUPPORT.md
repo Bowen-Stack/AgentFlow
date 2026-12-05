@@ -17,9 +17,9 @@
 
 | 类型 | 渠道 |
 | --- | --- |
-| 缺陷报告 | [GitHub Issues](https://github.com/ybw0405-study/AgentFlow/issues)（`Bug 报告` 模板，即 `.github/ISSUE_TEMPLATE/bug_report.yml`） |
-| 功能建议 / 改进 | [GitHub Issues](https://github.com/ybw0405-study/AgentFlow/issues)（`需求 / 改进` 模板，即 `.github/ISSUE_TEMPLATE/feature_request.yml`） |
-| 使用与环境配置问题 | 直接开普通 Issue（仓库未配置「问题咨询」专用模板或 contact_links） |
+| 缺陷报告 | [GitHub Issues](https://github.com/Bowen-Stack/AgentFlow/issues)（`Bug 报告` 模板，即 `.github/ISSUE_TEMPLATE/bug_report.yml`） |
+| 功能建议 / 改进 | [GitHub Issues](https://github.com/Bowen-Stack/AgentFlow/issues)（`需求 / 改进` 模板，即 `.github/ISSUE_TEMPLATE/feature_request.yml`） |
+| 使用与环境配置问题 | [GitHub Issues](https://github.com/Bowen-Stack/AgentFlow/issues)（选择「问题咨询」模板，提问前先看「使用文档」链接） |
 | 安全漏洞 | 见 [SECURITY.md](SECURITY.md)，**不要开公开 Issue**，发邮件到 1448943162@qq.com |
 
 ## 提问前请准备

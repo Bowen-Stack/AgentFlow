@@ -1,11 +1,11 @@
 # AgentFlow · 可视化 Agent 工作流编排平台
 
-[![java-ci](https://github.com/ybw0405-study/AgentFlow/actions/workflows/java-ci.yml/badge.svg)](https://github.com/ybw0405-study/AgentFlow/actions/workflows/java-ci.yml)
-[![python-ci](https://github.com/ybw0405-study/AgentFlow/actions/workflows/python-ci.yml/badge.svg)](https://github.com/ybw0405-study/AgentFlow/actions/workflows/python-ci.yml)
-[![frontend-ci](https://github.com/ybw0405-study/AgentFlow/actions/workflows/frontend-ci.yml/badge.svg)](https://github.com/ybw0405-study/AgentFlow/actions/workflows/frontend-ci.yml)
-[![contract-drift](https://github.com/ybw0405-study/AgentFlow/actions/workflows/contract-drift.yml/badge.svg)](https://github.com/ybw0405-study/AgentFlow/actions/workflows/contract-drift.yml)
-[![e2e](https://github.com/ybw0405-study/AgentFlow/actions/workflows/e2e.yml/badge.svg)](https://github.com/ybw0405-study/AgentFlow/actions/workflows/e2e.yml)
-[![release](https://img.shields.io/github/v/release/ybw0405-study/AgentFlow)](https://github.com/ybw0405-study/AgentFlow/releases)
+[![java-ci](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/java-ci.yml/badge.svg)](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/java-ci.yml)
+[![python-ci](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/python-ci.yml/badge.svg)](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/python-ci.yml)
+[![frontend-ci](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/frontend-ci.yml/badge.svg)](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/frontend-ci.yml)
+[![contract-drift](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/contract-drift.yml/badge.svg)](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/contract-drift.yml)
+[![e2e](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/e2e.yml/badge.svg)](https://github.com/Bowen-Stack/AgentFlow/actions/workflows/e2e.yml)
+[![release](https://img.shields.io/github/v/release/Bowen-Stack/AgentFlow)](https://github.com/Bowen-Stack/AgentFlow/releases)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 企业级可视化 Agent 工作流编排：画布拖拽编排 DAG（LLM / 工具 / 检索 / 条件 / 循环 / 人工审批），事件溯源执行引擎（崩溃可恢复、按 callId 幂等去重的 at-least-once 副作用），全链路治理（租户隔离、预算硬停止、PII 双层脱敏、审计只追加）。
