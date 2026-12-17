@@ -24,15 +24,18 @@ class Settings(BaseSettings):
         default="dev-internal-token",
         validation_alias=AliasChoices("AF_ENGINE_INTERNAL_TOKEN", "AF_INTERNAL_TOKEN"),
     )
-    gateway_base_url: str = "http://127.0.0.1:8080"  # 引擎回调控制面的唯一入口（§5.2）
+    gateway_base_url: str = "http://127.0.0.1:8080"  # 引擎回调控制面的唯一入口
     pg_migrations_path: str = "../db/postgres/migration"
 
     host: str = "0.0.0.0"
     port: int = 8000
     log_level: str = "INFO"
+    # 慢请求阈值：超过才打一行 access 日志。正常 2xx 快速请求不落日志，
+    # 否则投影器 500ms 轮询会把事件尾读日志刷满（只要求可定位，不要求全量）。
+    slow_request_ms: int = 800
 
     # 阶段门：只有已实现执行器的节点类型才放行（DSL 校验阶段拒绝未实现的）
-    # P0: start/end/llm/tool；P1 逐步放开 condition/transform/loop/parallel/subworkflow；
+    # start/end/llm/tool；逐步放开 condition/transform/loop/parallel/subworkflow；
     # retrieval 在文档知识库落地后放开（V009 + KnowledgeService + RetrievalExecutor）。
     supported_node_types: frozenset[str] = frozenset(
         {
@@ -48,19 +51,11 @@ class Settings(BaseSettings):
             "subworkflow",
             "human_gate",
             "mcp",
+            "agent",
         }
     )
 
     gate_sweep_interval_s: int = 15  # human_gate 超时扫描间隔
-
-    # 裁决 MQ 通道（引擎主动拉取 af-gate-decision）。AF_MQ_ENABLED 与 Java 侧同名，
-    # 一个开关同时管生产与消费；mq_consume 是子开关，用于「只发不收」的灰度场景。
-    mq_enabled: bool = False
-    mq_consume: bool = True
-    mq_namesrv: str = "127.0.0.1:9876"
-    # 容器部署时把 namesrv 广播的 broker host 重写为内网服务名（如 rocketmq-broker）。
-    # 空值表示不重写，非容器（宿主机直连 127.0.0.1:10911 端口映射）行为不变。
-    mq_broker_host: str = ""
 
     # 语义检索（retrieval 节点 vector/hybrid 模式）：未配置时向量模式明确报
     # RETRIEVAL-VECTOR-NOT_CONFIGURED-001，lexical 默认行为逐字节不变。
@@ -71,6 +66,9 @@ class Settings(BaseSettings):
     embedding_timeout_ms: int = 10000
     # 单次请求懒索引的切片上限（超出明确拒绝，不静默截断）
     retrieval_index_cap: int = 2000
+    # 查询请求内联 embedding 的切片上限：超出转后台预热，节点以可重试的
+    # RETRIEVAL-INDEX-WARMING-001 显式失败，避免单请求承担全量索引
+    retrieval_inline_embed_limit: int = 32
     # rerank 精排（retrieval 节点 rerank=true 时启用）：OpenAI 兼容 /rerank 端点。
     # 未配置时 rerank=true 明确报 RERANK-NOT_CONFIGURED-001，不静默回退到融合次序。
     rerank_base_url: str = ""
@@ -80,10 +78,6 @@ class Settings(BaseSettings):
     # rerank 前召回的候选放大因子：先取 top_k * factor 个候选再精排截断，
     # 让 rerank 能从更大范围捞回被向量/词法排序误杀的块。
     rerank_candidate_factor: int = 3
-    mq_gate_topic: str = "af-gate-decision"
-    mq_gate_group: str = "af-engine-gate-consumer"
-    mq_poll_timeout_ms: int = 3_000
-    mq_pull_batch: int = 32
     checkpoint_interval: int = 10  # 每 N 个事件写一次 CheckpointCreated
     lease_ttl_ms: int = 30_000  # 执行租约 TTL
     lease_renew_ms: int = 10_000  # 续约间隔
@@ -108,6 +102,18 @@ class Settings(BaseSettings):
     llm_send_seed: bool = False  # 部分厂商支持 seed，用于重放确定性；不支持时须关闭
     llm_allow_insecure_http: bool = False  # 生产默认禁止明文 http 外送密钥
     llm_stream: bool = False  # LLM 节点逐 token 流式（OutputDelta 展示事件）；opt-in，默认关闭
+
+    # 模型网关（opt-in）：主模型瞬时失败时按顺序降级到 fallback 模型；
+    # 连续失败达阈值熔断冷却，冷却后半开探测。留空 = 不启用路由，行为不变。
+    llm_fallback_models: str = ""
+    llm_circuit_failure_threshold: int = 3
+    llm_circuit_cooldown_s: float = 30.0
+    # 语义缓存：embedding 余弦相似度命中即返回历史回答（仅 text 模式、非流式）。
+    # 需要同时配置 AF_EMBEDDING_*；默认关闭，避免缓存悄悄改变模型输出。
+    semantic_cache_enabled: bool = False
+    semantic_cache_threshold: float = 0.95
+    semantic_cache_ttl_s: int = 3600
+    semantic_cache_max_entries: int = 500
 
     # LangFuse 追踪导出：复用 DocQA 自托管实例（compose profile langfuse），按 project 隔离。
     # 默认关闭：不安装任何 OTel 组件，执行管道与关闭前逐字节一致。

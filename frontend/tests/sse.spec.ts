@@ -4,7 +4,7 @@ import type { SseFrame } from '@/api/sse'
 
 const encoder = new TextEncoder()
 
-/** 构造可逐块读取的 SSE 响应，并记录 reader.cancel() 是否被调用。 */
+/** 构造可逐块读取的 SSE 响应，并记录 reader.cancel 是否被调用。 */
 function sseBody(chunks: string[], contentType = 'text/event-stream') {
   const cancel = vi.fn(async () => {})
   const encoded = chunks.map((c) => encoder.encode(c))

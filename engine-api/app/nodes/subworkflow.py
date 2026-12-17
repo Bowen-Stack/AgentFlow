@@ -1,4 +1,4 @@
-"""subworkflow 节点：调用另一个已发布工作流的不可变 DSL 快照（§9 / P1）。
+"""subworkflow 节点：调用另一个已发布工作流的不可变 DSL 快照。
 
 - version_policy=LATEST_PUBLISHED：经 gateway 查 current 版本；FIXED：按 versionId 查；
 - input/output mapping：父变量 → 子初始变量、子结果 → 父输出；

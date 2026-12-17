@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from ..commands.idempotency import IdempotencyLedger
     from ..dsl.models import VariableSpec
     from ..events.types import Event
     from ..governance.budget import BudgetLedger
@@ -52,6 +53,11 @@ class NodeContext:
     now: Callable[[], float] = time.monotonic
     # 子图执行入口（loop/parallel/subworkflow 用）；由 NodeRunner 装配，普通节点为 None
     subgraph: SubgraphRunner | None = None
+    # 幂等账本：由 NodeRunner 在恢复时从事件流折叠装配；节点据此决定是否重放副作用。
+    # None 表示未启用（例如直接调用节点的旧测试），此时节点退化为原有行为。
+    idempotency_ledger: IdempotencyLedger | None = None
+    # 是否为崩溃恢复后的执行（决定要不要在调用外部副作用前查账本）
+    resumed: bool = False
 
     def template_context(self) -> dict[str, Any]:
         return {
@@ -63,7 +69,7 @@ class NodeContext:
         }
 
     def derived_seed(self) -> str:
-        """确定性随机种子：executionSeed + nodeKey + attempt（§8.2.2）。"""
+        """确定性随机种子：executionSeed + nodeKey + attempt。"""
         return hashlib.sha256(f"{self.seed}|{self.node_key}|{self.attempt}".encode()).hexdigest()
 
     def rng(self) -> random.Random:

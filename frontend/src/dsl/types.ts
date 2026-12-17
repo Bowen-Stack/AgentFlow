@@ -1,5 +1,5 @@
 /** DSL TypeScript 类型（与 engine-api app/dsl/models.py 一一对应）。
- * CT-1：所有枚举联合类型从 contract-enums.ts 派生，避免与取值数组各写一份。 */
+ * 所有枚举联合类型从 contract-enums.ts 派生，避免与取值数组各写一份。 */
 import type { LlmProvider, NodeType, OutputMode, VariableType } from './contract-enums'
 
 export type { LlmProvider, NodeType, OutputMode, VariableType } from './contract-enums'
@@ -105,6 +105,11 @@ export const NODE_TYPE_METAS: NodeTypeMeta[] = [
   { type: 'llm', label: 'LLM', description: '模型调用（连接器或进程级端点）' },
   { type: 'tool', label: 'Tool', description: '连接器工具调用（经 connector-service 出网）' },
   { type: 'mcp', label: 'MCP', description: 'MCP 资源读取 / 提示模板（tools 走 Tool 节点）' },
+  {
+    type: 'agent',
+    label: 'Agent',
+    description: '模型自主选择工具的多步循环（原生 tool calling + 会话记忆）',
+  },
   { type: 'retrieval', label: 'Retrieval', description: '从导入的文档里检索真实片段' },
   {
     type: 'condition',

@@ -15,7 +15,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
  *
  * <p>Redis 不可用时 fail-open：后台轮询漏做比重复做严重得多。
  */
-public class RedisLease {
+public class RedisLease implements LeaderLease {
 
     private static final Logger log = LoggerFactory.getLogger(RedisLease.class);
 

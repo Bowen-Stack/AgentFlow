@@ -177,7 +177,7 @@ Write-Host '==> [3.5/5] 预建 MQ topic（避免消费端等首条消息才拿�
 #  2) mqadmin 命令失败时退出码仍是 0，不能信退出码——用 topicRoute 输出里有无 brokerDatas 判定。
 # HOME=/tmp：命名卷属主问题让 rocketmq 用户建不了 ~/logs/rocketmqlogs，工具日志改写到 /tmp。
 # broker 的 TCP 健康检查通过 ≠ 已完成首次 namesrv 注册（注册周期 ~30s），预建带重试窗口。
-foreach ($t in @('af-audit-event', 'af-gate-decision')) {
+foreach ($t in @('af-audit-event')) {
   $ok = $false
   foreach ($i in 1..18) {
     docker exec -e HOME=/tmp agentflow-rmq-broker sh -c "sh mqadmin updateTopic -n rocketmq-namesrv:9876 -c DefaultCluster -t $t" *> $null

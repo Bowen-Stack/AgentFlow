@@ -1,4 +1,4 @@
-"""单节点执行：调度事件 + 重试 + 超时 + checkpoint 触发（§8.3 / §8.4）。
+"""单节点执行：调度事件 + 重试 + 超时 + checkpoint 触发。
 
 错误分类：瞬时（超时/限流/5xx）指数退避 ≤ maxAttempts；永久（DSL/参数/权限/PII/
 表达式）不重试。tool 节点 idempotent=false 时强制不重试。
@@ -13,7 +13,12 @@ import time
 import uuid
 from typing import Any
 
-from ..commands.base import digest_of
+from ..commands.base import (
+    digest_of,
+)
+from ..commands.idempotency import (
+    IdempotencyLedger,
+)
 from ..dsl.compile import Dag
 from ..dsl.models import AnyNode, WorkflowDsl
 from ..errors import (
@@ -34,7 +39,7 @@ from .state import ExecutionState
 logger = logging.getLogger(__name__)
 
 RETRYABLE_NODE_TYPES = frozenset(
-    {"llm", "retrieval", "tool", "mcp", "loop", "parallel", "subworkflow"}
+    {"llm", "retrieval", "tool", "mcp", "agent", "loop", "parallel", "subworkflow"}
 )
 
 
@@ -44,7 +49,7 @@ def checkpoint_payload(state: ExecutionState) -> dict[str, Any]:
         # 必须深拷贝：事件落库后 state.apply 会用同一份快照复原变量，
         # 若 payload 直接引用 state.variables，apply 的 clear() 会把快照清空，
         # 变量在写完 checkpoint 的瞬间整体丢失（下游节点看到空 vars）。
-        "variablesSnapshot": copy.deepcopy(state.variables),  # 入网前已脱敏（§5.3）
+        "variablesSnapshot": copy.deepcopy(state.variables),  # 入网前已脱敏
         "tokenUsed": state.token_used,
         "stepsUsed": state.steps_used,
         "version": state.version,
@@ -84,7 +89,7 @@ class NodeRunner:
         """成功返回；最终失败抛 EngineError 交给调度器。
 
         variables_override 供子图并发迭代使用：各迭代拿独立变量副本，
-        避免共享 state.variables 造成竞态（§8.3 loop 并发度）。
+        避免共享 state.variables 造成竞态（loop 并发度）。
         outputs_override 供子图节点以原始 key 引用兄弟节点输出（命名空间映射）。
         """
         retry = node.retry or dsl.defaults.retry
@@ -101,6 +106,14 @@ class NodeRunner:
         previous = state.nodes.get(node.key)
         resumed = previous is not None and previous.attempt > 0
         start_attempt = previous.attempt + 1 if resumed else 1
+
+        # 崩溃恢复时从事件流折叠幂等账本（事件是唯一真相）。
+        # 首次执行无需读取（账本为空），恢复时据此决定是否复用结果/硬停。
+        ledger = (
+            IdempotencyLedger.from_events(execution_id, await self._store.read_all(execution_id))
+            if resumed
+            else IdempotencyLedger()
+        )
         if start_attempt > max_attempts:
             logger.warning(
                 "node %s execution=%s resumed past retry budget (attempt=%s > %s); "
@@ -166,6 +179,8 @@ class NodeRunner:
                     emit=emit,
                     authorized_connector_ids=authorized_connector_ids,
                     space_id=space_id,
+                    idempotency_ledger=ledger,
+                    resumed=resumed,
                 )
                 ctx.subgraph = SubgraphRunner(self, state, ctx, dsl)
                 await emit(EventType.NODE_STARTED, {"attempt": attempt})

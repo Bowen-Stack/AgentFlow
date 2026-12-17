@@ -6,7 +6,7 @@ import com.tngtech.archunit.junit.AnalyzeClasses;
 import com.tngtech.archunit.junit.ArchTest;
 import com.tngtech.archunit.lang.ArchRule;
 
-/** §13.1 架构门禁（agent-gateway）。 */
+/** 架构门禁（agent-gateway）。 */
 @AnalyzeClasses(packages = "com.agentflow.gateway")
 class GatewayArchitectureTest {
 

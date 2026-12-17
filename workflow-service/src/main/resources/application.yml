@@ -93,8 +93,6 @@ agentflow:
     enabled: ${AF_MQ_ENABLED:false}
     namesrv: ${AF_ROCKETMQ_NAMESRV:127.0.0.1:9876}
     topic: af-audit-event
-    # 裁决广播：引擎消费后自行续跑（与 HTTP 回调并行的第二条通道）
-    gate-topic: ${AF_ROCKETMQ_GATE_TOPIC:af-gate-decision}
     producer-group: af-workflow-producer
 
 logging:

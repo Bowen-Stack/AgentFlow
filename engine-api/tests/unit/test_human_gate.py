@@ -1,4 +1,4 @@
-"""human_gate：挂起 → 裁决 → 续跑（P3）。
+"""human_gate：挂起 → 裁决 → 续跑。
 
 覆盖：挂起不落终态、approve/reject 分支、超时按 onTimeout 自动裁决、
 重复裁决幂等、非 gate 节点拒绝、子图内禁止 gate、续跑保留 transform 变量。

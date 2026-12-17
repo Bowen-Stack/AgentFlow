@@ -9,7 +9,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * CT-2 回归：Java record 上的 {@code @Schema(requiredMode = REQUIRED)} 必须真的被
+ * 回归：Java record 上的 {@code @Schema(requiredMode = REQUIRED)} 必须真的被
  * swagger-core/springdoc 解析成 schema 的 required 数组，而不是「加了注解但没生效」。
  * 用 ModelConverters 直接解析，不需要起 Spring 全栈。
  */

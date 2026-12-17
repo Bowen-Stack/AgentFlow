@@ -1,4 +1,4 @@
-"""Prometheus 指标（§13.3）。"""
+"""Prometheus 指标。"""
 
 from __future__ import annotations
 

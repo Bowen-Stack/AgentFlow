@@ -1,4 +1,4 @@
-"""真实连接器（P2）：引擎经 gateway 代理调用，与 mock 分流、错误分类正确。"""
+"""真实连接器：引擎经 gateway 代理调用，与 mock 分流、错误分类正确。"""
 
 from __future__ import annotations
 
@@ -150,3 +150,45 @@ async def test_registry_caches_connector_and_aclose_closes_resources():
     await registry.aclose()
     assert closed == ["c-remote"]  # 关停时底层资源被释放
     assert registry._cache == {}
+
+
+async def test_forwards_w3c_traceparent_with_caller_trace_id():
+    """引擎 → connector-service 必须带 traceparent：Java 侧 TraceIdFilter 优先读它。
+
+    只传 body.traceId 时 Java 会另起 traceId，Python span 与 Java 日志/审计对不上，
+    「工具失败发生在哪一跳」就无法在 trace 里定位。
+    """
+    import re
+
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["traceparent"] = request.headers.get("traceparent", "")
+        seen["x-trace-id"] = request.headers.get("x-trace-id", "")
+        return httpx.Response(200, json={"ok": True, "data": {}})
+
+    trace = "0123456789abcdef0123456789abcdef"
+    await _connector(handler).invoke(
+        call_id="e/n/tp", operation="run", params={}, timeout_ms=1000, trace_id=trace
+    )
+    assert seen["x-trace-id"] == trace
+    m = re.fullmatch(r"00-([0-9a-f]{32})-([0-9a-f]{16})-01", seen["traceparent"])
+    assert m is not None and m.group(1) == trace
+
+
+async def test_invalid_trace_id_emits_a_valid_traceparent_instead_of_garbage():
+    """非 hex 的 trace_id 不能原样塞进 traceparent：非法帧会被下游丢弃并断链。"""
+    import re
+
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["traceparent"] = request.headers.get("traceparent", "")
+        seen["x-trace-id"] = request.headers.get("x-trace-id", "")
+        return httpx.Response(200, json={"ok": True, "data": {}})
+
+    await _connector(handler).invoke(
+        call_id="e/n/tp2", operation="run", params={}, timeout_ms=1000, trace_id="trace-1"
+    )
+    assert seen["x-trace-id"] == "trace-1"  # 关联用原文保留
+    assert re.fullmatch(r"00-[0-9a-f]{32}-[0-9a-f]{16}-01", seen["traceparent"]) is not None

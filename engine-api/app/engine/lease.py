@@ -1,4 +1,4 @@
-"""执行租约（§8.5）：Redis SET NX PX + 续约。
+"""执行租约：Redis SET NX PX + 续约。
 
 定位：租约只做冲突降级，正确性由 aggregate_version 乐观锁兜底。
 renew / release 用 WATCH/MULTI 把「比对 owner + 改写」变成原子操作：原实现

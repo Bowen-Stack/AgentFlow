@@ -9,6 +9,7 @@ from app.dsl.validate import (
     DSL_CYCLE,
     DSL_ORPHAN,
     DSL_REF,
+    DSL_SIDE_EFFECT,
     DSL_VALIDATION,
     validate_dsl,
 )
@@ -665,3 +666,84 @@ def test_subgraph_depth_beyond_limit_is_rejected(settings):
     assert depth_errors, [e.model_dump() for e in result.errors]
     assert all("4 levels" in e.message for e in depth_errors)
     assert any(e.node_key == "loop_5" for e in depth_errors)
+
+
+# ---- first_success 幂等能力校验 ----
+
+
+def _first_success_dsl(*, capability: str, join: str = "first_success") -> dict:
+    """构造 first_success 分支里含一个 tool 节点的工作流。"""
+    tool_branch = {
+        "nodes": [
+            {
+                "key": "b_charge",
+                "type": "tool",
+                "config": {
+                    "connectorId": "test.pay",
+                    "operation": "charge",
+                    "idempotency": capability,
+                },
+            },
+            {"key": "b_end", "type": "end", "config": {"resultMapping": {"v": "ok"}}},
+        ],
+        "edges": [{"from": "b_charge", "to": "b_end"}],
+    }
+    read_branch = {
+        "nodes": [
+            {
+                "key": "r_prep",
+                "type": "transform",
+                "config": {"mappings": [{"target": "vars.v", "template": "x"}]},
+            },
+            {"key": "r_end", "type": "end", "config": {"resultMapping": {"v": "{{ vars.v }}"}}},
+        ],
+        "edges": [{"from": "r_prep", "to": "r_end"}],
+    }
+    return {
+        "dslVersion": "1.0",
+        "variables": {},
+        "defaults": {},
+        "nodes": [
+            {"key": "start", "type": "start", "config": {}},
+            {
+                "key": "fan",
+                "type": "parallel",
+                "config": {
+                    "branches": {"a": tool_branch, "b": read_branch},
+                    "join": join,
+                },
+            },
+            {"key": "end", "type": "end", "config": {"resultMapping": {"v": "done"}}},
+        ],
+        "edges": [{"from": "start", "to": "fan"}, {"from": "fan", "to": "end"}],
+    }
+
+
+def test_first_success_rejects_none_idempotency(settings):
+    """first_success 分支里的 NONE 操作无法安全取消，发布期拒绝。"""
+    result = validate_dsl(_first_success_dsl(capability="NONE"), settings)
+    assert not result.ok
+    assert DSL_SIDE_EFFECT in _codes(result)
+    err = next(e for e in result.errors if e.code == DSL_SIDE_EFFECT)
+    assert err.node_key == "b_charge"
+    assert "IDEMPOTENT / KEY_BASED" in err.message
+
+
+def test_first_success_rejects_queryable_idempotency(settings):
+    """QUERYABLE 在被取消分支无从先查询再决定，发布期同样拒绝。"""
+    result = validate_dsl(_first_success_dsl(capability="QUERYABLE"), settings)
+    assert not result.ok
+    assert DSL_SIDE_EFFECT in _codes(result)
+
+
+def test_first_success_allows_key_based_and_idempotent(settings):
+    """IDEMPOTENT / KEY_BASED 可安全重放，允许通过。"""
+    for capability in ("KEY_BASED", "IDEMPOTENT"):
+        result = validate_dsl(_first_success_dsl(capability=capability), settings)
+        assert result.ok, [e.model_dump() for e in result.errors]
+
+
+def test_join_all_does_not_require_idempotency(settings):
+    """join=all 不会因为 NONE 操作被拒——没有「取消其它分支」的语义。"""
+    result = validate_dsl(_first_success_dsl(capability="NONE", join="all"), settings)
+    assert result.ok, [e.model_dump() for e in result.errors]

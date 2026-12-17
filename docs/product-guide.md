@@ -8,7 +8,7 @@
 [![release](https://img.shields.io/github/v/release/Bowen-Stack/AgentFlow)](https://github.com/Bowen-Stack/AgentFlow/releases)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-企业级可视化 Agent 工作流编排：画布拖拽编排 DAG（LLM / 工具 / 检索 / 条件 / 循环 / 人工审批），事件溯源执行引擎（崩溃可恢复、按 callId 幂等去重的 at-least-once 副作用），全链路治理（租户隔离、预算硬停止、PII 双层脱敏、审计只追加）。
+可视化 Agent 工作流编排：画布拖拽编排 DAG（LLM / 工具 / 检索 / 条件 / 循环 / 人工审批），事件溯源执行引擎（崩溃可恢复、按稳定键 `(operationId, fingerprint)` 去重并按能力谱系处理未知结果的外部副作用），全链路治理（租户隔离、预算硬停止、PII 双层脱敏、审计只追加）。定位是**持久执行的工作流引擎，不是自主 Agent 循环框架**。
 
 > ## ⚠️ 关于「检索」节点的真实状态（必读）
 >
@@ -35,14 +35,12 @@ flowchart LR
     WF --> MY[(MySQL 业务库<br/>含 audit_outbox)]
     AUD --> MY
     WF -->|relay af-audit-event| MQ[[RocketMQ]]
-    WF -->|af-gate-decision| MQ
     MQ -->|审计落库| AUD
-    MQ -.->|裁决消费（与 HTTP 回调并行）| ENG
     RD -->|pub/sub 事件流| WF
 ```
 
 - **事件即唯一真相**：MySQL 的 execution/node_execution 只是 PG 事件流的查询投影（Projector 轮询 + 游标）。
-- **幂等与恢复**：Command 与结果成对落事件；`callId = executionId/nodeKey/attempt` 确定性幂等，provider 按 callId 做短期结果缓存、连接器路径由服务端按 callId 去重；`aggregate_version` 乐观并发兜底；Redis 租约做冲突降级。外部副作用整体语义仍是 at-least-once（见「已知限制」）。
+- **幂等与恢复**：稳定幂等键为 `(operationId, fingerprint)`，与 attempt 无关；`callId` 仅为 attempt 级诊断标识，不再用于去重。外部调用前先落 `SideEffectIntended`，结果以 PG 事件账本折叠；恢复按 `REUSE_RESULT / SAFE_REPLAY / QUERY_FIRST / HALT` 决策，`UNKNOWN` 不盲目重放。工具按 `IDEMPOTENT / KEY_BASED / QUERYABLE / NONE` 声明能力。provider 的短期结果缓存与 connector-service 的持久化幂等表（`(operation_id, fingerprint)` 唯一约束）都只是加速/去重路径，不是正确性唯一来源；`aggregate_version` 乐观并发兜底，Redis 租约只做冲突降级。副作用语义按能力谱系表述（见「已知限制」与 [副作用语义与恢复取舍](02-design/side-effect-semantics.md)），不笼统说 at-least-once 或恰好一次。
 - **预算硬停止**：发出 Command 前 Redis 预占并把 maxTokens 钳到剩余额度；结算时**超支追扣**、中文提示词按字符加权估算，避免账本被静默低估。并发分支与上游 usage 延迟下属于尽力钳制，不承诺数学意义上的恒定上界。
 
 ## 功能矩阵
@@ -208,7 +206,7 @@ WSL2：把第 3 步换成 `bash scripts/start-dev.sh`（先 `./scripts/stop-dev.
 - 选推理型模型（`deepseek-flash` / `deepseek-v4-pro`）时，`maxTokens` 要留足思维链空间；否则思维链耗尽预算、正文为空，节点报 `LLM-RESPONSE-001`。示例、模板、新建节点与 `start-dev` 派生默认用 `deepseek-flash`（推理型，引擎会把低于 4096 的 `maxTokens` 自动抬到 4096）。以控制台 `/models` 清单为准，清单里没有的模型名会被上游拒绝。
 - 模型输入框下面会带能力标签（推理型 / 长上下文 / 支持 JSON / 图像输入）与上游给的上下文长度、输出上限。标签优先取上游 `/models` 的字段；上游只回 id 时按模型名推断并标「推断」，不硬编码某家某代的能力。选到推理型而 `maxTokens` 偏小时，界面给一个「设为 4096」的一键建议。
 - 走模型连接时，探测结果里的 `context_window` / `max_output_tokens` / `input_modalities` / `supported_parameters` / `effort.supported_levels` 会随模型清单一并写进连接配置（只搬这些白名单字段），画布据此标注能力、不必每次重新出网。连接建得早、库里还没有这份缓存时，界面退回按模型名推断——点一次「拉取模型」即可补齐。
-- 真实模型是**外部非确定性副作用**：callId 短期缓存与服务端去重可以挡住绝大多数重放，但缓存过期、跨进程崩溃或下游自身不幂等时仍可能重复计费（**整体语义是 at-least-once，不是恰好一次**）。生产环境 `AF_PRODUCTION=true` 时强制要求 https 端点。
+- 真实模型是**外部副作用**：引擎按稳定键 `(operationId, fingerprint)` + `SideEffectIntended` 事件账本在恢复时判定，不盲目重放；provider 短期缓存与服务端去重是加速路径。语义按能力谱系表述：支持幂等键的在限定范围内效果只发生一次，结果 `UNKNOWN` 且能力为 `NONE` 时硬停转人工，**不承诺恰好一次，也不把未知结果说成成功**。生产环境 `AF_PRODUCTION=true` 时强制要求 https 端点。
 - `outputMode=json` 的节点：provider 会自动加 system 提示并使用 `response_format`，返回值解析成 `parsed`。
 
 ## 追踪导出（LangFuse）
@@ -464,8 +462,6 @@ git add docs/openapi/java-*.json
 | `AF_PG_DSN` | postgresql://agentflow:agentflow@127.0.0.1:5433/agentflow_events | 事件库 |
 | `AF_REDIS_HOST/PORT` / `AF_REDIS_URL` | 127.0.0.1:6379 | 缓存/租约/预算/事件频道 |
 | `AF_MQ_ENABLED` / `AF_ROCKETMQ_NAMESRV` | true（本地，compose 已带 RocketMQ） / 127.0.0.1:9876 | 审计 MQ；false 时审计改走 `direct:audit_event` 直写库（outbox 仍在，只是出口不同） |
-| `AF_ROCKETMQ_GATE_TOPIC` | af-gate-decision | 裁决广播 topic（控制面发布，引擎消费；`start-dev` 与 CI 会预建） |
-| `AF_MQ_CONSUME` / `AF_MQ_GATE_TOPIC` / `AF_MQ_GATE_GROUP` | true / af-gate-decision / af-engine-gate-consumer | 引擎是否消费 MQ 裁决、消费的 topic、消费组名 |
 | `AF_DEFAULT_TOKEN_BUDGET` / `AF_DEFAULT_MAX_STEPS` / `AF_DEFAULT_DEADLINE_MS` | 50000 / 50 / 120000 | 租户政策上限（触发时钳制） |
 | `AF_AUTHORIZED_CONNECTORS` | 空 | 额外授权的 connectorId（逗号分隔）；真实连接器由 connector-service 目录按空间自动授权 |
 | `AF_CONNECTOR_SERVICE` | http://127.0.0.1:8085 | gateway → connector-service 路由目标 |
@@ -504,12 +500,12 @@ git add docs/openapi/java-*.json
 1. 审计走 outbox：事件与业务写同库同事务落 `audit_outbox`，relay 按 5s×attempts（上限 60s）退避重投；`AF_MQ_ENABLED=false` 或 relay 连续失败达 `AF_AUDIT_DEGRADE_AFTER_ATTEMPTS`（默认 3）次时，出口切到 `direct:audit_event` 直写库，审计照样留痕。**不再无限重投到永远**：载荷反序列化失败直接进 `DEAD`（`payload-unreadable`，保留原始 `message_json`，不投递骨架），投递失败累计达 `AF_AUDIT_DEAD_AFTER_ATTEMPTS`（默认 24）次进 `DEAD`（`delivery-exhausted`）；`purgeSent()` 只清 `SENT`，`DEAD` 行不删。隔离区可列可重放：`GET /api/v1/admin/audit-outbox/dead` / `POST /api/v1/admin/audit-outbox/dead/{id}/replay`（平台 ADMIN）。水位（pending / retrying / dead / 最老积压秒数 / 当前出口）按 `AF_AUDIT_REPORT_INTERVAL_MS`（默认 5 分钟）定时记日志，`dead > 0` 或积压超 600s 升为 WARN。也就是说「放弃投递」从设计上换成了「停止自动重投、转人工介入」。只有在 MQ 与业务库同时不可达时才会丢，且以 `audit LOST` 记 ERROR。
 2. 预算预占的崩溃泄漏窗口由 checkpoint/恢复对账收敛（`BudgetLedger.reconcile`），并用**在途计数**堵住反向超发：checkpoint 时只要还有未结算的预占（`af:budget:{executionId}:inflight` > 0）就跳过对账，不拿只含已完成节点的 `state.token_used` 覆盖 Redis 键；`reserve` / `settle` 在同一事务里递增 / 回冲计数，重复 settle 不会把计数减成负数。崩溃恢复与租约丢失走 `reset_inflight=True`，清空在途计数后按事件流汇总额重建；`start_sweep()` 还会识别「预算键丢了但执行已发过 `COMMAND_ISSUED`」的情况，删掉租约让恢复扫描接管。这是按执行聚合的计数，不是逐 `callId` 的原子账本：同一执行内的并行节点共享一个计数，换来零额外存储与 Redis 全丢可重建。
 3. 沙箱做「域名白名单 + 解析期私网拦截」，未做 DNS 钉扎（rebinding 由生产 egress 代理兜底）。
-4. 引擎内置 RocketMQ 消费端（`engine-api/app/messaging/`，按 5.x remoting 协议用标准库自行实现，不依赖需要 librocketmq 的 C++ 客户端）：`AF_MQ_ENABLED` 与 `AF_MQ_CONSUME` 同为真时，与 HTTP 回调**并行**消费 `af-gate-decision`，重复裁决由引擎侧幂等吸收；HTTP 仍是主通道，`gate_resolve_outbox` 负责引擎不可达时的重投补偿。消费端只做短轮询（不发心跳、不挂起长轮询），状态见 `GET /internal/mq/status`。
+4. 引擎不再内置 MQ 消费端：原 `engine-api/app/messaging/` 用标准库自实现 RocketMQ remoting 协议拉取 `af-gate-decision`，虽避免了 librocketmq 平台依赖，但协议栈、重连、偏移与容器 broker 地址重写都是自维护风险。现已把裁决通道收敛为单一可靠路径：控制面 HTTP 回调（快路径）+ `gate_resolve_outbox` 按退避重投（引擎不可达时兜底），并移除 `af-gate-decision` 生产者与引擎内消费端。代价是失去「引擎主动从 broker 拉消息」的极端网络隔离场景；该场景若成为刚需，应改用 RocketMQ 5.x 官方 gRPC 客户端 + 独立 proxy 组件，而不是再手写协议。
 5. Java 侧 OpenAPI 由 springdoc 在运行时生成，四份基线（`docs/openapi/java-*.json`）由 `scripts/dump-openapi-java.py` 抓取入库，检查分两层：`contract-drift` 的 `java-route-guard` 不启动 Spring，直接从 Controller 源码抽出路由集合与基线双向比对（秒级，拦住「改了接口却没刷基线」）；`e2e` 复用已起好的全栈跑 `--check`，比对含请求/响应 schema 的完整 spec。`e2e` 的 `pull_request.paths` 同时列了根 pom 与子模块 pom，改 springdoc 版本或项目版本也会触发精查。生成物去掉 `servers`（那是按请求 Host 拼的部署地址，不是契约）并把 `info.version` 固定为项目版本，换端口或域名不会让基线漂移；改版本号则两边都要刷新，见 `CONTRIBUTING.md`。
 6. `human_gate` 的 `EXPRESSION` 审批人只认受限子集：属性 `user.id` / `user.role` / `user.rank` / `user.platformAdmin` / `space.id`，比较 `== != < <= > >=`、`in` / `not in`、`and` / `or` / `not`，字面量支持字符串、整数、布尔、null 与列表；**不支持函数调用与下标**。三处同文法——发布期在引擎侧以 `ast` 白名单静态校验、运行期由控制面逐候选求值、画布编辑时即时校验；表达式为空或非法一律 fail-closed（无人可批，记 ERROR）。子图（loop/parallel/subworkflow）内不允许 `human_gate`。
 7. 评测与 A/B 用轮询收口（默认 3s），不是事件驱动；用例数上限 50/次。
 8. `loop.body` 与 `parallel.branches` 是子图，画布上有独立子图画布：面包屑逐层进出，层内可增删连线，子图内不能放 `start`、也不要求 `end`（出口由上层节点收口）；JSON 编辑保留为「高级」入口，与表单实时双向同步。校验能定位到 `loop_1.body#body_end` 这样的层内 key。**最多 4 层**在画布下钻、前端即时校验、引擎发布校验三处共用同一口径：到第 5 层明确报错（`子图最多嵌套 4 层` / `subgraph nesting exceeds 4 levels`），而不是无限递归把发布请求拖死，也不是静默跳过校验；到达上限的那一层照常做引用与结构检查。子图内可用 `vars.<itemVar>` / `vars.<indexVar>`，无需声明；不允许出现 `human_gate`（挂起后无法原地续跑）。
-9. `retrieval` 检索为本地词法 BM25（中文单字 + 二元组），不是语义向量召回；向量（`AF_EMBEDDING_*`）与 rerank（`AF_RERANK_*`）为可选增强，无增量索引重建。文档内容默认不出服务端，知识库支持 PDF/Office 上传解析（PDFBox 3.x + POI 5.5.x）。单次检索扫描切片上限 **2000**（默认值；可通过 `AF_RETRIEVAL_INDEX_CAP` 调整），`topK` 上限 50，单文档上限 200000 字符 / 500 切片；超出导入会在请求期被拒绝，不会静默截断。
+9. `retrieval` 检索为本地词法 BM25（中文单字 + 二元组），不是语义向量召回；向量（`AF_EMBEDDING_*`）与 rerank（`AF_RERANK_*`）为可选增强，无增量索引重建。文档内容默认不出服务端，知识库支持 PDF/Office 上传解析（PDFBox 3.x + POI 5.5.x）。单次检索扫描切片上限 **2000**（默认值；可通过 `AF_RETRIEVAL_INDEX_CAP` 调整），查询请求内同步嵌入的切片数上限 **32**（`AF_RETRIEVAL_INLINE_EMBED_LIMIT`，超出转后台预热任务，未就绪时节点以可重试的 `RETRIEVAL-INDEX-WARMING-001` 提示稍后重试），`topK` 上限 50，单文档上限 200000 字符 / 500 切片；超出导入会在请求期被拒绝，不会静默截断。
 10. 默认模型用 `deepseek-flash`（以控制台 `/models` 清单为准）。DeepSeek 的 `deepseek-flash` / `deepseek-v4-pro` 是推理模型，`max_tokens` 同时约束思维链与正文；给到 1024 时思维链可能吃光预算、正文为空。引擎与前端现在按同一口径从模型名推断推理型（只认 `deepseek` + `flash` / `v4` 这类组合，不会把别家的 `v4` 或 `gpt-4o-mini` 误标），LLM 节点对推理型且 `maxTokens < 4096` 的情况把下发值抬到 4096，预算预占也按抬升后的量算；DSL 不改写，`COMMAND_ISSUED` 事件与 `input_snapshot` 留 `reasoningAdjusted` / `configuredMaxTokens` 便于对账。这只能缓解、不能根治：思维链与正文共用一个上限是上游行为，真超出时节点仍以 `LLM-RESPONSE-001` 失败，不会退回示例文本。
 11. 定时触发由 workflow-service 内的调度器扫表（默认 30s 一轮，`agentflow.trigger.poll-interval-ms` 可调），多副本靠「扫描租约 + claim（键精确到秒）+ 幂等键 `sched-{triggerId}-{档位}`」三层收口，同一档只会有一条执行；租约是尽力而为的优化（Redis 故障时每个副本都会扫），正确性由幂等键保证。cron 支持 5 段（分钟）与 6 段（含秒）：秒位非 0 即秒级触发，幂等键与 claim 都精确到秒，同一分钟内的多个秒档位不会被吞掉；准点精度仍受扫描间隔约束——落在同一次扫描间隔内的多个秒档位会被一次性补回，而不是毫秒级实时，需要更密准点时把扫描间隔调小。停机恢复的补跑策略由 `misfirePolicy` 决定（默认只补最近一档 / 补齐最近 20 档 / 完全跳过），窗口一律 24 小时，所以是「有界补偿」而不是 exactly-once 的追赶：`CATCH_UP_ALL` 也会丢弃 20 档以外的部分，`SKIP` 之后的档位不会追溯。并发上限可以按工作流配（`max_concurrent`，0 = 不限，上界 64），补跑逐档检查余量、跑满就停并把剩下的档位留到下一轮；但它是**保护性软限**：判定是「数在跑的执行再插入」，多入口并发时有 1~2 条的竞态窗口，目标是把一次补跑的洪峰削平，不是精确的配额系统。推迟到下一轮扫描（同一轮内的重试会被 claim 挡住）。`SUSPENDED`（等人工审批）不占名额。Webhook 限流是 Redis 固定窗口 60 次/分钟：跨副本共享计数，但窗口边界处可能瞬时放行到 2 倍，需要严格令牌桶时再换滑动窗口。
 12. 试跑不落执行记录（不进执行列表、不产生版本、不进评测），但**消耗计入成本中心**：明细写 `preview_usage`、token 与节点数累加进 `budget_ledger`，所以在「用量」页与月度额度里都算得出来。它跑的是真实副作用（模型调用会真的计费），只是没有 `workflow_execution` 行，因此执行列表里看不到这次调用。上游含 `loop` / `parallel` / `human_gate` 的节点不给试跑。

@@ -12,7 +12,7 @@ import org.springframework.web.bind.annotation.RestController;
  * 公开 webhook 入口：不带 JWT，凭据是 URL 里的 token。
  *
  * <p>对外的语义刻意收窄：token 不对一律 404（不泄露存在性），停用是 409，
- * 签名不对是 403。请求体按 JSON 对象解析，字段直接作为本次执行的入参。
+ * 签名不对/时间戳过期/nonce 重放是 403。请求体按 JSON 对象解析，字段直接作为本次执行的入参。
  */
 @RestController
 public class HookController {
@@ -29,8 +29,9 @@ public class HookController {
             @RequestBody(required = false) String body,
             @RequestHeader(value = "X-AF-Signature", required = false) String signature,
             @RequestHeader(value = "X-AF-Timestamp", required = false) String timestamp,
+            @RequestHeader(value = "X-AF-Nonce", required = false) String nonce,
             @RequestHeader(value = "X-AF-Idempotency-Key", required = false) String idempotencyKey) {
-        return ApiResponse.ok(service.fireWebhook(token, body, signature, timestamp,
+        return ApiResponse.ok(service.fireWebhook(token, body, signature, timestamp, nonce,
                 idempotencyKey));
     }
 

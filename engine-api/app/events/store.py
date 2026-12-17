@@ -1,7 +1,7 @@
 """PostgreSQL append-only 事件存储。
 
-纪律（§6.3）：写事件 → 应用状态 → 对外可见；禁止先改状态再补事件。
-并发控制（§8.2.4）：aggregate_version 乐观并发，冲突重读重试 ≤3 次。
+纪律：写事件 → 应用状态 → 对外可见；禁止先改状态再补事件。
+并发控制：aggregate_version 乐观并发，冲突重读重试 ≤3 次。
 溢出：NodeCompleted payload 超 256KB 时完整内容落 node_io，事件仅存引用+digest。
 """
 
@@ -61,7 +61,7 @@ class EventStore:
             pool = self._require_pool()
             try:
                 async with pool.acquire() as conn, conn.transaction():
-                    # 同执行的写入者串行化；aggregate_version 唯一索引仍兜底（§8.2.4）
+                    # 同执行的写入者串行化；aggregate_version 唯一索引仍兜底
                     await conn.execute(
                         "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
                         str(execution_id),
@@ -119,7 +119,7 @@ class EventStore:
                         created_at=rec["created_at"],
                     )
             except asyncpg.UniqueViolationError:
-                continue  # 并发追加冲突：重读版本号重试（§8.2.4）
+                continue  # 并发追加冲突：重读版本号重试
         raise EventConcurrencyError(f"append conflict for execution {execution_id}")
 
     async def read_all(self, execution_id: uuid.UUID) -> list[Event]:

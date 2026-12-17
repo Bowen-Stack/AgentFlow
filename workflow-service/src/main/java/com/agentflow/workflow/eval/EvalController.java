@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 评测集 / 运行 / A-B 对比（P3）。 */
+/** 评测集 / 运行 / A-B 对比。 */
 @RestController
 public class EvalController {
 

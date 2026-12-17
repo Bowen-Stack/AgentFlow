@@ -90,7 +90,7 @@ class SubgraphRunner:
         dag = compile_dag(sub_dsl)
 
         # 每次子图执行用独立变量副本：并发迭代（loop concurrency>1）互不干扰，
-        # 且子图内 transform 的写回只作用于本副本，不污染主执行变量（§8.3）。
+        # 且子图内 transform 的写回只作用于本副本，不污染主执行变量。
         local_vars = {**self._ctx.variables, **(extra_variables or {})}
         # 子图节点以原始 key 互相引用（模板里的 nodes.draft 等），需剥离前缀的视图。
         local_outputs: dict[str, dict[str, Any]] = {}

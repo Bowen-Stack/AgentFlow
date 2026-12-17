@@ -22,6 +22,10 @@ import org.springframework.stereotype.Service;
 /**
  * 审批裁决：RBAC + 审批人校验 + 引擎回调 + outbox 兜底。
  *
+ * <p>通道只有一条：控制面 HTTP 回调，引擎不可达时由 gate_resolve_outbox 按退避重投。
+ * 原先「HTTP + af-gate-decision MQ 广播」的双通道已收敛：MQ 消费端是引擎里自研的
+ * RocketMQ remoting 协议栈，维护成本和出错面都远大于它覆盖的极端场景，已移除。
+ *
  * <p>失败语义：
  * <ul>
  * <li>执行/待办不存在或跨租户 → 404（不泄露存在性）</li>
@@ -41,18 +45,16 @@ public class GateService {
     private final GateResolveOutboxMapper outbox;
     private final EngineGatewayClient engine;
     private final AuditPublisher audit;
-    private final GateDecisionPublisher decisions;
     private final ObjectMapper json = new ObjectMapper();
 
     public GateService(GateTaskMapper gates, WorkflowExecutionMapper executions,
                        GateResolveOutboxMapper outbox, EngineGatewayClient engine,
-                       AuditPublisher audit, GateDecisionPublisher decisions) {
+                       AuditPublisher audit) {
         this.gates = gates;
         this.executions = executions;
         this.outbox = outbox;
         this.engine = engine;
         this.audit = audit;
-        this.decisions = decisions;
     }
 
     public List<Map<String, Object>> inbox(TenantInfo tenant, int limit) {
@@ -116,9 +118,6 @@ public class GateService {
             audit.publish(AuditMessage.of(tenant.tenantId(), executionId, tenant.userId(),
                     "GATE_RESOLVED", Map.of("nodeKey", nodeKey, "decision", normalized,
                             "branch", String.valueOf(result.getOrDefault("branch", "")))));
-            // HTTP 已经落地；再广播一条给引擎，正常情况下会被当成 duplicate 收敛，
-            // 但它同时验证了「MQ 通道活着」，也覆盖控制面后续不可达的情况。
-            decisions.publish(executionId, nodeKey, normalized, tenant.userId(), comment);
             return Map.of(
                     "status", "RESOLVED",
                     "branch", String.valueOf(result.getOrDefault("branch", "")),
@@ -128,8 +127,7 @@ public class GateService {
                 throw e;
             }
             enqueueResolve(gate, tenant, normalized, comment, e.getMessage());
-            // 引擎此刻不可达：outbox 会按退避重投 HTTP，MQ 这条给引擎一条自己来拉的近路
-            decisions.publish(executionId, nodeKey, normalized, tenant.userId(), comment);
+            // 引擎此刻不可达：outbox 会按退避重投 HTTP，用户动作不丢
             return Map.of("status", "DEFERRED", "deferred", true);
         }
     }

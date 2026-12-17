@@ -1,7 +1,7 @@
 """checkpoint 快照与聚合状态的隔离（回归）。
 
 历史缺陷：checkpoint_payload 直接引用 state.variables，事件折叠时
-ExecutionState.apply 对 CHECKPOINT_CREATED 执行 clear() + update(快照)，
+ExecutionState.apply 对 CHECKPOINT_CREATED 执行 clear + update(快照)，
 而快照正是被 clear 的那个字典本身 → 变量在写完 checkpoint 的瞬间被抹成空。
 表现：长链路（事件数跨过 checkpoint 间隔）里，transform 写入的变量凭空消失，
 下游 human_gate/llm 渲染直接报 EXPR-EVAL-001。

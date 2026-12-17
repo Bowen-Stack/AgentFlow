@@ -43,7 +43,7 @@ class InMemoryEventStore:
         stored = json.loads(json.dumps(payload, default=str))
         spill = node_io_spill
         if self.max_bytes is not None and len(raw) > self.max_bytes and node_key is not None:
-            # 与 EventStore.append 一致：完整内容落 node_io，事件只存引用+digest
+            # EventStore.append 一致：完整内容落 node_io，事件只存引用+digest
             spill = payload
             stored = {
                 "_overflow": True,
@@ -77,7 +77,7 @@ class InMemoryEventStore:
     async def tail(self, after_seq, limit, *, space_id=None):
         events = [e for e in self.events if e.seq > after_seq]
         if space_id is not None:
-            # 与真实 EventStore 一致：按 spec 的 spaceId 过滤，无 spec 的事件
+            # 真实 EventStore 一致：按 spec 的 spaceId 过滤，无 spec 的事件
             # 无法证明空间归属，一律排除（fail-closed）。
             events = [
                 e
@@ -164,7 +164,7 @@ def mem_store() -> InMemoryEventStore:
 
 @pytest.fixture
 def demo_dsl() -> dict[str, Any]:
-    """演示工作流「LLM → 工具 → LLM」（architecture.md §6.4）。"""
+    """演示工作流「LLM → 工具 → LLM」。"""
     return {
         "dslVersion": "1.0",
         "variables": {"question": {"type": "string", "required": True, "pii": True}},
@@ -220,11 +220,14 @@ def demo_dsl() -> dict[str, Any]:
     }
 
 
-def make_stack(settings, redis, store, *, llm_providers=None, subworkflow_resolver=None):
+def make_stack(
+    settings, redis, store, *, llm_providers=None, subworkflow_resolver=None, tool_executor=None
+):
     """组装 dispatcher 全套（内存 store + fakeredis）。
 
     单测没有 connector-service，tool 节点用离线夹具顶替；被测的是调度、重试与幂等，
     不是连接器的真实出网行为（那部分由 test_connector_remote 覆盖）。
+    ``tool_executor`` 覆盖位供需要真实 HTTP 出网的用例（如 trace 端到端）注入。
     """
     from app.engine.dispatcher import Dispatcher
     from app.events.log import EventLog
@@ -238,7 +241,9 @@ def make_stack(settings, redis, store, *, llm_providers=None, subworkflow_resolv
     executors = build_executors(
         redis, llm_providers or {"openai-compatible": FakeLLMProvider()}, subworkflow_resolver
     )
-    executors["tool"] = ToolExecutor(ConnectorRegistry(lambda cid: FakeToolConnector(redis, cid)))
+    executors["tool"] = tool_executor or ToolExecutor(
+        ConnectorRegistry(lambda cid: FakeToolConnector(redis, cid))
+    )
     dispatcher = Dispatcher(settings, store, event_log, redis, executors, budget)
     return dispatcher, event_log, budget
 

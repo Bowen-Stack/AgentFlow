@@ -2,6 +2,7 @@ package com.agentflow.connector.service;
 
 import com.agentflow.common.tenant.TenantHierarchyResolver;
 import com.agentflow.common.tenant.TenantTreePort;
+import com.agentflow.common.trace.TraceIdContext;
 import com.agentflow.connector.crypto.CredentialCipher;
 import com.agentflow.connector.domain.ConnectorRepository;
 import com.agentflow.connector.domain.ConnectorRepository.ConnectorRow;
@@ -62,9 +63,9 @@ public class ConnectorInvoker {
     private static final Duration CACHE_TTL = Duration.ofHours(24);
     /** 幂等执行锁 TTL：足够覆盖一次出网，防同 callId 并发双出网（TOCTOU）。 */
     private static final Duration LOCK_TTL = Duration.ofSeconds(30);
-    /** AF-05：锁续约间隔——TTL 的 1/3，确保长调用期间锁不过期。 */
+    /** 锁续约间隔——TTL 的 1/3，确保长调用期间锁不过期。 */
     private static final long LOCK_RENEW_INTERVAL_SECONDS = LOCK_TTL.toSeconds() / 3;
-    /** AF-05：锁续约 watchdog——长调用期间定期续约，防止 TTL 到期后同 callId 重复出网。 */
+    /** 锁续约 watchdog——长调用期间定期续约，防止 TTL 到期后同 callId 重复出网。 */
     private final ScheduledExecutorService lockRenewer = Executors.newScheduledThreadPool(1, r -> {
         Thread t = new Thread(r, "connector-lock-renewer");
         t.setDaemon(true);
@@ -80,19 +81,30 @@ public class ConnectorInvoker {
     private final StringRedisTemplate redis;
     private final SandboxPolicy sandbox;
     private final TenantHierarchyResolver resolver;
+    /** DB 持久化幂等账本。Redis 只做加速；本账本才是最终去重闸门。 */
+    private final SideEffectLedger ledger;
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(CONNECT_TIMEOUT)
             .followRedirects(HttpClient.Redirect.NEVER) // 重定向可绕过白名单，一律不跟
             .build();
 
+    /** 测试用：不注入账本时退化为空实现，保持既有单测行为不变。 */
     public ConnectorInvoker(ConnectorRepository repo, CredentialCipher cipher,
                             StringRedisTemplate redis, SandboxPolicy sandbox,
                             TenantTreePort treePort) {
+        this(repo, cipher, redis, sandbox, treePort, new NoOpSideEffectLedger());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ConnectorInvoker(ConnectorRepository repo, CredentialCipher cipher,
+                            StringRedisTemplate redis, SandboxPolicy sandbox,
+                            TenantTreePort treePort, SideEffectLedger ledger) {
         this.repo = repo;
         this.cipher = cipher;
         this.redis = redis;
         this.sandbox = sandbox;
         this.resolver = new TenantHierarchyResolver(treePort);
+        this.ledger = ledger == null ? new NoOpSideEffectLedger() : ledger;
     }
 
     public record InvokeCommand(String tenantId, String connectorId, String callId,
@@ -185,6 +197,7 @@ public class ConnectorInvoker {
                     .timeout(Duration.ofMillis(Math.max(timeoutMs, 1_000)))
                     .header("Accept", "application/json")
                     .method("GET", HttpRequest.BodyPublishers.noBody());
+            applyTrace(builder, null);
             applyAuth(builder, connector, config, connector.tenantId());
 
             HttpResponse<InputStream> response = http.send(builder.build(),
@@ -580,6 +593,7 @@ public class ConnectorInvoker {
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json, text/event-stream")
                 .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+        applyTrace(builder, null);
         if (sessionId != null) {
             builder.header("Mcp-Session-Id", sessionId);
         }
@@ -772,18 +786,62 @@ public class ConnectorInvoker {
             return InvokeResult.failure("CONN-INFLIGHT", true, elapsed(started));
         }
         try {
-            // AF-05：启动锁续约 watchdog，防止长调用（最大 600s）期间 30s TTL 到期
+            // 启动锁续约 watchdog，防止长调用（最大 600s）期间 30s TTL 到期
             ScheduledFuture<?> renewTask = lockRenewer.scheduleAtFixedRate(
                     () -> renewLock(cacheKey, lockToken),
                     LOCK_RENEW_INTERVAL_SECONDS, LOCK_RENEW_INTERVAL_SECONDS, TimeUnit.SECONDS);
             try {
-                return doInvoke(cmd, started, cacheKey);
+                // Redis 缓存未命中时，DB 持久化账本是最终去重闸门。
+                // 稳定 callId = operationId#fingerprint（引擎下发），跨崩溃恢复 attempt 不变。
+                SideEffectLedger.LedgerResult decision = ledger.acquire(
+                        cmd.callId(), cmd.tenantId(), cmd.connectorId(), cmd.operation());
+                switch (decision.decision()) {
+                    case REUSE_RESULT -> {
+                        Map<String, Object> data = decision.result();
+                        if (data != null) {
+                            data.put("_replayed", true);
+                            return new InvokeResult(true, data, null, false, 0, 200);
+                        }
+                        return InvokeResult.failure("CONN-SIDE-EFFECT-UNKNOWN", false,
+                                elapsed(started));
+                    }
+                    case IN_FLIGHT -> {
+                        return InvokeResult.failure("CONN-INFLIGHT", true, elapsed(started));
+                    }
+                    case UNKNOWN_NEEDS_RECONCILIATION -> {
+                        // 结果未知且无法自动对账：诚实保留「未知」，禁止盲目重放（永久错误）。
+                        return InvokeResult.failure("CONN-SIDE-EFFECT-UNKNOWN", false,
+                                elapsed(started));
+                    }
+                    case PROCEED -> {
+                        // 拿到执行权，继续出网
+                    }
+                }
+                InvokeResult result = doInvoke(cmd, started, cacheKey);
+                // 账本落终态：成功→COMPLETED（缓存结果供重放复用）；
+                // 瞬时失败→UNKNOWN（禁止下游盲目重放）。永久失败不占位未知，保持可重试语义。
+                if (result.ok() && result.data() != null) {
+                    ledger.complete(cmd.callId(), safeWriteJson(result.data()));
+                } else if (result.transientError()) {
+                    ledger.markUnknown(cmd.callId(), result.errorCode());
+                }
+                return result;
             } finally {
                 renewTask.cancel(false);
                 releaseLock(cacheKey, lockToken);
             }
         } finally {
             // 外层 finally 已不需要 releaseLock——内层 finally 已处理
+        }
+    }
+
+    /** 序列化账本结果失败不影响出网本身；失败时落 null，恢复侧按「结果未知」保守处理。 */
+    private static String safeWriteJson(Map<String, Object> data) {
+        try {
+            return JSON.writeValueAsString(data);
+        } catch (Exception e) {
+            log.warn("failed to serialize side-effect result for ledger: {}", e.toString());
+            return null;
         }
     }
 
@@ -824,6 +882,7 @@ public class ConnectorInvoker {
             } else {
                 builder.method(method, HttpRequest.BodyPublishers.noBody());
             }
+            applyTrace(builder, cmd.traceId());
             applyAuth(builder, connector, config, cmd.tenantId());
             config.path("headers").properties().forEach(e ->
                     builder.header(e.getKey(), e.getValue().asText()));
@@ -896,6 +955,31 @@ public class ConnectorInvoker {
             url += (url.contains("?") ? "&" : "?") + query(cmd.params());
         }
         return sandbox.validateWithDns(url, hosts);
+    }
+
+    /**
+     * 出站请求带上 W3C traceparent/X-Trace-Id：外部工具与模型的失败才能在同一 trace 里
+     * 定位到具体一跳。traceId 为空（探活等无请求上下文场景）时沿用当前 MDC 或新建。
+     */
+    private static void applyTrace(HttpRequest.Builder builder, String traceId) {
+        String raw = traceId == null || traceId.isBlank()
+                ? TraceIdContext.currentOrCreate()
+                : traceId;
+        if (!raw.isBlank()) {
+            builder.header(TraceIdContext.HEADER_X_TRACE_ID, raw);
+        }
+        // W3C traceparent 的 trace-id 必须是 32 位小写 hex：非法值原样发出去会被
+        // 下游按「无父上下文」丢弃并另起 trace，比不发更糟（看起来透传了其实断链）。
+        String hex = isHexTraceId(raw) ? raw
+                : isHexTraceId(TraceIdContext.currentOrCreate())
+                        ? TraceIdContext.currentOrCreate()
+                        : TraceIdContext.generate();
+        builder.header(TraceIdContext.HEADER_TRACEPARENT, TraceIdContext.newTraceparent(hex));
+    }
+
+    private static boolean isHexTraceId(String value) {
+        return value != null && value.length() == 32
+                && value.chars().allMatch(c -> (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
     }
 
     private static String methodOf(JsonNode config, String operation) {
@@ -1129,7 +1213,7 @@ public class ConnectorInvoker {
         }
     }
 
-    /** AF-05：续约锁 TTL——仅当锁值仍是自己的 token 时才续约，防止误续他人锁。 */
+    /** 续约锁 TTL——仅当锁值仍是自己的 token 时才续约，防止误续他人锁。 */
     private void renewLock(String cacheKey, String token) {
         try {
             String script = "if redis.call('get', KEYS[1]) == ARGV[1] then "

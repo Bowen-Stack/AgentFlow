@@ -1,6 +1,6 @@
-"""真实连接器（P2）：引擎 → gateway → connector-service 的内部调用。
+"""真实连接器：引擎 → gateway → connector-service 的内部调用。
 
-信任边界（§5.2）：Python 侧只持连接器 id 与内部令牌，凭据全程留在 connector-service；
+信任边界：Python 侧只持连接器 id 与内部令牌，凭据全程留在 connector-service；
 沙箱、域名白名单、私网拦截都在服务端完成，引擎无法绕过。
 """
 
@@ -11,6 +11,7 @@ from typing import Any
 
 import httpx
 
+from ...observability.trace import new_traceparent
 from ..base import CommandResult
 
 
@@ -51,11 +52,19 @@ class HttpToolConnector:
         }
         if mcp_method is not None:
             body["mcpMethod"] = mcp_method
+        # W3C traceparent 必须随调用一起过来：connector-service 的 TraceIdFilter 优先读它，
+        # 只传 body.traceId 时 Java 侧会新起一个 traceId，Python span 与 Java 日志断链，
+        # 「工具失败发生在哪一跳」就查不出来了。
+        headers = {
+            **self._headers,
+            "traceparent": new_traceparent(trace_id),
+            "X-Trace-Id": trace_id,
+        }
         try:
             resp = await self._client.post(
                 f"/internal/connectors/{self.connector_id}/invoke",
                 json=body,
-                headers=self._headers,
+                headers=headers,
                 timeout=max(timeout_ms / 1000 + 5.0, 10.0),
             )
         except httpx.TimeoutException:

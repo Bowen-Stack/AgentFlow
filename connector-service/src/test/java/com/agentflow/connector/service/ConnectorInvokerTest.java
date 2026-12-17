@@ -35,6 +35,8 @@ class ConnectorInvokerTest {
 
     private HttpServer server;
     private final AtomicReference<String> seenApiKey = new AtomicReference<>();
+    private final AtomicReference<String> seenTraceparent = new AtomicReference<>();
+    private final AtomicReference<String> seenXTraceId = new AtomicReference<>();
     private final Map<String, String> cache = new ConcurrentHashMap<>();
     private ConnectorInvoker invoker;
     private ConnectorRepository repo;
@@ -61,6 +63,15 @@ class ConnectorInvokerTest {
         server.createContext("/bad", exchange -> {
             byte[] body = "{\"error\":\"missing\"}".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(404, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.createContext("/trace", exchange -> {
+            seenTraceparent.set(exchange.getRequestHeaders().getFirst("traceparent"));
+            seenXTraceId.set(exchange.getRequestHeaders().getFirst("X-Trace-Id"));
+            byte[] body = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
             exchange.getResponseBody().write(body);
             exchange.close();
         });
@@ -94,6 +105,32 @@ class ConnectorInvokerTest {
                 "operations", Map.of("run", Map.of("method", "POST", "path", operationPath)));
         return new ConnectorRow("conn-1", "space-a", "demo", "HTTP", authType,
                 JSON.valueToTree(config), true, "u-admin");
+    }
+
+    @Test
+    void propagatesTraceparentToUpstreamTool() throws Exception {
+        // 出站必须带 traceparent：否则外部工具失败无法回指到同一条 trace。
+        when(repo.findById("conn-1")).thenReturn(Optional.of(connector("NONE", "/trace")));
+        String trace = "0123456789abcdef0123456789abcdef";
+        var result = invoker.invoke(new ConnectorInvoker.InvokeCommand("space-a", "conn-1",
+                "call-tp", "run", Map.of(), 5_000, trace));
+
+        assertThat(result.ok()).isTrue();
+        assertThat(seenXTraceId.get()).isEqualTo(trace);
+        assertThat(seenTraceparent.get()).matches("00-" + trace + "-[0-9a-f]{16}-01");
+    }
+
+    @Test
+    void invalidTraceIdStillEmitsAWellFormedTraceparent() throws Exception {
+        // 非 hex 的 traceId（如本地调试传入的任意串）不能在 traceparent 里原样透传：
+        // 下游会按无父上下文丢弃并另起 trace，看起来透传了、实际断链。
+        when(repo.findById("conn-1")).thenReturn(Optional.of(connector("NONE", "/trace")));
+        var result = invoker.invoke(new ConnectorInvoker.InvokeCommand("space-a", "conn-1",
+                "call-tp2", "run", Map.of(), 5_000, "trace-1"));
+
+        assertThat(result.ok()).isTrue();
+        assertThat(seenXTraceId.get()).isEqualTo("trace-1");
+        assertThat(seenTraceparent.get()).matches("00-[0-9a-f]{32}-[0-9a-f]{16}-01");
     }
 
     @Test

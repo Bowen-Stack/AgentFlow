@@ -1,4 +1,4 @@
-"""引擎错误体系。code 与 architecture.md §8 错误码目录对齐。"""
+"""引擎错误体系。code 错误码目录对齐。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ class EngineError(Exception):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
-        self.transient = transient  # 瞬时错误才可重试（§8.4）
+        self.transient = transient  # 瞬时错误才可重试
 
 
 class PermanentNodeError(EngineError):
@@ -41,6 +41,16 @@ class ExpressionError(PermanentNodeError):
 class PiiBlockedError(PermanentNodeError):
     def __init__(self, message: str = "PII detected in model-bound content") -> None:
         super().__init__("PII-BLOCKED-001", message)
+
+
+class NeedsReconciliationError(PermanentNodeError):
+    """副作用结果未知（UNKNOWN）且工具不可重放/不可查询。
+
+    硬停转人工对账，绝不静默重放——避免非幂等外部系统被二次执行。
+    """
+
+    def __init__(self, operation_id: str, reason: str = "side effect result unknown") -> None:
+        super().__init__("SIDE-EFFECT-NEEDS-RECONCILIATION", f"{operation_id}: {reason}")
 
 
 class ExecutionCancelledError(EngineError):

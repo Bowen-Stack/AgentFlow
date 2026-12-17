@@ -13,6 +13,7 @@ dependencies = [
     "httpx>=0.28",
     "jinja2>=3.1",
     "simpleeval>=1.0",
+    "jsonschema>=4.20",
     "prometheus-client>=0.21",
     "opentelemetry-sdk>=1.45",
     "opentelemetry-exporter-otlp-proto-http>=1.45",
@@ -26,6 +27,7 @@ dev = [
     "fakeredis>=2.26",
     "testcontainers[postgres]>=4.8",
     "ruff>=0.8",
+    "mypy>=1.11",
 ]
 
 [build-system]
@@ -34,6 +36,11 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["app*"]
+
+[tool.mypy]
+python_version = "3.13"
+files = ["app"]
+ignore_missing_imports = true
 
 [tool.ruff]
 target-version = "py311"
@@ -55,11 +62,16 @@ asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = ["."]
 markers = ["integration: 需要 ephemeral docker 容器的集成测试"]
-addopts = "--cov=app --cov-branch --cov-report=term-missing --cov-report=xml --cov-report=html --cov-fail-under=50"
+addopts = "--cov=app --cov-branch --cov-report=term-missing --cov-report=xml --cov-report=html --cov-fail-under=75"
 
 [tool.coverage.run]
 source = ["app"]
 relative_files = true
+branch = true
+# 显式用 C tracer：Python 3.14 默认的 sys.monitoring 内核在高并发/大量测试场景
+# 会丢分支事件（同一份代码复跑，app/nodes 分支覆盖在 55%~67% 之间跳），
+# 直接把分模块门禁变成掷骰子。ctrace 下复跑稳定（73.2%/66.5%）。
+core = "ctrace"
 
 [tool.coverage.xml]
 output = "coverage.xml"

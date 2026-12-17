@@ -76,7 +76,7 @@ jobs:
           # HOME=/tmp：命名卷属主问题让 rocketmq 用户建不了工具日志目录，改写到 /tmp。
           # broker 的 TCP 健康检查通过 ≠ 已完成首次 namesrv 注册（注册周期 ~30s），
           # 预建带重试窗口；窗口耗尽仍无路由才硬失败。
-          for t in af-audit-event af-gate-decision; do
+          for t in af-audit-event; do
             ok=false
             for i in $(seq 1 18); do
               docker exec -e HOME=/tmp agentflow-rmq-broker sh -c \

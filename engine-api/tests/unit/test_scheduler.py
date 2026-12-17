@@ -37,7 +37,9 @@ async def test_happy_path_topological_order_and_tokens(settings, fake_redis, mem
     types = [str(e.event_type) for e in events]
     assert types[0] == "ExecutionCreated"
     assert types[1] == "ExecutionStarted"
-    assert types[-1] == "ExecutionCompleted"
+    # 终态后可能跟随 CheckpointCreated（见 wait_terminal）；末尾非 checkpoint 的最后一笔才是终态
+    meaningful = [t for t in types if t != "CheckpointCreated"]
+    assert meaningful[-1] == "ExecutionCompleted"
 
     completed = [e for e in events if str(e.event_type) == "NodeCompleted"]
     order = [e.node_key for e in completed]
@@ -46,14 +48,15 @@ async def test_happy_path_topological_order_and_tokens(settings, fake_redis, mem
     assert order.index("draft") < order.index("final")
     assert order.index("enrich") < order.index("final")
 
-    # 每个 llm/tool 命令成对落事件（§8.2.3）
+    # 每个 llm/tool 命令成对落事件
     issued = [e for e in events if str(e.event_type) == "CommandIssued"]
     done = [e for e in events if str(e.event_type) == "CommandCompleted"]
     assert len(issued) == len(done) == 3
     assert {e.payload["callId"] for e in issued} == {e.payload["callId"] for e in done}
 
-    # token 统计
-    final = events[-1].payload
+    # token 统计（终态后可能跟随 CheckpointCreated，按类型定位而非取末尾）
+    terminal_event = next(e for e in reversed(events) if str(e.event_type) == "ExecutionCompleted")
+    final = terminal_event.payload
     assert final["tokenUsed"] > 0 and final["stepsUsed"] == 5
     assert final["result"]["answer"]
 

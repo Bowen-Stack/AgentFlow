@@ -1,6 +1,6 @@
-"""P1 故障注入：租约丢失 / 事件版本冲突 / 节点超时 / 重试 / 并行上限 / deadline。
+"""故障注入：租约丢失 / 事件版本冲突 / 节点超时 / 重试 / 并行上限 / deadline。
 
-对应提示词 §8 的错误处理与约束验收；全部在内存事件库 + fakeredis 上跑，无外部依赖。
+对应提示词错误处理与约束验收；全部在内存事件库 + fakeredis 上跑，无外部依赖。
 """
 
 from __future__ import annotations
@@ -65,7 +65,7 @@ async def _await_task(dispatcher, execution_id, timeout_s: float = 5.0) -> None:
 
 @pytest.mark.asyncio
 async def test_lease_lost_stops_writing_events(settings, fake_redis, mem_store):
-    """租约被抢占后，执行器必须在节点边界静默停止，不再写任何事件（§8.5）。"""
+    """租约被抢占后，执行器必须在节点边界静默停止，不再写任何事件。"""
     dsl = _dsl(
         [
             _sleep_node("slow", 400),
@@ -179,7 +179,9 @@ async def test_transient_error_retried_then_succeeds(settings, fake_redis, mem_s
     ]
     assert completed and completed[-1].payload["attempt"] == 2
     assert any(e.event_type == EventType.NODE_RETRY_SCHEDULED for e in events)
-    assert events[-1].event_type == EventType.EXECUTION_COMPLETED
+    # 终态后可能跟随 CheckpointCreated，按最后一个非 checkpoint 事件判断终态
+    terminal = [e for e in events if e.event_type not in (EventType.CHECKPOINT_CREATED,)]
+    assert terminal[-1].event_type == EventType.EXECUTION_COMPLETED
     assert provider.calls == 2
 
 
@@ -242,7 +244,7 @@ async def test_transient_error_exhausts_retries(settings, fake_redis, mem_store)
 
 
 class _ConflictOnceStore(InMemoryEventStore):
-    """在指定节点完成事件上抛一次乐观锁冲突，模拟双写者撞车（§8.2.4）。"""
+    """在指定节点完成事件上抛一次乐观锁冲突，模拟双写者撞车。"""
 
     def __init__(self, conflict_node_key: str) -> None:
         super().__init__()

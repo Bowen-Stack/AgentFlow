@@ -2,6 +2,7 @@ package com.agentflow.workflow.trigger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -9,19 +10,26 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.agentflow.common.error.BusinessException;
+import com.agentflow.common.error.ErrorCode;
 import com.agentflow.common.tenant.TenantContext.TenantInfo;
 import com.agentflow.workflow.audit.AuditPublisher;
 import com.agentflow.workflow.execution.ExecutionService;
 import com.agentflow.workflow.workflow.WorkflowDefinitionMapper;
+import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -374,6 +382,160 @@ class TriggerServiceTest {
         assertEquals(MisfirePolicy.CATCH_UP_LATEST, MisfirePolicy.parseOrDefault("catch-up"));
         assertEquals(MisfirePolicy.DEFAULT, MisfirePolicy.parseOrDefault(null));
         assertEquals(MisfirePolicy.SKIP, MisfirePolicy.parseOrDefault(" skip "));
+    }
+
+    @Test
+    void triggerSecretIsRevealedOnlyOnCreateAndRotate() throws Exception {
+        when(definitions.findByIdAndTenant("d-1", "t-1")).thenReturn(definition());
+        var stored = new AtomicReference<WorkflowTriggerMapper.Row>();
+        Mockito.doAnswer(invocation -> {
+            WorkflowTriggerMapper.Row r = invocation.getArgument(0);
+            stored.set(new WorkflowTriggerMapper.Row(r.id(), r.definitionId(), r.tenantId(),
+                    r.triggerType(), r.token(), r.secret(), r.cronExpr(), r.timezone(),
+                    r.variablesJson(), r.versionId(), r.enabled(), r.misfirePolicy(),
+                    r.lastFiredAt(), r.lastSlotAt(), r.lastOutcome(), r.createdBy(),
+                    r.createdAt(), r.updatedAt()));
+            return 1;
+        }).when(triggers).insert(any());
+        when(triggers.findByIdAndTenant(anyString(), eq("t-1")))
+                .thenAnswer(invocation -> stored.get());
+        when(triggers.listByDefinition("d-1", "t-1"))
+                .thenAnswer(invocation -> List.of(stored.get()));
+        var tenant = new TenantInfo("t-1", "u-1", "EDITOR");
+
+        var created = service.create(tenant, "d-1", "WEBHOOK", null, null, Map.of());
+
+        assertEquals(stored.get().secret(), created.secret());
+        assertTrue(created.hasSecret());
+        assertEquals(stored.get().token(), created.token());
+
+        var listed = service.list(tenant, "d-1").get(0);
+        assertNull(listed.secret(), "list 不得回传签名密钥明文");
+        assertTrue(listed.hasSecret(), "list 仍需告诉前端密钥已设置");
+        assertEquals(created.token(), listed.token(), "token 是入口地址的一部分，管理页需要展示");
+
+        var patched = service.patch(tenant, created.id(), false, null, null, null);
+        assertNull(patched.secret(), "patch 不得回传签名密钥明文");
+        assertTrue(patched.hasSecret());
+        assertEquals(created.token(), patched.token());
+
+        // rotate 一次性回传新密钥，且与创建时的旧密钥不同
+        var rotated = new AtomicReference<WorkflowTriggerMapper.Row>();
+        Mockito.doAnswer(invocation -> {
+            var old = stored.get();
+            rotated.set(new WorkflowTriggerMapper.Row(old.id(), old.definitionId(),
+                    old.tenantId(), old.triggerType(), invocation.getArgument(2),
+                    invocation.getArgument(3), old.cronExpr(), old.timezone(),
+                    old.variablesJson(), old.versionId(), old.enabled(), old.misfirePolicy(),
+                    old.lastFiredAt(), old.lastSlotAt(), old.lastOutcome(), old.createdBy(),
+                    old.createdAt(), old.updatedAt()));
+            return 1;
+        }).when(triggers).rotate(eq(created.id()), eq("t-1"), anyString(), anyString());
+        when(triggers.findByIdAndTenant(created.id(), "t-1"))
+                .thenAnswer(invocation -> rotated.get() == null ? stored.get() : rotated.get());
+
+        var rotatedView = service.rotate(tenant, created.id());
+
+        assertEquals(rotated.get().secret(), rotatedView.secret());
+        assertNotEquals(created.secret(), rotatedView.secret());
+        assertTrue(rotatedView.hasSecret());
+        var afterRotate = service.list(tenant, "d-1").get(0);
+        assertNull(afterRotate.secret());
+    }
+
+    @Test
+    void signedWebhookRequiresTimestampNonceAndBindsNonceIntoHmac() throws Exception {
+        var row = stubWebhook("tr-w", "top-secret");
+        String body = "{\"question\":\"hi\"}";
+        String ts = String.valueOf(Instant.now().getEpochSecond());
+        String nonce = "nonce-12345678";
+        String good = "sha256=" + hmacHex(row.secret(), ts + "." + nonce + "." + body);
+
+        var noTimestamp = assertThrows(BusinessException.class, () -> service.fireWebhook(
+                "tok-tr-w", body, good, null, nonce, null));
+        assertEquals(ErrorCode.WF_FORBIDDEN_001, noTimestamp.errorCode());
+
+        var noNonce = assertThrows(BusinessException.class, () -> service.fireWebhook(
+                "tok-tr-w", body, good, ts, null, null));
+        assertEquals(ErrorCode.WF_FORBIDDEN_001, noNonce.errorCode());
+
+        // 旧规范串 timestamp.body（未绑定 nonce）必须失效
+        String legacy = "sha256=" + hmacHex(row.secret(), ts + "." + body);
+        var oldCanonical = assertThrows(BusinessException.class, () -> service.fireWebhook(
+                "tok-tr-w", body, legacy, ts, nonce, null));
+        assertEquals(ErrorCode.WF_FORBIDDEN_001, oldCanonical.errorCode());
+
+        var result = service.fireWebhook("tok-tr-w", body, good, ts, nonce, null);
+        assertEquals("e-1", result.executionId());
+        verify(ops).setIfAbsent(eq("af:hook:nonce:tr-w:" + nonce), eq(ts), any(Duration.class));
+    }
+
+    @Test
+    void signedWebhookRejectsReplayedNonceBeforeTriggering() throws Exception {
+        var row = stubWebhook("tr-w", "top-secret");
+        when(ops.setIfAbsent(anyString(), anyString(), any(Duration.class)))
+                .thenReturn(true).thenReturn(false);
+        String body = "{\"question\":\"hi\"}";
+        String ts = String.valueOf(Instant.now().getEpochSecond());
+        String nonce = "nonce-replay-001";
+        String sig = "sha256=" + hmacHex(row.secret(), ts + "." + nonce + "." + body);
+
+        assertEquals("e-1", service.fireWebhook("tok-tr-w", body, sig, ts, nonce, null)
+                .executionId());
+
+        var replay = assertThrows(BusinessException.class, () -> service.fireWebhook(
+                "tok-tr-w", body, sig, ts, nonce, null));
+        assertEquals(ErrorCode.WF_FORBIDDEN_001, replay.errorCode());
+        verify(executions, Mockito.times(1)).triggerFromExternal(anyString(), anyString(),
+                anyString(), isNull(), anyString(), any(), anyString());
+    }
+
+    @Test
+    void unsignedWebhookStillWorksWithoutSignatureTimestampOrNonce() {
+        var row = stubWebhook("tr-w", "top-secret");
+
+        var result = service.fireWebhook("tok-tr-w", "{\"question\":\"hi\"}", null, null, null,
+                null);
+
+        assertEquals("e-1", result.executionId());
+        verify(ops, never()).setIfAbsent(anyString(), anyString(), any(Duration.class));
+        assertEquals("top-secret", row.secret());
+    }
+
+    @Test
+    void nonceStoreFailureFailsClosedForSignedRequests() throws Exception {
+        var row = stubWebhook("tr-w", "top-secret");
+        when(ops.setIfAbsent(anyString(), anyString(), any(Duration.class)))
+                .thenThrow(new IllegalStateException("redis down"));
+        String body = "{}";
+        String ts = String.valueOf(Instant.now().getEpochSecond());
+        String nonce = "nonce-redis-001";
+        String sig = "sha256=" + hmacHex(row.secret(), ts + "." + nonce + "." + body);
+
+        var error = assertThrows(BusinessException.class, () -> service.fireWebhook(
+                "tok-tr-w", body, sig, ts, nonce, null));
+
+        assertEquals(ErrorCode.WF_STATE_001, error.errorCode());
+        verify(executions, never()).triggerFromExternal(anyString(), anyString(), anyString(),
+                isNull(), anyString(), any(), anyString());
+    }
+
+    private WorkflowTriggerMapper.Row stubWebhook(String id, String secret) {
+        var row = new WorkflowTriggerMapper.Row(id, "d-1", "t-1", "WEBHOOK", "tok-" + id,
+                secret, null, "Asia/Shanghai", null, null, true, "CATCH_UP_LATEST",
+                null, null, null, "u-1", null, null);
+        when(triggers.findByToken("tok-" + id)).thenReturn(row);
+        when(ops.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
+        when(executions.triggerFromExternal(anyString(), anyString(), anyString(), isNull(),
+                anyString(), any(), anyString()))
+                .thenReturn(new ExecutionService.TriggerResult("e-1", "PENDING", false));
+        return row;
+    }
+
+    private static String hmacHex(String secret, String data) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        return HexFormat.of().formatHex(mac.doFinal(data.getBytes(StandardCharsets.UTF_8)));
     }
 
     private static WorkflowTriggerMapper.Row schedule(String id, String cron,

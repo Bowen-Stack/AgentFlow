@@ -14,9 +14,9 @@ import java.util.concurrent.TimeoutException;
 /**
  * 出网响应体的有界读取：超过上限立即放弃，并给整段读取设总时长上限。
  *
- * <p>两条约束都不能省：一次性的 {@code BodyHandlers.ofString()} 会在判断大小之前先把
+ * <p>两条约束都不能省：一次性的 {@code BodyHandlers.ofString} 会在判断大小之前先把
  * 上游内容全吃进内存；仅靠 {@code HttpRequest.timeout} 又只约束到响应头，逐字节滴流
- * 的上游仍能把连接拖住（slow-loris）。故所有出网响应统一经本类读取。
+ * 上游仍能把连接拖住（slow-loris）。故所有出网响应统一经本类读取。
  */
 final class BoundedBodyReader {
 

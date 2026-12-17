@@ -1,4 +1,4 @@
-"""E2E（P1）：subworkflow 节点经 gateway 内部端点解析子工作流 DSL 并回传结果。
+"""E2E：subworkflow 节点经 gateway 内部端点解析子工作流 DSL 并回传结果。
 
 子工作流在用例内创建，只包含变量写回与收口，不依赖种子示例的内容，
 也不依赖外部模型服务；父流程通过 outputMapping 映射子流程的 answer。

@@ -1,4 +1,4 @@
-"""subworkflow 节点（P1）：子工作流 DSL 解析 + input/output mapping + 结果回传。"""
+"""subworkflow 节点：子工作流 DSL 解析 + input/output mapping + 结果回传。"""
 
 from __future__ import annotations
 

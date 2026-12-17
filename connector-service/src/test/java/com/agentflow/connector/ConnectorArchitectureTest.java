@@ -8,7 +8,7 @@ import com.tngtech.archunit.junit.ArchTest;
 import com.tngtech.archunit.lang.ArchRule;
 
 /**
- * §13 架构门禁（connector-service）。
+ * 架构门禁（connector-service）。
  *
  * <p>本模块是凭据加密与出网沙箱的敏感边界，此前缺少与其他四个模块一致的架构约束。
  * 规则聚焦三条真实红线，而非空泛的「禁止循环依赖」：

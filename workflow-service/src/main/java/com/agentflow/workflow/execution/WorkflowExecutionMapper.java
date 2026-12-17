@@ -61,7 +61,7 @@ public interface WorkflowExecutionMapper {
 
     /** 投影器写入（事件是唯一真相，此处只是查询索引）。按事件类型定向更新。 */
     @Update("UPDATE workflow_execution SET status = #{status}, started_at = IFNULL(started_at, NOW(3))"
-            + " WHERE id = #{id} AND status = 'PENDING'")
+            + " WHERE id = #{id} AND status IN ('PENDING','DISPATCH_UNKNOWN')")
     int markRunning(@Param("id") String id, @Param("status") String status);
 
     /** 终态不可逆：与 markRunning/markSuspended/markResumed 一样带前置状态条件，
@@ -76,7 +76,7 @@ public interface WorkflowExecutionMapper {
 
     /** 投影器：GateSuspended → 挂起（不落终态，finished_at 保持为空）。 */
     @Update("UPDATE workflow_execution SET status = 'SUSPENDED'"
-            + " WHERE id = #{id} AND status = 'RUNNING'")
+            + " WHERE id = #{id} AND status IN ('RUNNING','DISPATCH_UNKNOWN')")
     int markSuspended(@Param("id") String id);
 
     /** 投影器：GateResolved → 回到 RUNNING（由裁决回调续跑）。 */
@@ -116,9 +116,9 @@ public interface WorkflowExecutionMapper {
             + " steps_used AS stepsUsed, error_code AS errorCode, started_at AS startedAt,"
             + " finished_at AS finishedAt, created_at AS createdAt"
             + " FROM workflow_execution"
-            + " WHERE status IN ('PENDING', 'RUNNING')"
+            + " WHERE status IN ('PENDING', 'RUNNING', 'DISPATCH_UNKNOWN')"
             + " AND ((deadline_at IS NOT NULL AND deadline_at < #{deadlineCutoff})"
-            + " OR (status = 'PENDING' AND created_at < #{pendingCutoff}))"
+            + " OR (status IN ('PENDING', 'DISPATCH_UNKNOWN') AND created_at < #{pendingCutoff}))"
             + " ORDER BY seq ASC LIMIT #{limit}")
     List<ExecutionRow> findStale(@Param("deadlineCutoff") Timestamp deadlineCutoff,
                                  @Param("pendingCutoff") Timestamp pendingCutoff,
@@ -127,11 +127,13 @@ public interface WorkflowExecutionMapper {
     /**
      * 正在占用引擎的执行数：并发上限的判据。
      *
-     * <p>只数 {@code PENDING} / {@code RUNNING}。{@code SUSPENDED}（等人审批）不占——
-     * 把等人的也算进去，一个搁置三天的审批就能让整条流水线永远进不来新执行。
+     * <p>只数 {@code PENDING} / {@code RUNNING} / {@code DISPATCH_UNKNOWN}。{@code SUSPENDED}
+     * （等人审批）不占——把等人的也算进去，一个搁置三天的审批就能让整条流水线永远进不来新执行；
+     * {@code DISPATCH_UNKNOWN} 尚未确认引擎是否收到，保守计为占用，等对账收口后自动释放。
      */
     @Select("SELECT COUNT(*) FROM workflow_execution"
-            + " WHERE definition_id = #{definitionId} AND status IN ('PENDING','RUNNING')")
+            + " WHERE definition_id = #{definitionId}"
+            + " AND status IN ('PENDING','RUNNING','DISPATCH_UNKNOWN')")
     int countActive(@Param("definitionId") String definitionId);
 
     /**

@@ -1,4 +1,4 @@
-"""DAG DSL 的 Pydantic v2 模型。与 docs/architecture.md §6.2 JSON Schema 一一对应。
+"""DAG DSL 的 Pydantic v2 模型。JSON Schema 一一对应。
 
 JSON 侧统一 camelCase（alias_generator=to_camel）；规范化与 checksum 用
 `model_dump(by_alias=True)` 后的 canonical JSON。
@@ -130,6 +130,9 @@ class ToolConfig(CamelModel):
     operation: str = Field(min_length=1)
     params_mapping: dict[str, str] = Field(default_factory=dict)
     idempotent: bool = True  # False 时禁止重试
+    # 工具幂等能力声明，决定崩溃恢复时的策略。
+    # 默认 KEY_BASED——连接器按稳定 (operationId, fingerprint) 去重，效果只发生一次。
+    idempotency: Literal["IDEMPOTENT", "KEY_BASED", "QUERYABLE", "NONE"] = "KEY_BASED"
 
 
 class McpConfig(CamelModel):
@@ -149,6 +152,86 @@ class McpConfig(CamelModel):
                 raise ValueError("resource capability requires uri and forbids promptName")
         elif not self.prompt_name or self.uri:
             raise ValueError("prompt capability requires promptName and forbids uri")
+        return self
+
+
+class AgentToolSpec(CamelModel):
+    """暴露给模型的原生 function tool：一次声明绑定一个连接器操作。
+
+    模型只看到 name / description / parametersSchema；真正的 connectorId 与
+    operation 留在引擎侧，由执行器按授权集合解析，模型无法请求任意连接器。
+    """
+
+    name: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z_][A-Za-z0-9_-]*$")
+    description: str = Field(min_length=1)
+    connector_id: str = Field(min_length=1)
+    operation: str = Field(min_length=1)
+    parameters_schema: dict[str, Any] = Field(
+        default_factory=lambda: {"type": "object", "properties": {}}
+    )
+
+
+class AgentConfig(CamelModel):
+    """agent 节点：模型自主决定调用哪些工具、调用几次，直到给出最终回答。
+
+    与 llm 节点的区别：llm 单次补全；agent 在 maxSteps 内进行原生 tool calling
+    多步循环，工具结果作为 tool 消息回灌给模型。memoryKey 非空时按渲染后的会话键
+    读写 Redis 对话记忆（最近 memoryWindow 轮用户/助手消息），实现跨执行的多轮会话。
+    """
+
+    connection_id: str | None = None
+    provider: Literal["openai-compatible"] = "openai-compatible"
+    model: str = Field(min_length=1)
+    system_prompt: str | None = None
+    user_prompt_template: str = Field(min_length=1)
+    tools: list[AgentToolSpec] = Field(default_factory=list, max_length=32)
+    tool_choice: Literal["auto", "none", "required"] = "auto"
+    max_steps: int = Field(8, ge=1, le=32)
+    temperature: float = Field(0.2, ge=0, le=2)
+    max_tokens: int = Field(1024, ge=1, le=32_000)
+    # Jinja 模板；渲染结果作为会话键（例如 "{{ vars.sessionId }}"）。为空表示无跨执行记忆。
+    memory_key: str | None = None
+    memory_window: int = Field(6, ge=0, le=50)
+
+    @field_validator("provider", mode="before")
+    @classmethod
+    def _reject_offline_provider(cls, value: Any) -> Any:
+        if isinstance(value, str) and value.strip().lower() == "mock":
+            raise ValueError(
+                "离线 mock 模型已移除：请为 agent 设置 connectionId，或改用进程端点 AF_LLM_*"
+            )
+        return value
+
+    @field_validator("connection_id")
+    @classmethod
+    def _blank_connection_is_none(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip() or None
+
+    @field_validator("memory_key")
+    @classmethod
+    def _blank_memory_key_is_none(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip() or None
+
+    @model_validator(mode="after")
+    def _tool_names_unique(self) -> AgentConfig:
+        seen: set[str] = set()
+        for spec in self.tools:
+            if spec.name in seen:
+                raise ValueError(f"duplicate agent tool name '{spec.name}'")
+            seen.add(spec.name)
+        if self.tool_choice != "none" and not self.tools:
+            raise ValueError("toolChoice requires at least one tool")
+        for spec in self.tools:
+            schema = spec.parameters_schema
+            if not isinstance(schema, dict) or schema.get("type") != "object":
+                raise ValueError(
+                    f"tool '{spec.name}' parametersSchema must be a JSON Schema object "
+                    "with type=object"
+                )
         return self
 
 
@@ -266,6 +349,11 @@ class McpNode(NodeBase):
     config: McpConfig
 
 
+class AgentNode(NodeBase):
+    type: Literal["agent"]
+    config: AgentConfig
+
+
 class ConditionNode(NodeBase):
     type: Literal["condition"]
     config: ConditionConfig
@@ -303,6 +391,7 @@ AnyNode = Annotated[
     | RetrievalNode
     | ToolNode
     | McpNode
+    | AgentNode
     | ConditionNode
     | LoopNode
     | ParallelNode

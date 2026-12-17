@@ -5,7 +5,7 @@ import {
   SUBWORKFLOW_VERSION_POLICIES,
 } from './contract-enums'
 
-/** CT-1：取值统一来自 contract-enums.ts；这里保留再导出兼容既有 import 路径，
+/** 取值统一来自 contract-enums.ts；这里保留再导出兼容既有 import 路径，
  * contract-enums.spec.ts 会拿 models.py 做快照比对，防止枚举漂移。 */
 export { PARALLEL_JOIN_POLICIES, SUBWORKFLOW_VERSION_POLICIES } from './contract-enums'
 
@@ -77,6 +77,16 @@ export function inlineFields(type: string, config: Record<string, unknown>): Inl
         // 模型不让人对着文本框盲填 id：点开是预设清单 + 一次填 Key 就能连上的向导。
         { key: 'model', label: '模型', value: displayModelName(config), kind: 'picker' },
         { key: 'promptTemplate', label: '提示词', value: text(config.promptTemplate), kind: 'text' },
+      ]
+    case 'agent':
+      return [
+        { key: 'model', label: '模型', value: displayModelName(config), kind: 'picker' },
+        {
+          key: 'userPromptTemplate',
+          label: '用户输入',
+          value: text(config.userPromptTemplate),
+          kind: 'text',
+        },
       ]
     case 'tool':
       return [
@@ -222,6 +232,7 @@ export const NODE_TYPE_LABELS: Record<NodeType, string> = {
   llm: '模型调用',
   tool: '工具调用',
   mcp: 'MCP 资源/提示',
+  agent: '智能体循环',
   condition: '条件分支',
   transform: '变量写回',
   subworkflow: '子流程',

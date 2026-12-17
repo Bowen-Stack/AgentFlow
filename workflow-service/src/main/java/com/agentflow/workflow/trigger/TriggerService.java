@@ -37,9 +37,11 @@ import org.springframework.stereotype.Service;
 /**
  * 外部触发：webhook 与定时。
  *
- * <p>凭据模型：URL 里的 token 是入口凭据（32 字节随机），secret 用于校验
- * {@code X-AF-Signature: sha256=<hex>}。签名可选——很多调用方签不了——但一旦带上就必须对；
- * 令牌可随时轮换，轮换即让旧链接失效。
+ * <p>凭据模型：URL 里的 token 是入口凭据（24 字节随机、Base64URL），secret 用于校验
+ * {@code X-AF-Signature: sha256=<hex>}。签名可选——很多调用方签不了——但一旦带上就必须对，
+ * 且必须同时带 {@code X-AF-Timestamp} 与一次性 {@code X-AF-Nonce}：
+ * 规范串是 {@code timestamp + "." + nonce + "." + body}，nonce 验签通过后写入 Redis 去重
+ * （覆盖整个 ±300s 时间窗），同一签名不能在窗口内被再次提交。令牌可随时轮换，轮换即让旧链接失效。
  */
 @Service
 public class TriggerService {
@@ -49,6 +51,11 @@ public class TriggerService {
     /** claim 的存活时间：覆盖一轮扫描 + 一次派发，过期后下一分钟自然换了 key。 */
     private static final Duration CLAIM_TTL = Duration.ofMinutes(2);
     private static final long SIGNATURE_SKEW_SECONDS = 300;
+    /** nonce 至少要覆盖整个签名有效窗口：同一 nonce 在 ±300s 内都不可再次使用。 */
+    private static final Duration NONCE_TTL = Duration.ofSeconds(SIGNATURE_SKEW_SECONDS * 2);
+    /** 非空白、无控制字符、长度有界，避免调用方把任意内容写进 Redis key。 */
+    private static final java.util.regex.Pattern NONCE_PATTERN =
+            java.util.regex.Pattern.compile("[A-Za-z0-9._~-]{8,128}");
     /**
      * 补跑窗口：停机再久，也只往前找 24 小时内的档位。
      *
@@ -221,7 +228,7 @@ public class TriggerService {
      * 避免一个泄露的令牌把整个空间打满。
      */
     public FireResult fireWebhook(String token, String rawBody, String signature,
-                                  String timestampHeader, String idempotencyKey) {
+                                  String timestampHeader, String nonce, String idempotencyKey) {
         var row = token == null ? null : triggers.findByToken(token);
         if (row == null || !"WEBHOOK".equals(row.triggerType())) {
             throw new BusinessException(ErrorCode.WF_NOT_FOUND_001, "resource not found");
@@ -232,7 +239,7 @@ public class TriggerService {
             throw new BusinessException(ErrorCode.WF_STATE_001, "trigger is disabled");
         }
         enforceRate(row.id());
-        verifySignature(row, rawBody == null ? "" : rawBody, signature, timestampHeader);
+        verifySignature(row, rawBody == null ? "" : rawBody, signature, timestampHeader, nonce);
 
         Map<String, Object> payload = readJsonObject(rawBody);
         String key = idempotencyKey != null && !idempotencyKey.isBlank()
@@ -386,7 +393,7 @@ public class TriggerService {
      * 幂等键里的「档位串」：秒级 cron 精确到秒，分钟级 cron 仍截到分钟。
      *
      * <p>分钟级 cron 的档位本来就在整分上，截到分钟与截到秒结果一致（整分的
-     * {@code LocalDateTime.toString()} 不带秒）；秒级 cron 必须带秒，否则同一分钟内的多个
+     * {@code LocalDateTime.toString} 不带秒）；秒级 cron 必须带秒，否则同一分钟内的多个
      * 档位会撞出同一个幂等键，账面只剩一条执行。两个副本在不同秒扫到同一档位时，档位串
      * 相同，仍指向同一条执行。
      */
@@ -581,7 +588,7 @@ public class TriggerService {
     }
 
     private void verifySignature(WorkflowTriggerMapper.Row row, String body, String signature,
-                                 String timestampHeader) {
+                                 String timestampHeader, String nonceHeader) {
         if (signature == null || signature.isBlank()) {
             return;
         }
@@ -600,12 +607,46 @@ public class TriggerService {
         if (Math.abs(Instant.now().getEpochSecond() - ts) > SIGNATURE_SKEW_SECONDS) {
             throw new BusinessException(ErrorCode.WF_FORBIDDEN_001, "signature timestamp expired");
         }
+        // 时间戳只缩小重放窗口；同一秒内的重复投递仍可命中，必须再加一次性 nonce。
+        String nonce = nonceHeader == null ? "" : nonceHeader.trim();
+        if (!NONCE_PATTERN.matcher(nonce).matches()) {
+            throw new BusinessException(ErrorCode.WF_FORBIDDEN_001,
+                    "X-AF-Nonce is required (8-128 chars: A-Z a-z 0-9 . _ ~ -)");
+        }
         String provided = signature.startsWith("sha256=")
                 ? signature.substring("sha256=".length()) : signature;
-        String expected = hmac(row.secret(), timestampHeader.trim() + "." + body);
+        // 规范串固定为 timestamp + "." + nonce + "." + body，三段缺一不可。
+        String expected = hmac(row.secret(), timestampHeader.trim() + "." + nonce + "." + body);
         if (!MessageDigest.isEqual(provided.toLowerCase().getBytes(StandardCharsets.UTF_8),
                 expected.getBytes(StandardCharsets.UTF_8))) {
             throw new BusinessException(ErrorCode.WF_FORBIDDEN_001, "signature mismatch");
+        }
+        rememberNonce(row, nonce, timestampHeader.trim());
+    }
+
+    /**
+     * 验签通过后才登记 nonce：无效签名不能消耗调用方的 nonce，也不能写 Redis。
+     *
+     * <p>Redis 不可用时 fail-closed：签名请求的安全语义依赖一次性 nonce，宁可让调用方
+     * 重试，也不能在存储故障时静默退化成「同一签名可重复使用」。
+     */
+    private void rememberNonce(WorkflowTriggerMapper.Row row, String nonce, String timestamp) {
+        String key = "af:hook:nonce:" + row.id() + ":" + nonce;
+        final Boolean first;
+        try {
+            first = redis.opsForValue().setIfAbsent(key, timestamp, NONCE_TTL);
+        } catch (RuntimeException e) {
+            log.warn("webhook nonce store unavailable: trigger={} error={}", row.id(), e.toString());
+            throw new BusinessException(ErrorCode.WF_STATE_001,
+                    "cannot verify webhook nonce; retry later");
+        }
+        if (first == null) {
+            throw new BusinessException(ErrorCode.WF_STATE_001,
+                    "cannot verify webhook nonce; retry later");
+        }
+        if (!first) {
+            log.warn("webhook replay rejected: trigger={} nonce={}", row.id(), nonce);
+            throw new BusinessException(ErrorCode.WF_FORBIDDEN_001, "nonce already used");
         }
     }
 
@@ -619,7 +660,7 @@ public class TriggerService {
         }
     }
 
-    /** Spring 的 CronExpression 只认 6 段（秒 分 时 日 月 周）：5 段写法在解析前补上秒位 0。 */
+    /** Spring 的 CronExpression 只认 6 段（秒分时日月周）：5 段写法在解析前补上秒位 0。 */
     private static CronExpression parseCron(String cron) {
         String normalized = cron.trim().replaceAll("\\s+", " ");
         if (normalized.split(" ").length == 5) {

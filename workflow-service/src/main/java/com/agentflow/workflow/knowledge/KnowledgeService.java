@@ -360,7 +360,7 @@ public class KnowledgeService {
 
     /**
      * 词项：ASCII 字母数字按整词（小写）；CJK 同时产单字与相邻二元组。
-     * 中文查询「退款」因此能命中「退款流程」这类连续文本。
+     * 文查询「退款」因此能命中「退款流程」这类连续文本。
      */
     static List<String> tokenize(String text) {
         List<String> terms = new ArrayList<>();

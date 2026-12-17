@@ -40,7 +40,7 @@ flowchart LR
 
 **事件回流**：三条通道各司其职——权威投影由 workflow-service 轮询 `GET /internal/events?afterSeq=`（游标存 MySQL），实时推送由引擎追加事件后发 Redis 频道、SSE Hub 订阅扇出（断线用 `afterSeq` 追平），审计兜底由 Projector 转发 RocketMQ。SSE 不依赖 MQ 即可低延迟，MQ 只兜审计。
 
-**工具与凭据**：引擎发出 `ToolCommand`，经网关转给 connector-service 执行。凭据只在 connector-service 解密，Python 全程不见明文。外部副作用按 `callId = executionId/nodeKey/attempt` 确定性幂等；Redis 租约处理并发冲突，整体语义为 at-least-once。
+**工具与凭据**：引擎发出 `ToolCommand`，经网关转给 connector-service 执行。凭据只在 connector-service 解密，Python 全程不见明文。外部副作用的稳定幂等键是 `(operationId, fingerprint)`（与 attempt 无关，`callId` 仅作诊断）；调用前先落 `SideEffectIntended`，恢复时按能力谱系（`IDEMPOTENT / KEY_BASED / QUERYABLE / NONE`）决定复用/重放/查询/硬停。Redis 租约处理并发冲突，不做正确性保证；语义按能力谱系表述，不笼统说 at-least-once（详见 [副作用语义与恢复取舍](02-design/side-effect-semantics.md)）。
 
 ## 3. 设计原则
 

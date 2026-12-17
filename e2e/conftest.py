@@ -122,13 +122,3 @@ def wait_terminal(client: httpx.Client, token: str, space: str,
 
 def new_idem() -> str:
     return uuid.uuid4().hex
-
-
-def engine_mq_status() -> dict | None:
-    """引擎的 MQ 消费端状态；引擎不可达或未开启时返回 None。"""
-    try:
-        resp = httpx.get(f"{ENGINE_URL}/internal/mq/status",
-                         headers={"X-Internal-Token": INTERNAL_TOKEN}, timeout=5.0)
-    except httpx.HTTPError:
-        return None
-    return resp.json() if resp.status_code == 200 else None

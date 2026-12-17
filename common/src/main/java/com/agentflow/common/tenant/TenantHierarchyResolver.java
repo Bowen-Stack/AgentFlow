@@ -7,7 +7,7 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * 三级租户继承（架构 §11 P2）。
+ * 三级租户继承。
  *
  * <p>租户树形如 {@code ORG → TEAM → SPACE}，成员关系可以直接挂在任意一层。
  * 解析顺序：

@@ -11,7 +11,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 /**
- * 版本灰度发布（P1）：按比例把执行路由到 canary 版本；异常可一键回滚。
+ * 版本灰度发布：按比例把执行路由到 canary 版本；异常可一键回滚。
  *
  * 配置存 Redis（af:canary:{definitionId}），不污染业务库 schema。
  * - primary/canary 必须是该 definition 下真实存在的版本；

@@ -156,6 +156,22 @@ function setCfg(key: string, value: unknown): void {
   emit('update', { ...props.node, config: { ...props.node.config, [key]: value } })
 }
 
+/** agent.tools 是结构化数组，用 JSON 文本编辑；解析失败只提示、不覆盖原值。 */
+const toolsJsonError = ref('')
+function setToolsJson(raw: string): void {
+  try {
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) {
+      toolsJsonError.value = 'tools 必须是 JSON 数组'
+      return
+    }
+    toolsJsonError.value = ''
+    setCfg('tools', parsed)
+  } catch {
+    toolsJsonError.value = 'JSON 解析失败，未保存'
+  }
+}
+
 /** 数字配置：清空/非法输入写 undefined，避免 Number('')===0 或 NaN→null 触发后端类型错。 */
 function setNumberCfg(key: string, raw: string): void {
   const n = Number(raw)
@@ -1270,6 +1286,106 @@ function editBody(): void {
         style="font-size: 11px; line-height: 1.6; margin: 4px 0 0"
       >
         每个分支一张独立子图（无 start，必须有一个 end）；与子画布双向同步。
+      </p>
+    </template>
+
+    <template v-else-if="node.type === 'agent'">
+      <label class="af-label">模型</label>
+      <input
+        class="af-input mono"
+        :value="cfg('model', '')"
+        placeholder="deepseek-chat"
+        @input="setCfg('model', ($event.target as HTMLInputElement).value)"
+      >
+      <label class="af-label">系统提示词（可选）</label>
+      <textarea
+        class="af-textarea"
+        rows="3"
+        :value="cfg('systemPrompt', '')"
+        @input="setCfg('systemPrompt', ($event.target as HTMLTextAreaElement).value)"
+      />
+      <label class="af-label">用户输入模板</label>
+      <textarea
+        class="af-textarea"
+        rows="2"
+        :value="cfg('userPromptTemplate', '{{ vars.question }}')"
+        @input="setCfg('userPromptTemplate', ($event.target as HTMLTextAreaElement).value)"
+      />
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px">
+        <div>
+          <label class="af-label">最大步数</label>
+          <input
+            class="af-input mono"
+            type="number"
+            :value="cfg('maxSteps', 8)"
+            @input="setNumberCfg('maxSteps', ($event.target as HTMLInputElement).value)"
+          >
+        </div>
+        <div>
+          <label class="af-label">单步 maxTokens</label>
+          <input
+            class="af-input mono"
+            type="number"
+            :value="cfg('maxTokens', 1024)"
+            @input="setNumberCfg('maxTokens', ($event.target as HTMLInputElement).value)"
+          >
+        </div>
+        <div>
+          <label class="af-label">温度</label>
+          <input
+            class="af-input mono"
+            type="number"
+            step="0.1"
+            :value="cfg('temperature', 0.2)"
+            @input="setCfg('temperature', Number(($event.target as HTMLInputElement).value))"
+          >
+        </div>
+        <div>
+          <label class="af-label">记忆窗口（轮）</label>
+          <input
+            class="af-input mono"
+            type="number"
+            :value="cfg('memoryWindow', 6)"
+            @input="setNumberCfg('memoryWindow', ($event.target as HTMLInputElement).value)"
+          >
+        </div>
+      </div>
+      <label class="af-label">工具选择策略</label>
+      <select
+        class="af-select"
+        :value="cfg('toolChoice', 'auto')"
+        @change="setCfg('toolChoice', ($event.target as HTMLSelectElement).value)"
+      >
+        <option value="auto">auto（模型自行决定）</option>
+        <option value="required">required（必须调用工具）</option>
+        <option value="none">none（禁止调用工具）</option>
+      </select>
+      <label class="af-label">记忆会话键模板（可选）</label>
+      <input
+        class="af-input mono"
+        :value="cfg('memoryKey', '')"
+        placeholder="{{ vars.sessionId }}"
+        @input="setCfg('memoryKey', ($event.target as HTMLInputElement).value)"
+      >
+      <label class="af-label">tools（JSON 数组）</label>
+      <textarea
+        class="af-textarea mono"
+        rows="8"
+        :value="JSON.stringify(cfg('tools', []), null, 2)"
+        @change="setToolsJson(($event.target as HTMLTextAreaElement).value)"
+      />
+      <p
+        v-if="toolsJsonError"
+        class="af-faint"
+        style="color: var(--af-danger); font-size: 11px; margin: 4px 0 0"
+      >
+        {{ toolsJsonError }}
+      </p>
+      <p
+        class="af-faint"
+        style="font-size: 11px; line-height: 1.6; margin: 4px 0 0"
+      >
+        每项含 name / description / connectorId / operation / parametersSchema。模型只看到工具名与参数说明，连接器与操作留在引擎侧按授权解析。
       </p>
     </template>
 

@@ -32,6 +32,9 @@ spring:
       url: redis://${AF_REDIS_HOST:127.0.0.1}:${AF_REDIS_PORT:6379}/0
 
 agentflow:
+  cors:
+    # 浏览器直连网关时的允许来源；多个用逗号分隔，生产必须显式配置为前端域名。
+    allowed-origins: ${AF_CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
   engine:
     base-url: ${AF_ENGINE_SERVICE:http://127.0.0.1:8000}
     # 网关→引擎的独立凭据，由服务端注入、客户端头一律剥离。

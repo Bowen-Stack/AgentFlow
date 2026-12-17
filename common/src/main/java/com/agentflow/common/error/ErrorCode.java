@@ -5,7 +5,7 @@ import java.util.regex.Pattern;
 import org.springframework.http.HttpStatus;
 
 /**
- * API 错误码目录（architecture.md §8）。码形：2-4 位前缀-语义段-3 位数字。
+ * API 错误码目录。码形：2-4 位前缀-语义段-3 位数字。
  * 执行内部错误码（EXEC-BUDGET_EXHAUSTED 等）出现在事件流中，不在此枚举。
  */
 public enum ErrorCode {

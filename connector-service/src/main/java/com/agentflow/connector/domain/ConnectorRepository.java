@@ -39,6 +39,54 @@ public class ConnectorRepository {
                                 String scope) {
     }
 
+    /**
+     * 外部副作用幂等记录。状态机：
+     * IN_PROGRESS → COMPLETED(resultJson) / UNKNOWN(errorCode)。
+     * idempotencyKey 即引擎下发的稳定 callId（operationId#fingerprint），DB 唯一约束兜底去重。
+     */
+    public record SideEffectRow(String idempotencyKey, String tenantId, String connectorId,
+                                String operation, String status, String resultJson,
+                                String errorCode) {
+    }
+
+    private static final RowMapper<SideEffectRow> SIDE_EFFECT = (rs, i) -> new SideEffectRow(
+            rs.getString("idempotency_key"), rs.getString("tenant_id"),
+            rs.getString("connector_id"), rs.getString("operation"),
+            rs.getString("status"), rs.getString("result_json"), rs.getString("error_code"));
+
+    /** 按稳定键读取幂等记录；无记录返回 Optional.empty()。 */
+    public Optional<SideEffectRow> findSideEffect(String idempotencyKey) {
+        return jdbc.query("SELECT * FROM connector_side_effect WHERE idempotency_key = ?",
+                SIDE_EFFECT, idempotencyKey).stream().findFirst();
+    }
+
+    /**
+     * 原子占位：同键只插一条，返回 true 表示当前调用拿到执行权。
+     * 利用主键唯一约束；并发第二次插入被忽略（返回 0 行），调用方据此转查回结果。
+     */
+    public boolean claimSideEffect(String key, String tenantId, String connectorId,
+                                   String operation) {
+        int n = jdbc.update("INSERT IGNORE INTO connector_side_effect "
+                        + "(idempotency_key, tenant_id, connector_id, operation, status) "
+                        + "VALUES (?,?,?,?,'IN_PROGRESS')",
+                key, tenantId, connectorId, operation);
+        return n == 1;
+    }
+
+    /** 调用成功：落结果并置 COMPLETED。resultJson 为裁剪后的响应体 JSON。 */
+    public void completeSideEffect(String key, String resultJson) {
+        jdbc.update("UPDATE connector_side_effect SET status = 'COMPLETED', "
+                        + "result_json = ?, error_code = NULL WHERE idempotency_key = ?",
+                resultJson, key);
+    }
+
+    /** 瞬时失败 / 结果未知：置 UNKNOWN，禁止盲目重放（能力判定在引擎侧）。 */
+    public void markSideEffectUnknown(String key, String errorCode) {
+        jdbc.update("UPDATE connector_side_effect SET status = 'UNKNOWN', error_code = ? "
+                        + "WHERE idempotency_key = ? AND status = 'IN_PROGRESS'",
+                errorCode, key);
+    }
+
     private static ConnectorRow mapConnector(ResultSet rs, int rowNum) throws SQLException {
         JsonNode config;
         try {

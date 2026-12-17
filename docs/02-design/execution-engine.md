@@ -2,6 +2,13 @@
 
 > 本文件由 `docs/architecture.md` 按主题拆分归档，正文保持原文（含原章节编号）。
 > 章节索引与 `§` 交叉引用对照见 [docs/README.md](../README.md)。
+>
+> **时效更正（2026-12-16，S5 文档核对）**：本文 §5.3 中关于「`callId = executionId/nodeKey/attempt`
+> 确定性幂等」「按 callId 重发、下游去重」「恰好一次的论证」的段落是 **P0-2 修复前的历史设计**。
+> 现行实现已改为：稳定幂等键 `(operationId, fingerprint)`（与 attempt 无关，`callId` 降级为诊断标识）、
+> 外部调用前先落 `SideEffectIntended`、恢复按能力谱系决策 `REUSE_RESULT / SAFE_REPLAY / QUERY_FIRST / HALT`、
+> `UNKNOWN + NONE` 硬停转人工。**以 [副作用语义与恢复取舍 ADR](side-effect-semantics.md) 和 README「幂等与恢复」
+> 为准**；本文正文保留原文仅为溯源，不作为当前语义依据。
 
 ## 5. 执行引擎（核心）
 

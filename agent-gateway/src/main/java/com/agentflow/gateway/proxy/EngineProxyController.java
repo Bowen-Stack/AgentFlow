@@ -18,7 +18,7 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
 /**
- * /engine/** 手工反向代理（HTTP/1.1）。
+ * engine/** 手工反向代理（HTTP/1.1）。
  * 原因：gateway-mvc 的 JDK HttpClient 默认 HTTP/2 并对上游发起 h2c 升级，
  * 而引擎（uvicorn）只说 HTTP/1.1 → 400。引擎路由全部是短 JSON 请求，手工代理可控。
  *

@@ -7,7 +7,7 @@ import com.tngtech.archunit.junit.AnalyzeClasses;
 import com.tngtech.archunit.junit.ArchTest;
 import com.tngtech.archunit.lang.ArchRule;
 
-/** common 只放跨切面原语：禁止基础设施依赖、禁止包循环（§13.1）。 */
+/** common 只放跨切面原语：禁止基础设施依赖、禁止包循环。 */
 @AnalyzeClasses(packages = "com.agentflow.common")
 class CommonArchitectureTest {
 

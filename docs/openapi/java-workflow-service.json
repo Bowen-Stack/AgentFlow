@@ -2932,6 +2932,14 @@
           },
           {
             "in": "header",
+            "name": "X-AF-Nonce",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
             "name": "X-AF-Idempotency-Key",
             "required": false,
             "schema": {

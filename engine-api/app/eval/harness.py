@@ -340,7 +340,9 @@ async def run_all() -> dict[str, Any]:
             scenarios[scenario.name] = await _run_checkpoint_resume(scenario)
         else:
             scenarios[scenario.name] = await _run_plain(scenario)
-    return {"version": 1, "scenarios": scenarios}
+    # layer 是常量标识，不进 scenarios：报告自身声明属于哪一层，
+    # 与 app/eval/live.py 的 model_task 报告互为对照，禁止跨层混算指标。
+    return {"version": 2, "layer": "engine_semantics", "scenarios": scenarios}
 
 
 def load_baseline() -> dict[str, Any]:

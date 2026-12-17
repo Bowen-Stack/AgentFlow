@@ -25,7 +25,7 @@
   /* 文字：墨色、次级墨、刻度 */
   --af-text: #1A1A1A;
   --af-text-dim: rgba(26, 26, 26, 0.68);
-  --af-text-faint: rgba(26, 26, 26, 0.46);
+  --af-text-faint: rgba(26, 26, 26, 0.65);
 
   /* 通用强调（链接 / 焦点 / 待审批）：群青 */
   --af-accent: #2456C4;
@@ -41,10 +41,10 @@
   --af-mod-workflow: #F5C400;   /* 工作流 · 铬黄 */
   --af-mod-execution: #E8622C;  /* 执行 · 氧化橙 */
   --af-mod-governance: #2456C4; /* 治理审批 · 群青 */
-  --af-mod-connector: #0E8F8B;  /* 连接器 · 青 */
+  --af-mod-connector: #0B7471;  /* 连接器 · 青 */
   --af-mod-eval: #7A4FBF;       /* 评测 · 紫 */
   --af-mod-usage: #9C5A3C;      /* 用量 · 赭 */
-  --af-mod-knowledge: #0E8F8B;  /* 知识库 · 青（与连接器同族） */
+  --af-mod-knowledge: #0B7471;  /* 知识库 · 青（与连接器同族） */
   --af-mod-admin: #1A1A1A;      /* 管理 · 墨 */
 
   /* 当前模块色：由 App 壳按路由覆写，驱动分隔卡 / 标签 / 边栏标题 */
@@ -55,7 +55,7 @@
   --af-danger-dim: rgba(217, 58, 43, 0.09);
 
   /* 运行 / 成功：青（非绿） */
-  --af-run: #0E8F8B;
+  --af-run: #0B7471;
   --af-run-dim: rgba(14, 143, 139, 0.08);
 
   /* 中性 / 就绪 */

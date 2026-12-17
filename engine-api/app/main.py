@@ -6,6 +6,7 @@ import asyncio
 import hmac
 import logging
 import sys
+import time
 from contextlib import asynccontextmanager
 
 if sys.platform == "win32":
@@ -29,7 +30,7 @@ from .events.log import EventLog
 from .events.publisher import EventPublisher
 from .events.store import EventStore
 from .governance.budget import BudgetLedger
-from .messaging import GateDecisionConsumer
+from .llm_gateway import build_llm_gateway
 from .nodes import build_executors
 from .observability.logging import setup_logging
 from .observability.trace import current_trace_id, extract_trace_id
@@ -85,7 +86,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         # 真实模型 provider 始终注册：未配置 AF_LLM_* 时调用会返回明确的
         # LLM-NOT_CONFIGURED-001，而不是笼统的 unknown provider。
-        real_llm = OpenAICompatibleProvider.from_settings(settings)
+        base_llm = OpenAICompatibleProvider.from_settings(settings)
+        embedding_provider = OpenAIEmbeddingProvider.from_settings(settings)
+        real_llm = build_llm_gateway(base_llm, settings, redis, embedding_provider)
         llm_providers = {real_llm.name: real_llm}
         executors = build_executors(
             redis,
@@ -93,9 +96,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             subworkflow_resolver,
             connector_gateway=(settings.gateway_base_url, settings.internal_token),
             knowledge_gateway=(settings.gateway_base_url, settings.internal_token),
-            embedding_provider=OpenAIEmbeddingProvider.from_settings(settings),
+            embedding_provider=embedding_provider,
             vector_store=KnowledgeVectorStore(store.pool),
             index_cap=settings.retrieval_index_cap,
+            inline_embed_limit=settings.retrieval_inline_embed_limit,
             reranker=OpenAIRerankProvider.from_settings(settings),
             rerank_timeout_s=settings.rerank_timeout_ms / 1000.0,
             rerank_candidate_factor=settings.rerank_candidate_factor,
@@ -110,26 +114,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await dispatcher.recover_on_startup()  # 崩溃恢复扫描
         dispatcher.start_sweep()  # 周期兜底
         dispatcher.start_gate_sweeper()  # human_gate 超时自动裁决
-        # 裁决的 MQ 通道：与控制面 HTTP 回调并行，用于引擎「被隔离/控制面重启中」时仍能续跑
-        gate_consumer: GateDecisionConsumer | None = None
-        if settings.mq_enabled and settings.mq_consume:
-            gate_consumer = GateDecisionConsumer(
-                dispatcher,
-                namesrv=settings.mq_namesrv,
-                topic=settings.mq_gate_topic,
-                group=settings.mq_gate_group,
-                poll_timeout_ms=settings.mq_poll_timeout_ms,
-                batch=settings.mq_pull_batch,
-                broker_host=settings.mq_broker_host,
-            )
-            gate_consumer.start()
-        app.state.gate_consumer = gate_consumer
         try:
             yield
         finally:
-            if gate_consumer is not None:
-                # stop() 会 join 拉取线程，放线程里做，避免阻塞事件循环的收尾
-                await asyncio.to_thread(gate_consumer.stop)
             await dispatcher.shutdown()
             await subworkflow_resolver.aclose()
             # 释放 tool 节点持有的 httpx.AsyncClient（否则每次执行泄漏连接句柄）
@@ -153,6 +140,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def guard(request: Request, call_next):
         trace_id = extract_trace_id({k.lower(): v for k, v in request.headers.items()})
         token = current_trace_id.set(trace_id)
+        started = time.perf_counter()
+        status = 500  # 未走到响应分支（call_next 抛异常）时按 500 记账
         try:
             path = request.url.path
             # 探针免鉴权：healthcheck 不带内部令牌。除 liveness/readiness 三个路径外，
@@ -166,11 +155,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 provided = request.headers.get("x-internal-token", "")
                 # 入站只认网关服务端注入的引擎专用凭据，不认控制面共享令牌。
                 if not hmac.compare_digest(provided, settings.engine_token):
+                    status = 401
                     return problem(401, "AGT-AUTH-001", "Unauthorized")
             response = await call_next(request)
+            status = response.status_code
             response.headers["X-Trace-Id"] = trace_id
             return response
         finally:
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            # 只在失败或慢请求时落一行：投影器每 500ms 轮询一次事件尾读，
+            # 全量 access 日志会被空轮询刷满，反而盖掉真正要看的失败行。
+            if status >= 400 or elapsed_ms >= settings.slow_request_ms:
+                logger.warning(
+                    "http_request method=%s path=%s status=%d durationMs=%.1f",
+                    request.method,
+                    request.url.path,
+                    status,
+                    elapsed_ms,
+                )
             current_trace_id.reset(token)
 
     @app.exception_handler(EngineError)

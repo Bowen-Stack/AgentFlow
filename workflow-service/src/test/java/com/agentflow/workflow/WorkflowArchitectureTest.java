@@ -14,7 +14,7 @@ import com.tngtech.archunit.lang.SimpleConditionEvent;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
-/** §13.1 架构门禁（workflow-service）。 */
+/** 架构门禁（workflow-service）。 */
 @AnalyzeClasses(packages = "com.agentflow.workflow")
 class WorkflowArchitectureTest {
 

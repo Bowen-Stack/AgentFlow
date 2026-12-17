@@ -21,7 +21,7 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * 服务间内部端点：供 Python 引擎执行 subworkflow 节点时查询目标工作流的已发布 DSL 快照。
  * 仅接受服务间令牌 + 空间隔离校验；不经 JWT/TenantFilter（路径不在 /api/v1/ 下）。
- * 跨租户一律 404，不泄露资源存在性（§5.3）。
+ * 跨租户一律 404，不泄露资源存在性。
  */
 @RestController
 @RequestMapping("/internal")

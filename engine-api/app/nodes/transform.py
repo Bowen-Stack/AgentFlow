@@ -1,4 +1,4 @@
-"""transform 节点：Jinja2 模板映射变量（§9，无副作用、不重试）。
+"""transform 节点：Jinja2 模板映射变量（无副作用、不重试）。
 
 target 形如 vars.xxx；输出去掉 vars. 前缀，作为下游可见的输出字典。
 """

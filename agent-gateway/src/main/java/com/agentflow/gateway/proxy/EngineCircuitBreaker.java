@@ -3,7 +3,7 @@ package com.agentflow.gateway.proxy;
 import java.util.function.LongSupplier;
 
 /**
- * /engine 上游熔断器：CLOSED / OPEN / HALF_OPEN 三态状态机（对齐 Resilience4j 的简化语义）。
+ * engine 上游熔断器：CLOSED / OPEN / HALF_OPEN 三态状态机（对齐 Resilience4j 的简化语义）。
  *
  * <ul>
  * <li>CLOSED：正常放行，连续失败达到 {@code failureThreshold} 后转 OPEN；</li>
