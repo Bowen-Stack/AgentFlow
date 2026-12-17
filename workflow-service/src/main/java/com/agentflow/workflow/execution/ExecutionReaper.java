@@ -164,9 +164,10 @@ public class ExecutionReaper {
                 Math.min(Math.max(limit, 1), 200));
     }
 
-    /** 候选 → 对外视图：超期秒数按「离 deadline 多久」算，PENDING 按创建时间算。 */
+    /** 候选 → 对外视图：超期秒数按「离 deadline 多久」算，派发未确认按创建时间算。 */
     private static StaleView view(WorkflowExecutionMapper.ExecutionRow row) {
-        boolean neverStarted = "PENDING".equals(row.status());
+        boolean neverStarted = "PENDING".equals(row.status())
+                || "DISPATCH_UNKNOWN".equals(row.status());
         Instant since = neverStarted || row.deadlineAt() == null
                 ? (row.createdAt() == null ? Instant.now() : row.createdAt().toInstant())
                 : row.deadlineAt().toInstant();
@@ -269,7 +270,8 @@ public class ExecutionReaper {
             case "RUNNING" -> executions.markRunning(executionId, "RUNNING");
             case "SUSPENDED" -> {
                 // 挂起必然由运行而来：投影还停在 PENDING 时先补上 RUNNING，
-                // 否则 markSuspended 的状态守卫会把这行挡掉，状态链条就断在这里
+                // 否则 markSuspended 的状态守卫会把这行挡掉，状态链条就断在这里。
+                // DISPATCH_UNKNOWN 可被 markSuspended 直接接纳（同样先补 started_at）。
                 if ("PENDING".equals(from)) {
                     executions.markRunning(executionId, "RUNNING");
                 }
@@ -279,9 +281,10 @@ public class ExecutionReaper {
         }
     }
 
-    /** 不会再有事件来了：落终态。PENDING 归因派发丢失，RUNNING 归因超时。 */
+    /** 不会再有事件来了：落终态。PENDING / DISPATCH_UNKNOWN 归因派发丢失，RUNNING 归因超时。 */
     private Outcome postMortem(WorkflowExecutionMapper.ExecutionRow row, String cause) {
-        boolean neverStarted = "PENDING".equals(row.status());
+        boolean neverStarted = "PENDING".equals(row.status())
+                || "DISPATCH_UNKNOWN".equals(row.status());
         String code = neverStarted ? DISPATCH_LOST : DEADLINE_EXCEEDED;
         String status = neverStarted ? "FAILED" : "TIMED_OUT";
         executions.markTerminal(row.id(), status, row.tokenUsed(), row.stepsUsed(), code);

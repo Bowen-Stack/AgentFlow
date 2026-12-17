@@ -5,7 +5,7 @@
 - 完成后 settle 回冲未用部分。
 - 用 WATCH/MULTI 乐观事务保证同执行内并行节点的原子性（兼容 fakeredis，不依赖 Lua）。
 
-对账纪律（§5.6）：事件流只记录「已完成节点」的实际用量，Redis 键里还包含
+对账纪律：事件流只记录「已完成节点」的实际用量，Redis 键里还包含
 「已 reserve、未 settle」的在途预占。checkpoint 按事件计数触发，完全可能落在
 reserve 与 NODE_COMPLETED 之间；若这时用事件流汇总额无条件覆盖 Redis，在途
 预占就被抹掉，紧接着 settle 再回冲一次，键可被减成负数，后续 reserve 把剩余
@@ -139,7 +139,7 @@ class BudgetLedger:
     async def reconcile(
         self, execution_id: uuid.UUID | str, used: int, *, reset_inflight: bool = False
     ) -> int:
-        """以事件流的 tokenUsed 为准校准 Redis 预占（§5.6 对账）。
+        """以事件流的 tokenUsed 为准校准 Redis 预占（对账）。
 
         checkpoint 与恢复共用这一入口，但语义不同：
 

@@ -1,4 +1,4 @@
-"""执行聚合的内存状态。事件是唯一真相，状态只是事件的有序折叠（§6.3、§8.2）。"""
+"""执行聚合的内存状态。事件是唯一真相，状态只是事件的有序折叠。"""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ class ExecutionState:
     result: dict[str, Any] | None = None
     error_code: str | None = None
     events_since_checkpoint: int = 0
-    lease_lost: bool = False  # 租约丢失标记：置位后禁止再写事件（§8.5）
+    lease_lost: bool = False  # 租约丢失标记：置位后禁止再写事件
     # ExecutionCreated 的落库时间。deadline 必须按「执行创建」而非「本次 worker 启动」
     # 计算，否则崩溃恢复会把总超时窗口重置，长跑流程可被无限续命。
     created_at: datetime | None = None
@@ -101,7 +101,7 @@ class ExecutionState:
                 nr.output = p.get("output")
                 nr.token_used += p.get("tokenUsed", 0)
                 self.token_used += p.get("tokenUsed", 0)
-                # AF-04：steps_used 已在 Scheduler._run_one 预占，此处不再重复计数
+                # steps_used 已在 Scheduler._run_one 预占，此处不再重复计数
             elif et == EventType.NODE_FAILED:
                 nr.status = "FAILED"
                 nr.error_code = p.get("errorCode")

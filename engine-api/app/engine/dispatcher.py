@@ -113,7 +113,7 @@ class Dispatcher:
                 "note": "lease held by another worker",
             }
 
-        # AF-06：acquire 后立即 try——后续 DSL 校验、状态重建、事件写入等
+        # acquire 后立即 try——后续 DSL 校验、状态重建、事件写入等
         # 任何失败都必须释放租约，否则租约 TTL 内阻塞接管。
         try:
             dsl = WorkflowDsl.model_validate(req.version_snapshot)
@@ -122,7 +122,7 @@ class Dispatcher:
                 REPLAY_TOTAL.inc()
                 resumed = True
                 # 预算对账：旧执行器已不在，未完成节点重放时会重新 reserve，因此
-                # 清空在途计数后按事件流汇总额重建（§5.6）。不重置会把上一轮残留的
+                # 清空在途计数后按事件流汇总额重建。不重置会把上一轮残留的
                 # 在途计数带进新执行器，让 checkpoint 的 reconcile 一直空转。
                 await self._budget.reconcile(
                     req.execution_id, state.token_used, reset_inflight=True
@@ -151,7 +151,7 @@ class Dispatcher:
                 )
                 resumed = False
         except Exception:
-            # AF-06：准备阶段失败，立即释放租约让其他 worker 接管
+            # 准备阶段失败，立即释放租约让其他 worker 接管
             await lease.release()
             raise
 
@@ -249,10 +249,10 @@ class Dispatcher:
                 renewed = False
             if not renewed:
                 logger.error("lease %s lost; executor stops writing events", lease.key)
-                state.lease_lost = True  # 调度器在节点边界检查（§8.5）
+                state.lease_lost = True  # 调度器在节点边界检查
                 # 租约与预算共用 Redis：租约续不上通常意味着账本也一起丢了。
                 # 趁 state 还在手里按事件流重建，别等 60s 后的恢复扫描 —— 那段
-                # 窗口里下一个节点会按 0 基预算重新拿到全额（§5.6）。
+                # 窗口里下一个节点会按 0 基预算重新拿到全额。
                 try:
                     await self._budget.reconcile(
                         state.execution_id, state.token_used, reset_inflight=True

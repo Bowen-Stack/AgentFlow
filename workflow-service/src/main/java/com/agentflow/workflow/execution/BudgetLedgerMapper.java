@@ -21,7 +21,7 @@ public interface BudgetLedgerMapper {
      *
      * <p>SQL 里的 {@code DATE_FORMAT(NOW(3),'%Y-%m')} 按数据库时区算，与 Java 侧
      * （Asia/Shanghai）在跨月边界会分裂成两个月账本：月度额度硬约束查空账本失效、
-     * 用量少算。因此 period 一律由 Java 算好后作为参数传给 SQL，禁止 SQL 再碰 NOW()。
+     * 用量少算。因此 period 一律由 Java 算好后作为参数传给 SQL，禁止 SQL 再碰 NOW。
      */
     static String currentPeriod() {
         return YearMonth.now(ZoneId.of("Asia/Shanghai")).toString();

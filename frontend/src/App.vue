@@ -15,11 +15,13 @@ interface ModuleTab {
   hue: string
   weight: number
   names: string[]
+  /** 浅色模块卡上用墨字标签（白字对比度不足）。 */
+  ink?: boolean
 }
 
 const tabs: ModuleTab[] = [
-  { label: '工作流', to: '/workflows', hue: 'var(--af-mod-workflow)', weight: 2.2, names: ['workflows', 'editor', 'versions', 'triggers'] },
-  { label: '执行', to: '/executions', hue: 'var(--af-mod-execution)', weight: 1.5, names: ['executions', 'execution-detail'] },
+  { label: '工作流', to: '/workflows', hue: 'var(--af-mod-workflow)', weight: 2.2, ink: true, names: ['workflows', 'editor', 'versions', 'triggers'] },
+  { label: '执行', to: '/executions', hue: 'var(--af-mod-execution)', weight: 1.5, ink: true, names: ['executions', 'execution-detail'] },
   { label: '审批', to: '/approvals', hue: 'var(--af-mod-governance)', weight: 1.05, names: ['approvals'] },
   { label: '连接器', to: '/connectors', hue: 'var(--af-mod-connector)', weight: 1.2, names: ['connectors'] },
   { label: '知识库', to: '/knowledge', hue: 'var(--af-mod-knowledge)', weight: 1.0, names: ['knowledge'] },
@@ -49,6 +51,7 @@ async function logout() {
       <select
         class="af-select"
         style="width: auto; min-width: 150px"
+        aria-label="切换空间"
         :value="auth.currentSpaceId ?? ''"
         @change="auth.setSpace(($event.target as HTMLSelectElement).value)"
       >
@@ -92,7 +95,7 @@ async function logout() {
           :key="t.to"
           :to="t.to"
           class="af-tab"
-          :class="{ 'af-tab--active': activeTab.to === t.to }"
+          :class="{ 'af-tab--active': activeTab.to === t.to, 'af-tab--ink': t.ink }"
           :style="{ background: t.hue, flex: t.weight }"
         >
           <span class="af-tab__hole" />

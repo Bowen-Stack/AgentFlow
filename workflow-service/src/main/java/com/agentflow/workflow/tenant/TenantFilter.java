@@ -17,7 +17,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
  * 租户解析：业务路径必须带 X-Space-Id；按三级继承（ORG → TEAM → SPACE）解析有效角色后
- * 写入 TenantContext。无成员关系一律 404（不泄露资源存在性，§5.3）。
+ * 写入 TenantContext。无成员关系一律 404（不泄露资源存在性）。
  */
 @Component
 @Order(30)

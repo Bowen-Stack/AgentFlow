@@ -13,7 +13,7 @@ import org.springframework.http.MediaType;
  *
  * <p>注意：不能用 {@code ObjectMapper.writeValue(ProblemDetail)} —— 普通 ObjectMapper 缺少
  * Spring 的 ProblemDetail mixin，会把扩展属性塞进 {@code properties} 子对象，导致过滤器路径
- * 与 controller 路径的错误体结构不一致。这里显式构造契约字段（§7：code + traceId 在顶层）。
+ * controller 路径的错误体结构不一致。这里显式构造契约字段（code + traceId 在顶层）。
  */
 public final class FilterExceptionWriter {
 

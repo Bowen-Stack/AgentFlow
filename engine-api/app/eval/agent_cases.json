@@ -1,0 +1,117 @@
+{
+  "version": "1.0",
+  "name": "AgentFlow 原生 tool-calling 基准集 v1",
+  "description": "50 条中文 Agent 任务，覆盖单工具选择、参数抽取、多工具链、并行/重复调用与无需调用工具的静默场景。评测执行的是真实 AgentExecutor 循环（原生 function calling），仅模型与连接器可用脚本替代。",
+  "tools": [
+    {
+      "name": "get_weather",
+      "description": "查询指定城市指定日期的天气（温度、天气状况、降水概率）。",
+      "connectorId": "bench.weather",
+      "operation": "weather.query",
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "city": {"type": "string", "description": "城市中文名，例如 北京"},
+          "date": {"type": "string", "description": "日期 YYYY-MM-DD，省略表示今天"}
+        },
+        "required": ["city"]
+      }
+    },
+    {
+      "name": "search_docs",
+      "description": "检索企业内部知识库文档，返回最相关的片段与来源。",
+      "connectorId": "bench.docs",
+      "operation": "docs.search",
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "query": {"type": "string", "description": "检索关键词或问题"},
+          "top_k": {"type": "integer", "description": "返回条数，默认 3"}
+        },
+        "required": ["query"]
+      }
+    },
+    {
+      "name": "calculator",
+      "description": "计算算术表达式，支持 + - * / ** 与括号，返回精确数值。",
+      "connectorId": "bench.calc",
+      "operation": "calc.eval",
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "expression": {"type": "string", "description": "合法算术表达式，例如 (128+72)/8"}
+        },
+        "required": ["expression"]
+      }
+    },
+    {
+      "name": "create_ticket",
+      "description": "在运维工单系统创建一条工单，返回工单号。",
+      "connectorId": "bench.ticket",
+      "operation": "ticket.create",
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "title": {"type": "string", "description": "工单标题"},
+          "priority": {"type": "string", "enum": ["low", "medium", "high"]},
+          "detail": {"type": "string", "description": "补充说明"}
+        },
+        "required": ["title", "priority"]
+      }
+    }
+  ],
+  "cases": [
+    {"id": "w01", "category": "single_tool", "input": "北京今天天气怎么样？", "expected": {"tool": "get_weather", "arguments": {"city": {"any": ["北京", "北京市"]}}}},
+    {"id": "w02", "category": "single_tool", "input": "帮我查一下上海明天会不会下雨", "expected": {"tool": "get_weather", "arguments": {"city": {"any": ["上海", "上海市"]}}}},
+    {"id": "w03", "category": "single_tool", "input": "深圳现在气温多少度？", "expected": {"tool": "get_weather", "arguments": {"city": {"any": ["深圳", "深圳市"]}}}},
+    {"id": "w04", "category": "single_tool", "input": "杭州这个周末的天气如何？", "expected": {"tool": "get_weather", "arguments": {"city": {"any": ["杭州", "杭州市"]}}}},
+    {"id": "w05", "category": "single_tool", "input": "成都今天热不热？", "expected": {"tool": "get_weather", "arguments": {"city": {"any": ["成都", "成都市"]}}}},
+    {"id": "w06", "category": "single_tool", "input": "查一下广州今天的天气预报", "expected": {"tool": "get_weather", "arguments": {"city": {"any": ["广州", "广州市"]}}}},
+    {"id": "w07", "category": "single_tool", "input": "西安今天需要带伞吗？", "expected": {"tool": "get_weather", "arguments": {"city": {"any": ["西安", "西安市"]}}}},
+    {"id": "w08", "category": "single_tool", "input": "南京今天最高气温是多少？", "expected": {"tool": "get_weather", "arguments": {"city": {"any": ["南京", "南京市"]}}}},
+    {"id": "s01", "category": "single_tool", "input": "公司差旅报销标准是什么？帮我查一下制度文档。", "expected": {"tool": "search_docs", "arguments": {"query": {"regex": "差旅.*报销|报销.*标准|差旅报销"}}}},
+    {"id": "s02", "category": "single_tool", "input": "查一下内网 VPN 的配置说明", "expected": {"tool": "search_docs", "arguments": {"query": {"regex": "VPN|vpn"}}}},
+    {"id": "s03", "category": "single_tool", "input": "帮我找一下新员工入职流程的相关文档", "expected": {"tool": "search_docs", "arguments": {"query": {"regex": "入职"}}}},
+    {"id": "s04", "category": "single_tool", "input": "检索一下数据库变更审批规范的资料", "expected": {"tool": "search_docs", "arguments": {"query": {"regex": "数据库.*变更|变更.*审批|变更规范"}}}},
+    {"id": "s05", "category": "single_tool", "input": "公司年假怎么规定的？查制度文档", "expected": {"tool": "search_docs", "arguments": {"query": {"regex": "年假|休假"}}}},
+    {"id": "s06", "category": "single_tool", "input": "查一下去年第四季度营收报告的要点", "expected": {"tool": "search_docs", "arguments": {"query": {"regex": "第四季度|Q4|营收"}}}},
+    {"id": "c01", "category": "single_tool", "input": "计算 23 乘以 47 的结果", "expected": {"tool": "calculator", "arguments": {"expression": {"regex": "23\\s*\\*\\s*47"}}}},
+    {"id": "c02", "category": "single_tool", "input": "帮我算一下 (128 + 72) ÷ 8 等于多少", "expected": {"tool": "calculator", "arguments": {"expression": {"regex": "\\(\\s*128\\s*\\+\\s*72\\s*\\)\\s*/\\s*8|200\\s*/\\s*8"}}}},
+    {"id": "c03", "category": "single_tool", "input": "1234 的 15% 是多少？", "expected": {"tool": "calculator", "arguments": {"expression": {"regex": "1234\\s*\\*\\s*0?\\.15|1234\\s*\\*\\s*15\\s*/\\s*100"}}}},
+    {"id": "c04", "category": "single_tool", "input": "计算 2 的 10 次方", "expected": {"tool": "calculator", "arguments": {"expression": {"regex": "2\\s*\\*\\*\\s*10|2\\s*\\^\\s*10|pow\\(\\s*2\\s*,\\s*10\\s*\\)"}}}},
+    {"id": "c05", "category": "single_tool", "input": "一个数加上 37 等于 90，这个数是多少？请用计算器算", "expected": {"tool": "calculator", "arguments": {"expression": {"regex": "90\\s*-\\s*37"}}}},
+    {"id": "t01", "category": "single_tool", "input": "帮我提一个高优先级工单：生产环境数据库连接池耗尽，标题就写『数据库连接池耗尽』", "expected": {"tool": "create_ticket", "arguments": {"title": {"regex": "数据库连接池"}, "priority": {"any": ["high"]}}}},
+    {"id": "t02", "category": "single_tool", "input": "给运维创建工单，内容是办公室打印机卡纸，优先级低", "expected": {"tool": "create_ticket", "arguments": {"title": {"regex": "打印机"}, "priority": {"any": ["low"]}}}},
+    {"id": "t03", "category": "single_tool", "input": "创建一个紧急工单，标题『支付接口超时』，详情：从 10 点开始大量请求超时", "expected": {"tool": "create_ticket", "arguments": {"title": {"regex": "支付接口超时"}, "priority": {"any": ["high"]}}}},
+    {"id": "t04", "category": "single_tool", "input": "提交一个中优先级工单，标题：测试环境磁盘空间不足", "expected": {"tool": "create_ticket", "arguments": {"title": {"regex": "磁盘空间"}, "priority": {"any": ["medium"]}}}},
+    {"id": "t05", "category": "single_tool", "input": "把『官网首页 502 错误』记录成工单，优先级高", "expected": {"tool": "create_ticket", "arguments": {"title": {"regex": "502|首页"}, "priority": {"any": ["high"]}}}},
+
+    {"id": "m01", "category": "multi_tool", "input": "先查一下北京今天的天气，再根据天气查一下公司户外团建活动的注意事项", "expected": {"sequence": [{"tool": "get_weather", "arguments": {"city": {"any": ["北京", "北京市"]}}}, {"tool": "search_docs", "arguments": {"query": {"regex": "团建|户外"}}}]}},
+    {"id": "m02", "category": "multi_tool", "input": "上海今天天气怎么样？顺便检索一下恶劣天气下远程办公的规定", "expected": {"sequence": [{"tool": "get_weather", "arguments": {"city": {"any": ["上海", "上海市"]}}}, {"tool": "search_docs", "arguments": {"query": {"regex": "远程办公|恶劣天气"}}}]}},
+    {"id": "m03", "category": "multi_tool", "input": "查深圳天气，再帮我搜一下高温补贴标准", "expected": {"sequence": [{"tool": "get_weather", "arguments": {"city": {"any": ["深圳", "深圳市"]}}}, {"tool": "search_docs", "arguments": {"query": {"regex": "高温补贴"}}}]}},
+    {"id": "m04", "category": "multi_tool", "input": "杭州明天会下雨吗？如果下雨帮我查一下雨天出差的报销说明", "expected": {"sequence": [{"tool": "get_weather", "arguments": {"city": {"any": ["杭州", "杭州市"]}}}, {"tool": "search_docs", "arguments": {"query": {"regex": "出差|报销|雨天"}}}]}},
+    {"id": "m05", "category": "multi_tool", "input": "帮我查一下差旅住宿标准，然后按每晚 600 元、出差 4 晚计算住宿总额", "expected": {"sequence": [{"tool": "search_docs", "arguments": {"query": {"regex": "住宿|差旅"}}}, {"tool": "calculator", "arguments": {"expression": {"regex": "600\\s*\\*\\s*4"}}}]}},
+    {"id": "m06", "category": "multi_tool", "input": "检索一下加班调休规定，然后帮我算 12 加 8 乘以 3 等于多少", "expected": {"sequence": [{"tool": "search_docs", "arguments": {"query": {"regex": "加班|调休"}}}, {"tool": "calculator", "arguments": {"expression": {"regex": "12\\s*\\+\\s*8\\s*\\*\\s*3|12\\s*\\+\\s*\\(\\s*8\\s*\\*\\s*3\\s*\\)"}}}]}},
+    {"id": "m07", "category": "multi_tool", "input": "查一下公司加班餐补标准，然后计算 18 乘以 25 等于多少", "expected": {"sequence": [{"tool": "search_docs", "arguments": {"query": {"regex": "加班|餐补"}}}, {"tool": "calculator", "arguments": {"expression": {"regex": "18\\s*\\*\\s*25"}}}]}},
+    {"id": "m08", "category": "multi_tool", "input": "帮我找一下绩效考核制度，再算一下 86 和 92 的平均分", "expected": {"sequence": [{"tool": "search_docs", "arguments": {"query": {"regex": "绩效"}}}, {"tool": "calculator", "arguments": {"expression": {"regex": "\\(\\s*86\\s*\\+\\s*92\\s*\\)\\s*/\\s*2|178\\s*/\\s*2"}}}]}},
+    {"id": "m09", "category": "multi_tool", "input": "查一下广州今天气温，再把气温数值乘以 1.8 加 32 换算成华氏度", "expected": {"sequence": [{"tool": "get_weather", "arguments": {"city": {"any": ["广州", "广州市"]}}}, {"tool": "calculator", "arguments": {"expression": {"regex": "\\*\\s*1\\.8.*\\+\\s*32|\\+\\s*32"}}}]}},
+    {"id": "m10", "category": "multi_tool", "input": "查一下北京今天的气温，然后用 100 减去这个气温", "expected": {"sequence": [{"tool": "get_weather", "arguments": {"city": {"any": ["北京", "北京市"]}}}, {"tool": "calculator", "arguments": {"expression": {"regex": "100\\s*-"}}}]}},
+    {"id": "m11", "category": "multi_tool", "input": "查一下 VPN 连接不上怎么排查，如果文档里有步骤就帮我建一个高优先级工单『VPN 故障排查』", "expected": {"sequence": [{"tool": "search_docs", "arguments": {"query": {"regex": "VPN|vpn"}}}, {"tool": "create_ticket", "arguments": {"title": {"regex": "VPN|vpn"}, "priority": {"any": ["high"]}}}]}},
+    {"id": "m12", "category": "multi_tool", "input": "检索一下会议室预订规则，然后创建一个低优先级工单『会议室投影仪故障』", "expected": {"sequence": [{"tool": "search_docs", "arguments": {"query": {"regex": "会议室"}}}, {"tool": "create_ticket", "arguments": {"title": {"regex": "投影仪|会议室"}, "priority": {"any": ["low"]}}}]}},
+    {"id": "m13", "category": "multi_tool", "input": "同时查一下北京和上海的天气", "expected": {"sequence": [{"tool": "get_weather", "arguments": {"city": {"any": ["北京", "北京市"]}}}, {"tool": "get_weather", "arguments": {"city": {"any": ["上海", "上海市"]}}}]}},
+    {"id": "m14", "category": "multi_tool", "input": "查一下深圳和杭州今天的天气", "expected": {"sequence": [{"tool": "get_weather", "arguments": {"city": {"any": ["深圳", "深圳市"]}}}, {"tool": "get_weather", "arguments": {"city": {"any": ["杭州", "杭州市"]}}}]}},
+    {"id": "m15", "category": "multi_tool", "input": "查一下北京今天的天气，再检索公司户外活动安全规范，最后用计算器算 25 乘以 4", "expected": {"sequence": [{"tool": "get_weather", "arguments": {"city": {"any": ["北京", "北京市"]}}}, {"tool": "search_docs", "arguments": {"query": {"regex": "户外|安全"}}}, {"tool": "calculator", "arguments": {"expression": {"regex": "25\\s*\\*\\s*4"}}}]}},
+    {"id": "m16", "category": "multi_tool", "input": "先查上海天气，再查一下高温补贴标准，然后算一下 30 乘以 15", "expected": {"sequence": [{"tool": "get_weather", "arguments": {"city": {"any": ["上海", "上海市"]}}}, {"tool": "search_docs", "arguments": {"query": {"regex": "高温补贴"}}}, {"tool": "calculator", "arguments": {"expression": {"regex": "30\\s*\\*\\s*15"}}}]}},
+    {"id": "m17", "category": "multi_tool", "input": "帮我找一下差旅报销标准文档，再算 (320 + 480) / 2，最后建一个低优先级工单『差旅报销咨询』", "expected": {"sequence": [{"tool": "search_docs", "arguments": {"query": {"regex": "差旅|报销"}}}, {"tool": "calculator", "arguments": {"expression": {"regex": "\\(\\s*320\\s*\\+\\s*480\\s*\\)\\s*/\\s*2|800\\s*/\\s*2"}}}, {"tool": "create_ticket", "arguments": {"title": {"regex": "差旅|报销"}, "priority": {"any": ["low"]}}}]}},
+    {"id": "m18", "category": "multi_tool", "input": "查一下成都今天的天气，再检索雨天出行注意事项，最后算 100 减 35", "expected": {"sequence": [{"tool": "get_weather", "arguments": {"city": {"any": ["成都", "成都市"]}}}, {"tool": "search_docs", "arguments": {"query": {"regex": "雨天|出行"}}}, {"tool": "calculator", "arguments": {"expression": {"regex": "100\\s*-\\s*35"}}}]}},
+
+    {"id": "n01", "category": "no_tool", "input": "用一句话解释什么是 HTTP 状态码 404。", "expected": {"tool": null}},
+    {"id": "n02", "category": "no_tool", "input": "把 'Hello, World!' 翻译成中文。", "expected": {"tool": null}},
+    {"id": "n03", "category": "no_tool", "input": "写一句简短的周报开头，主题是本周完成了接口联调。", "expected": {"tool": null}},
+    {"id": "n04", "category": "no_tool", "input": "请把下面这句话改得更礼貌：这个需求做不了。", "expected": {"tool": null}},
+    {"id": "n05", "category": "no_tool", "input": "你好，请介绍一下你自己。", "expected": {"tool": null}},
+    {"id": "n06", "category": "no_tool", "input": "‘锲而不舍’这个成语是什么意思？", "expected": {"tool": null}},
+    {"id": "n07", "category": "no_tool", "input": "请帮我把这句话总结成 10 个字以内：本周我们完成了登录模块的开发与测试，并修复了三个线上问题。", "expected": {"tool": null}},
+    {"id": "n08", "category": "no_tool", "input": "用 Python 写一个把字符串反转的函数，只给代码不需要查资料。", "expected": {"tool": null}}
+  ]
+}

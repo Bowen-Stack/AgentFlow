@@ -92,7 +92,7 @@ public class EngineGatewayClient {
                     .body(new org.springframework.core.ParameterizedTypeReference<>() {
                     });
         } catch (ResourceAccessException e) {
-            // AF-01：区分「引擎一定没收到」和「引擎可能已收到但响应超时」。
+            // 区分「引擎一定没收到」和「引擎可能已收到但响应超时」。
             // 连接失败（ConnectException/UnknownHostException）→ 引擎没收到 → AGT_UPSTREAM_001
             // 读超时（SocketTimeoutException 在连接建立后发生）→ 引擎可能已收到 → AGT_UPSTREAM_002
             if (isReadTimeout(e)) {
@@ -238,7 +238,7 @@ public class EngineGatewayClient {
     }
 
     /**
-     * 执行在引擎侧的真实状态；{@code Optional.empty()} 表示引擎<strong>明确不认识</strong>这条执行
+     * 执行在引擎侧的真实状态；{@code Optional.empty} 表示引擎<strong>明确不认识</strong>这条执行
      * （从没收到过，或者事件已被清理）。
      *
      * <p>与 {@link #executionState} 的差别只在这一种情况：那个方法把 404 也当上游故障抛出，
@@ -277,7 +277,7 @@ public class EngineGatewayClient {
     }
 
     /**
-     * 人工审批裁决（P3）。语义映射：
+     * 人工审批裁决。语义映射：
      * 404（gate 未挂起/已裁决）→ 409 WF-STATE-001；409（正在被裁决）→ 409；
      * 其它 4xx/网络/5xx → AGT-UPSTREAM-001（调用方据此落 outbox）。
      */
@@ -330,6 +330,10 @@ public class EngineGatewayClient {
 
     private void applyInternal(org.springframework.http.HttpHeaders h) {
         h.set("X-Internal-Token", internalToken);
-        h.set("traceparent", TraceIdContext.newTraceparent(TraceIdContext.currentOrCreate()));
+        // traceId 只取当前上下文（由调用方/投影器每轮建立），不在这里新生成：
+        // 否则出站用的 traceId 与日志里的不是同一个，跨进程就对不上了。
+        String traceId = TraceIdContext.currentOrCreate();
+        h.set(TraceIdContext.HEADER_X_TRACE_ID, traceId);
+        h.set(TraceIdContext.HEADER_TRACEPARENT, TraceIdContext.newTraceparent(traceId));
     }
 }

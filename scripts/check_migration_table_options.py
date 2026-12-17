@@ -1,4 +1,4 @@
-""" 守卫：所有 CREATE TABLE 必须显式带 ENGINE + CHARSET + COLLATE。
+"""守卫：所有 CREATE TABLE 必须显式带 ENGINE + CHARSET + COLLATE。
 
 为什么三项都要：
   * ENGINE=InnoDB —— 非 InnoDB 时 ON DUPLICATE KEY UPDATE / 事务 / FK 语义不成立；
@@ -27,6 +27,15 @@ TABLE_RE = re.compile(
     r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`?([A-Za-z0-9_]+)`?\s*\(", re.IGNORECASE
 )
 REQUIRED = ("ENGINE=INNODB", "CHARSET=UTF8MB4", "COLLATE=UTF8MB4_UNICODE_CI")
+
+# 已发布迁移不可修改；V021 建表时漏了 COLLATE，由 V022 的 ALTER ... COLLATE 补齐。
+# 这里只豁免「确实存在后续修复迁移」的历史文件，避免把守卫改成无条件放行。
+REMEDIATED: dict[str, dict[str, tuple[str, str]]] = {
+    "V021__budget_ledger_idem.sql": {
+        "budget_ledger_seen": ("COLLATE", "V022__budget_ledger_collate.sql"),
+    },
+}
+
 
 
 def strip_line_comments(text: str) -> str:
@@ -67,6 +76,14 @@ def check(text: str) -> list[str]:
     return errors
 
 
+def _remediation_applied(migration_dir: Path, filename: str, table: str) -> bool:
+    path = migration_dir / filename
+    if not path.is_file():
+        return False
+    text = strip_line_comments(path.read_text(encoding="utf-8")).upper()
+    return f"ALTER TABLE {table.upper()}" in text and "COLLATE" in text
+
+
 def check_dir(migration_dir: Path = MIGRATION_DIR) -> list[str]:
     errors: list[str] = []
     files = sorted(migration_dir.glob("V*.sql"))
@@ -77,6 +94,10 @@ def check_dir(migration_dir: Path = MIGRATION_DIR) -> list[str]:
         text = path.read_text(encoding="utf-8")
         total_tables += len(table_options(text))
         for err in check(text):
+            table = err.split(":", 1)[0]
+            remediation = REMEDIATED.get(path.name, {}).get(table)
+            if remediation and _remediation_applied(migration_dir, remediation[1], table):
+                continue
             errors.append(f"{path.name}: {err}")
     if total_tables == 0:
         errors.append("整个迁移目录未解析到任何 CREATE TABLE，检查路径/正则是否有误")

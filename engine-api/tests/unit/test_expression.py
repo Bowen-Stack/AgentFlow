@@ -1,4 +1,4 @@
-"""表达式沙箱（§9 安全约束）。"""
+"""表达式沙箱（安全约束）。"""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-""" 守卫脚本的静态回归用例（不需真实 MySQL）。
+"""守卫脚本的静态回归用例（不需真实 MySQL）。
 
 运行：engine-api/.venv/Scripts/python.exe -m pytest scripts/test_migration_guards.py -q
 真实重放由三个脚本自己（带 MySQL）负责，这里只钉住「守卫本身会不会失灵」。
@@ -59,7 +59,31 @@ def test_all_real_migrations_pass_table_options_guard():
         len(table_opts.table_options(p.read_text(encoding="utf-8")))
         for p in sorted((ROOT / "db/mysql/migration").glob("V*.sql"))
    )
-    assert total == 28, "迁移表数量变化时必须同步复核守卫与 grants 对账"
+    assert total == 30, "迁移表数量变化时必须同步复核守卫与 grants 对账"
+
+
+def test_historical_missing_collate_requires_real_remediation(tmp_path):
+    """历史迁移漏 COLLATE 时，必须存在真实 ALTER 修复；不能靠改豁免表绕过。"""
+    d = tmp_path / "migration"
+    d.mkdir()
+    (d / "V001__base.sql").write_text(
+        "CREATE TABLE legacy (id INT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+        encoding="utf-8",
+    )
+    (d / "V002__fix.sql").write_text(
+        "ALTER TABLE legacy COLLATE = utf8mb4_unicode_ci;", encoding="utf-8"
+    )
+    original_dir = table_opts.MIGRATION_DIR
+    original = table_opts.REMEDIATED
+    table_opts.MIGRATION_DIR = d
+    table_opts.REMEDIATED = {"V001__base.sql": {"legacy": ("COLLATE", "V002__fix.sql")}}
+    try:
+        assert table_opts.check_dir(d) == []
+        (d / "V002__fix.sql").unlink()
+        assert table_opts.check_dir(d), "修复迁移缺失时必须重新报错"
+    finally:
+        table_opts.MIGRATION_DIR = original_dir
+        table_opts.REMEDIATED = original
 
 
 # ---- 幂等静态审计 ----
@@ -118,11 +142,12 @@ def test_static_audit_rejects_drop_before_create_trigger():
 
 def test_migrations_are_version_ordered_and_increments_detected():
     files = idem.migration_files()
-    assert len(files) == 19
-    assert files[0].name.startswith("V001") and files[-1].name.startswith("V019")
+    assert len(files) == 24
+    assert files[0].name.startswith("V001") and files[-1].name.startswith("V024")
     increments = [p for p in files if idem.is_increment(p)]
-    assert len(increments) == 9
+    assert len(increments) == 12
     assert "V019__immutable_version_columns.sql" in {p.name for p in increments}
+    assert "V024__execution_dispatch_unknown.sql" in {p.name for p in increments}
 
 
 def test_v019_creates_before_dropping_and_uses_if_not_exists():

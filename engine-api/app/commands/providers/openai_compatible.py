@@ -3,7 +3,7 @@
 信任边界：
 - 端点与密钥只来自环境变量（AF_LLM_*），绝不来自 DSL / 用户入参，避免 SSRF 与凭据注入。
 - 密钥只在 Authorization 头出现；日志、错误码、事件载荷中一律脱敏。
-- 不重试：重试由引擎 RetryPolicy 统一治理（§8.4），避免双层重试导致重复计费；
+- 不重试：重试由引擎 RetryPolicy 统一治理，避免双层重试导致重复计费；
   provider 只负责把上游状态精确分类为 transient / permanent，让引擎决定是否重放。
 
 崩溃恢复语义：真实模型调用是外部副作用且非确定性，重放时可能重复计费
@@ -119,6 +119,19 @@ def extract_text(body: Any) -> str:
             if isinstance(part, dict) and part.get("type") in (None, "text")
         ]
         return "".join(parts).strip()
+    return ""
+
+
+def _content_text(raw: Any) -> str:
+    """把 message.content 规范化为纯文本（string 或分片 text 数组）。"""
+    if isinstance(raw, str):
+        return raw.strip()
+    if isinstance(raw, list):
+        return "".join(
+            str(part.get("text", ""))
+            for part in raw
+            if isinstance(part, dict) and part.get("type") in (None, "text")
+        ).strip()
     return ""
 
 
@@ -411,6 +424,142 @@ class OpenAICompatibleProvider:
         return CommandResult(
             ok=True,
             data={"text": text, "parsed": parsed},
+            token_usage=total_tokens,
+            latency_ms=self._ms(started),
+            extra={
+                "usage": {
+                    "prompt": prompt_tokens,
+                    "completion": completion_tokens,
+                    "total": total_tokens,
+                },
+                "provider": self.name,
+                "model": resolved_model,
+            },
+        )
+
+    async def chat_with_tools(
+        self,
+        *,
+        model: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        tool_choice: str = "auto",
+        temperature: float = 0.2,
+        max_tokens: int = 1024,
+        seed: str = "",
+        trace_id: str = "",
+        call_id: str = "",
+        space_id: str = "",
+    ) -> CommandResult:
+        """原生 tool calling：一次 chat/completions，返回助手文本与 toolCalls。
+
+        与 complete 共用端点、凭据与错误分类；差别只在入参是多轮 messages + tools，
+        出参在 data.toolCalls 里带回模型选择的工具名与 JSON 参数（未解析为 dict，
+        保留原始字符串以便审计与回灌）。不带工具时退化为普通 chat。
+        """
+        started = time.monotonic()
+        if not self.configured:
+            return self._failure(
+                "LLM-NOT-CONFIGURED-001",
+                False,
+                started,
+                "set AF_LLM_BASE_URL and AF_LLM_API_KEY in engine-api environment",
+            )
+        resolved_model = self._resolve_model(model)
+        payload: dict[str, Any] = {
+            "model": resolved_model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": False,
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = tool_choice
+        if self._send_seed and seed:
+            payload["seed"] = int(seed[:8], 16) % (2**31)
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+            "X-Trace-Id": trace_id,
+            "X-Call-Id": call_id,
+        }
+        try:
+            resp = await self._client.post(self._endpoint, json=payload, headers=headers)
+        except httpx.TimeoutException as exc:
+            return self._failure("LLM-TIMEOUT-001", True, started, type(exc).__name__)
+        except httpx.HTTPError as exc:
+            return self._failure("LLM-UPSTREAM-001", True, started, type(exc).__name__)
+
+        if resp.status_code != 200:
+            code, transient = self._classify_status(resp.status_code)
+            return self._failure(code, transient, started, self._response_detail(resp))
+        try:
+            body = resp.json()
+        except (ValueError, UnicodeDecodeError) as exc:
+            return self._failure("LLM-RESPONSE-001", False, started, str(exc))
+        if not isinstance(body, dict):
+            return self._failure("LLM-RESPONSE-001", False, started, "body is not an object")
+
+        choices = body.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            return self._failure("LLM-RESPONSE-001", False, started, "missing choices")
+        first = choices[0]
+        message = first.get("message")
+        if not isinstance(message, dict):
+            return self._failure("LLM-RESPONSE-001", False, started, "missing message")
+        content = _content_text(message.get("content"))
+        raw_calls = message.get("tool_calls")
+        calls: list[dict[str, Any]] = []
+        if isinstance(raw_calls, list):
+            for index, raw in enumerate(raw_calls):
+                if not isinstance(raw, dict):
+                    continue
+                func = raw.get("function")
+                if not isinstance(func, dict):
+                    continue
+                name = func.get("name")
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                arguments = func.get("arguments")
+                if isinstance(arguments, dict):
+                    arguments = json.dumps(arguments, ensure_ascii=False)
+                if not isinstance(arguments, str):
+                    arguments = "{}"
+                calls.append(
+                    {
+                        "id": str(raw.get("id") or f"call_{index}"),
+                        "type": "function",
+                        "name": name.strip(),
+                        "arguments": arguments,
+                    }
+                )
+        if not content and not calls:
+            return self._failure(
+                "LLM-RESPONSE-001", False, started, "empty content and no tool calls"
+            )
+        if (
+            len(content) > self._max_response_chars
+            or len(json.dumps(calls)) > self._max_response_chars
+        ):
+            return self._failure(
+                "LLM-RESPONSE-001", False, started, "content exceeds AF_LLM_MAX_RESPONSE_CHARS"
+            )
+
+        usage_raw = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+        fallback_prompt = estimate_tokens(json.dumps(messages, ensure_ascii=False))
+        prompt_tokens = int_or(usage_raw.get("prompt_tokens"), fallback_prompt)
+        completion_tokens = int_or(
+            usage_raw.get("completion_tokens"), estimate_tokens(content + json.dumps(calls))
+        )
+        total_tokens = int_or(usage_raw.get("total_tokens"), prompt_tokens + completion_tokens)
+        return CommandResult(
+            ok=True,
+            data={
+                "content": content,
+                "toolCalls": calls,
+                "finishReason": str(first.get("finish_reason") or ""),
+            },
             token_usage=total_tokens,
             latency_ms=self._ms(started),
             extra={

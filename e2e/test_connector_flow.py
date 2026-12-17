@@ -1,4 +1,4 @@
-"""P2-E2E：连接器生命周期 + 沙箱拦截（引擎 → 网关 → connector-service 全链路）。
+"""连接器生命周期 + 沙箱拦截（引擎 → 网关 → connector-service 全链路）。
 
 不依赖外网：连接器指向 127.0.0.1，沙箱默认禁止环回/明文 http，因此工具节点必然以
 CONN-SANDBOX-001 失败 —— 这恰好证明「凭据与出网都发生在 connector-service 侧」，

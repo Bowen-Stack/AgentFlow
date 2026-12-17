@@ -17,7 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
  *
  * <p>只做两件事：挡住非平台管理员，其余交给 {@link AdminUsageService}。口径计算留在服务层，
  * 因为这里的判断（限额继承、试跑份额、按模型聚合）都需要单测，而带着 HttpServletRequest
- * 的代码不好测。
+ * 代码不好测。
  */
 @RestController
 @RequestMapping("/api/v1/admin")

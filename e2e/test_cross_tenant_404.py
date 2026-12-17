@@ -8,7 +8,7 @@ from .conftest import DEMO_DSL, SPACE_A, SPACE_B, headers, new_idem
 
 
 def _create_published_workflow(client, token: str, space: str, admin_token: str) -> str:
-    """编辑器建/存/冻结；发布须 ADMIN（§4.1），用 admin_token。"""
+    """编辑器建/存/冻结；发布须 ADMIN，用 admin_token。"""
     hdrs = headers(token, space)
     resp = client.post("/api/v1/workflows",
                        json={"name": f"e2e-tenant-{uuid.uuid4().hex[:8]}"}, headers=hdrs)

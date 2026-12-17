@@ -38,7 +38,7 @@ public interface AuditOutboxMapper {
             + " ORDER BY seq LIMIT #{limit} FOR UPDATE SKIP LOCKED")
     List<OutboxRow> due(@Param("limit") int limit);
 
-    /** PENDING -> PROCESSING：领取标记，使其它对副本的 due() 不再看见该行。 */
+    /** PENDING -> PROCESSING：领取标记，使其它对副本的 due 不再看见该行。 */
     @Update("UPDATE audit_outbox SET status = 'PROCESSING', claimed_at = NOW(3)"
             + " WHERE id = #{id} AND status = 'PENDING'")
     int claim(@Param("id") String id);

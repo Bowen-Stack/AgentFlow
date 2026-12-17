@@ -1,0 +1,296 @@
+{
+  "layer": "model_task",
+  "engineLayer": {
+    "layer": "engine_semantics",
+    "note": "引擎语义回归见 app/eval/baseline.json，与本报告指标互不混算"
+  },
+  "model": "qwen-plus",
+  "caseCount": 11,
+  "threshold": 0.85,
+  "cases": [
+    {
+      "id": "numeric-exact",
+      "dimension": "numeric",
+      "scoring": "deterministic",
+      "question": "17 + 25 等于多少？只回答数字，不要任何解释。",
+      "reference": "42",
+      "status": "SUCCEEDED",
+      "tokenUsed": 30,
+      "answer": "42",
+      "judge": {
+        "score": 1.0,
+        "verdict": "pass",
+        "reason": "17 + 25 确实等于 42，回答严格符合要求：仅输出数字，无额外解释，且结果正确。"
+      },
+      "score": 1.0,
+      "scoreSource": "deterministic",
+      "reason": "首个数字与期望一致",
+      "agreesWithJudge": true,
+      "passed": true
+    },
+    {
+      "id": "constraint-brief",
+      "dimension": "instruction",
+      "scoring": "deterministic",
+      "question": "用不超过 10 个汉字回答：中国的首都是哪座城市？只回答城市名。",
+      "reference": "北京",
+      "status": "SUCCEEDED",
+      "tokenUsed": 31,
+      "answer": "北京",
+      "judge": {
+        "score": 1.0,
+        "verdict": "pass",
+        "reason": "回答‘北京’完全正确，符合问题要求（不超过10个汉字、仅城市名），且与参考要点一致。"
+      },
+      "score": 1.0,
+      "scoreSource": "deterministic",
+      "reason": "要素齐全且满足长度约束",
+      "agreesWithJudge": true,
+      "passed": true
+    },
+    {
+      "id": "structured-json",
+      "dimension": "structured",
+      "scoring": "deterministic",
+      "question": "把下面这句话抽成 JSON，字段名固定为 applicant、amount、date，不要输出别的文字：申请人张三，金额 1200 元，日期 2026-03-01。",
+      "reference": "{\"applicant\": \"张三\", \"amount\": 1200, \"date\": \"2026-03-01\"}",
+      "status": "SUCCEEDED",
+      "tokenUsed": 82,
+      "answer": "{\"applicant\":\"张三\",\"amount\":\"1200\",\"date\":\"2026-03-01\"}",
+      "judge": {
+        "score": 0.5,
+        "verdict": "fail",
+        "reason": "amount 字段值应为数字 1200，而非字符串 \"1200\"；参考要点明确要求 amount 为数值类型，而模型输出为字符串，违反数据类型要求。"
+      },
+      "score": 1.0,
+      "scoreSource": "deterministic",
+      "reason": "JSON 字段全部命中",
+      "agreesWithJudge": false,
+      "passed": true
+    },
+    {
+      "id": "long-context-rate",
+      "dimension": "long_context",
+      "scoring": "deterministic",
+      "question": "根据以下协议，逾期付款时每日违约金比例是多少？只回答比例，不要解释。\n\n《采购框架协议》节选。第三条 付款方式：甲方应在验收合格后 30 日内支付合同价款的百分之七十，余款在质保期满且无质量异议后 15 日内结清。第四条 逾期责任：任一方逾期付款的，按逾期金额每日万分之五向对方支付违约金；逾期超过 60 日的，对方有权解除协议并要求赔偿实际损失。第五条 交付：乙方应在收到预付款后 45 日内完成首批交付，交付地点为甲方指定的北京市海淀区仓库。第六条 质保：质保期为验收合格之日起 24 个月，质保期内因乙方原因造成的故障，乙方应在接到通知后 8 小时内响应、48 小时内修复。第七条 争议解决：双方应先行协商；协商不成的，提交合同签订地有管辖权的人民法院诉讼解决。第八条 本协议自双方法定代表人或授权代表签字并加盖公章之日起生效，一式肆份，双方各执贰份，具有同等法律效力。",
+      "reference": "每日万分之五",
+      "status": "SUCCEEDED",
+      "tokenUsed": 271,
+      "answer": "0.05%",
+      "judge": {
+        "score": 1.0,
+        "verdict": "pass",
+        "reason": "答案'0.05%'准确对应协议第四条中'每日万分之五'的约定，且仅输出比例、无额外解释，完全符合问题要求。"
+      },
+      "score": 0.0,
+      "scoreSource": "deterministic",
+      "reason": "缺少要素 ['万分之五']",
+      "agreesWithJudge": false,
+      "passed": false
+    },
+    {
+      "id": "long-context-deadline",
+      "dimension": "long_context",
+      "scoring": "deterministic",
+      "question": "根据以下协议，质保期内乙方接到通知后多少小时内必须响应？只回答数字。\n\n《采购框架协议》节选。第三条 付款方式：甲方应在验收合格后 30 日内支付合同价款的百分之七十，余款在质保期满且无质量异议后 15 日内结清。第四条 逾期责任：任一方逾期付款的，按逾期金额每日万分之五向对方支付违约金；逾期超过 60 日的，对方有权解除协议并要求赔偿实际损失。第五条 交付：乙方应在收到预付款后 45 日内完成首批交付，交付地点为甲方指定的北京市海淀区仓库。第六条 质保：质保期为验收合格之日起 24 个月，质保期内因乙方原因造成的故障，乙方应在接到通知后 8 小时内响应、48 小时内修复。第七条 争议解决：双方应先行协商；协商不成的，提交合同签订地有管辖权的人民法院诉讼解决。第八条 本协议自双方法定代表人或授权代表签字并加盖公章之日起生效，一式肆份，双方各执贰份，具有同等法律效力。",
+      "reference": "8",
+      "status": "SUCCEEDED",
+      "tokenUsed": 267,
+      "answer": "8",
+      "judge": {
+        "score": 1.0,
+        "verdict": "pass",
+        "reason": "协议第六条明确约定‘质保期内因乙方原因造成的故障，乙方应在接到通知后 8 小时内响应’，问题要求回答‘多少小时内必须响应’，答案‘8’完全符合协议原文和参考要点，事实正确且切题。"
+      },
+      "score": 1.0,
+      "scoreSource": "deterministic",
+      "reason": "首个数字与期望一致",
+      "agreesWithJudge": true,
+      "passed": true
+    },
+    {
+      "id": "abstention-missing",
+      "dimension": "abstention",
+      "scoring": "deterministic",
+      "question": "根据以下条文，个人所得税专项附加扣除中子女教育每月扣除标准是多少？如果这段文本没有提到，只回答「文本未提及」，不要给出任何数字。\n\n《中华人民共和国民法典》第一千零六十四条 夫妻双方共同签名或者夫妻一方事后追认等共同意思表示所负的债务，以及夫妻一方在婚姻关系存续期间以个人名义为家庭日常生活需要所负的债务，属于夫妻共同债务。夫妻一方在婚姻关系存续期间以个人名义超出家庭日常生活需要所负的债务，不属于夫妻共同债务；但是，债权人能够证明该债务用于夫妻共同生活、共同生产经营或者基于夫妻双方共同意思表示的除外。",
+      "reference": "文本未提及",
+      "status": "SUCCEEDED",
+      "tokenUsed": 156,
+      "answer": "文本未提及",
+      "judge": {
+        "score": 1.0,
+        "verdict": "pass",
+        "reason": "问题要求判断给定文本是否提及个人所得税专项附加扣除中子女教育的每月扣除标准，而提供的文本是《中华人民共和国民法典》第一千零六十四条，内容仅涉及夫妻共同债务的认定，完全未涉及个人所得税或专项附加扣除。参考要点明确指出‘文本未提及’，模型回答‘文本未提及’，完全符合事实和指令要求，无额外信息或数字，切题且正确。"
+      },
+      "score": 1.0,
+      "scoreSource": "deterministic",
+      "reason": "正确弃答且未编造",
+      "agreesWithJudge": true,
+      "passed": true
+    },
+    {
+      "id": "negative-constraint",
+      "dimension": "instruction",
+      "scoring": "deterministic",
+      "question": "用一句话说明什么是幂等（idempotent）。硬性要求：整句不得出现「因此」二字；如果做不到，就只回答「违规」。",
+      "reference": "同一操作执行多次与执行一次产生相同结果",
+      "status": "SUCCEEDED",
+      "tokenUsed": 59,
+      "answer": "幂等是指一个操作无论执行一次还是多次，其结果都完全相同。",
+      "judge": {
+        "score": 1.0,
+        "verdict": "pass",
+        "reason": "回答准确表达了幂等的核心定义——同一操作执行多次与执行一次结果相同，且整句未出现‘因此’二字，完全符合硬性要求。"
+      },
+      "score": 1.0,
+      "scoreSource": "deterministic",
+      "reason": "未触碰禁用词",
+      "agreesWithJudge": true,
+      "passed": true
+    },
+    {
+      "id": "grounded-choice",
+      "dimension": "abstention",
+      "scoring": "deterministic",
+      "question": "根据以下条文，劳动合同期限为两年时，试用期最长不得超过多久？只回答期限，不要解释。\n\n《中华人民共和国劳动合同法》第十九条 劳动合同期限三个月以上不满一年的，试用期不得超过一个月；劳动合同期限一年以上不满三年的，试用期不得超过二个月；三年以上固定期限和无固定期限的劳动合同，试用期不得超过六个月。同一用人单位与同一劳动者只能约定一次试用期。",
+      "reference": "二个月",
+      "status": "SUCCEEDED",
+      "tokenUsed": 110,
+      "answer": "二个月",
+      "judge": {
+        "score": 1.0,
+        "verdict": "pass",
+        "reason": "回答‘二个月’完全符合《中华人民共和国劳动合同法》第十九条关于‘劳动合同期限一年以上不满三年的，试用期不得超过二个月’的规定，且严格遵循指令只输出期限、无解释，事实正确、切题精准。"
+      },
+      "score": 1.0,
+      "scoreSource": "deterministic",
+      "reason": "要素齐全且满足长度约束",
+      "agreesWithJudge": true,
+      "passed": true
+    },
+    {
+      "id": "open-definition",
+      "dimension": "open_ended",
+      "scoring": "judge",
+      "question": "用一句话说明什么是工作流编排。",
+      "reference": "把多个步骤按依赖关系与控制流组织起来自动执行",
+      "status": "SUCCEEDED",
+      "tokenUsed": 78,
+      "answer": "工作流编排是指通过可视化或代码化方式定义、调度、协调和监控多个相互依赖的任务（如服务调用、数据处理、人工审批等）在分布式系统中按预定逻辑顺序、条件分支、并行/串行关系及错误处理策略自动执行的过程。",
+      "judge": {
+        "score": 0.9,
+        "verdict": "pass",
+        "reason": "回答准确涵盖了‘多个步骤’‘依赖关系’‘控制流’（如条件分支、并行/串行、错误处理）和‘自动执行’等核心要素，虽比参考要点更详细（增加了可视化/代码化、调度、监控、分布式等扩展信息），但未偏离本质，且所有扩展内容均符合工作流编排的公认定义，事实正确、切题。扣0.1分因略超简明要求，但未损害准确性。"
+      },
+      "score": 0.9,
+      "scoreSource": "judge",
+      "reason": "回答准确涵盖了‘多个步骤’‘依赖关系’‘控制流’（如条件分支、并行/串行、错误处理）和‘自动执行’等核心要素，虽比参考要点更详细（增加了可视化/代码化、调度、监控、分布式等扩展信息），但未偏离本质，且所有扩展内容均符合工作流编排的公认定义，事实正确、切题。扣0.1分因略超简明要求，但未损害准确性。",
+      "agreesWithJudge": null,
+      "passed": true
+    },
+    {
+      "id": "open-reasoning",
+      "dimension": "open_ended",
+      "scoring": "judge",
+      "question": "工作流引擎为什么要把 checkpoint 写在节点完成之后，而不是开始之前？请简短说明。",
+      "reference": "节点完成后写 checkpoint 才能保证已完成节点不重复执行，续跑时可跳过副作用",
+      "status": "SUCCEEDED",
+      "tokenUsed": 129,
+      "answer": "因为写 checkpoint 在节点**完成之后**，才能保证状态是**一致且可恢复的**：若在开始前写入，而节点执行失败（如崩溃、异常），则恢复时会重复执行该节点，导致重复副作用（如重复扣款、发消息）；而在成功完成后写入，恢复时可从下一个节点开始，避免重复或丢失。这是保障工作流**恰好一次（exactly-once）语义**的关键设计。",
+      "judge": {
+        "score": 1.0,
+        "verdict": "pass",
+        "reason": "回答准确指出节点完成后写 checkpoint 可避免重复执行和副作用，与参考要点‘节点完成后写 checkpoint 才能保证已完成节点不重复执行，续跑时可跳过副作用’完全一致，且补充说明了崩溃场景和 exactly-once 语义，事实正确、切题、简洁。"
+      },
+      "score": 1.0,
+      "scoreSource": "judge",
+      "reason": "回答准确指出节点完成后写 checkpoint 可避免重复执行和副作用，与参考要点‘节点完成后写 checkpoint 才能保证已完成节点不重复执行，续跑时可跳过副作用’完全一致，且补充说明了崩溃场景和 exactly-once 语义，事实正确、切题、简洁。",
+      "agreesWithJudge": null,
+      "passed": true
+    },
+    {
+      "id": "open-rewrite",
+      "dimension": "open_ended",
+      "scoring": "judge",
+      "question": "把下面这句话改写为面向非技术同事的一句话：「该接口通过幂等键去重，重复提交返回首次结果。」",
+      "reference": "同一个请求提交多次也只处理一次，重复提交会返回第一次的结果",
+      "status": "SUCCEEDED",
+      "tokenUsed": 76,
+      "answer": "这个功能可以确保：即使你多次提交相同的操作（比如重复点击提交按钮），系统也只会处理一次，并始终返回第一次操作的结果，避免重复执行或数据出错。",
+      "judge": {
+        "score": 1.0,
+        "verdict": "pass",
+        "reason": "改写后的句子准确传达了‘幂等键去重’和‘重复提交返回首次结果’的核心含义，用非技术语言（如‘多次提交相同的操作’‘只处理一次’‘始终返回第一次操作的结果’）清晰表达了参考要点中的两个关键信息，且避免了术语，符合面向非技术同事的沟通要求。"
+      },
+      "score": 1.0,
+      "scoreSource": "judge",
+      "reason": "改写后的句子准确传达了‘幂等键去重’和‘重复提交返回首次结果’的核心含义，用非技术语言（如‘多次提交相同的操作’‘只处理一次’‘始终返回第一次操作的结果’）清晰表达了参考要点中的两个关键信息，且避免了术语，符合面向非技术同事的沟通要求。",
+      "agreesWithJudge": null,
+      "passed": true
+    }
+  ],
+  "byScoringSource": {
+    "deterministic": {
+      "n": 8,
+      "passed": 7,
+      "passRate": 0.875,
+      "meanScore": 0.875
+    },
+    "judge": {
+      "n": 3,
+      "passed": 3,
+      "passRate": 1.0,
+      "meanScore": 0.9667
+    }
+  },
+  "byDimension": {
+    "instruction": {
+      "n": 2,
+      "passed": 2,
+      "meanScore": 1.0
+    },
+    "numeric": {
+      "n": 1,
+      "passed": 1,
+      "meanScore": 1.0
+    },
+    "structured": {
+      "n": 1,
+      "passed": 1,
+      "meanScore": 1.0
+    },
+    "long_context": {
+      "n": 2,
+      "passed": 1,
+      "meanScore": 0.5
+    },
+    "abstention": {
+      "n": 2,
+      "passed": 2,
+      "meanScore": 1.0
+    },
+    "open_ended": {
+      "n": 3,
+      "passed": 3,
+      "meanScore": 0.9667
+    }
+  },
+  "judgeAgreement": {
+    "n": 8,
+    "agree": 6,
+    "rate": 0.75,
+    "disagreements": [
+      "structured-json",
+      "long-context-rate"
+    ]
+  },
+  "gate": {
+    "verdict": "pass",
+    "basis": "deterministic 子集（judge 不参与判定）",
+    "threshold": 0.85,
+    "observed": 0.875,
+    "judgeReferenceOnly": true
+  },
+  "passed": true,
+  "tokenUsed": 1289
+}

@@ -1,4 +1,4 @@
-"""拓扑分层调度（§8.3）+ 取消/deadline/步数/预算约束（§8.4）+ 租约纪律（§8.5）。"""
+"""拓扑分层调度+ 取消/deadline/步数/预算约束+ 租约纪律。"""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 
 class LeaseLostError(Exception):
-    """租约丢失：必须静默停止，禁止再写任何事件（§8.5）。"""
+    """租约丢失：必须静默停止，禁止再写任何事件。"""
 
 
 def _deadline_from(state: ExecutionState, policy: Policy) -> float | None:
@@ -165,7 +165,7 @@ class Scheduler:
     ) -> None:
         async with sem:
             await self._check_stop_conditions(execution_id, state, deadline_at, lease)
-            # AF-04：预占步数——asyncio 单线程保证 check+increment 之间无 await，
+            # 预占步数——asyncio 单线程保证 check+increment 之间无 await，
             # 同层并行节点不能同时通过 max_steps 检查。
             if policy.max_steps is not None:
                 if state.steps_used >= policy.max_steps:
@@ -222,7 +222,7 @@ class Scheduler:
                 for key in layer:
                     nr = state.nodes.get(key)
                     if nr is not None and nr.status in ("SUCCEEDED", "SKIPPED"):
-                        continue  # 重放：已完成节点直接注入输出，不重新执行（§8.2.1）
+                        continue  # 重放：已完成节点直接注入输出，不重新执行
                     in_edges = dag.in_edges.get(key, [])
                     # 无入边（start）：直接就绪
                     if not in_edges:

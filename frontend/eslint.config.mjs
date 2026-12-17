@@ -3,7 +3,7 @@ import pluginVue from 'eslint-plugin-vue'
 import { defineConfigWithVueTs, vueTsConfigs } from '@vue/eslint-config-typescript'
 
 export default defineConfigWithVueTs(
-  { ignores: ['dist/**', 'node_modules/**'] },
+  { ignores: ['dist/**', 'node_modules/**', 'playwright-report/**', 'test-results/**'] },
   js.configs.recommended,
   pluginVue.configs['flat/recommended'],
   vueTsConfigs.recommended,
@@ -17,7 +17,7 @@ export default defineConfigWithVueTs(
     },
   },
   {
-    files: ['tests/**', 'src/**/*.spec.ts'],
+    files: ['tests/**', 'src/**/*.spec.ts', 'e2e/**/*.ts', 'playwright.config.ts'],
     rules: { 'no-console': 'off' },
   },
 )

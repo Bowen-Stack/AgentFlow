@@ -1,0 +1,147 @@
+package com.agentflow.gateway.config;
+
+import com.agentflow.common.security.JwtService;
+import com.agentflow.common.web.PublicPaths;
+import com.agentflow.gateway.security.CurrentUserAttributeFilter;
+import com.agentflow.gateway.security.EngineInternalTokenFilter;
+import com.agentflow.gateway.security.ProblemAccessDeniedHandler;
+import com.agentflow.gateway.security.ProblemAuthenticationEntryPoint;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import javax.crypto.spec.SecretKeySpec;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpMethod;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
+import org.springframework.security.oauth2.core.OAuth2Error;
+import org.springframework.security.oauth2.core.OAuth2TokenValidator;
+import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtValidators;
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.intercept.AuthorizationFilter;
+
+/**
+ * 边缘安全链（Spring Security + OAuth2 Resource Server）。
+ *
+ * <p>三段独立链：
+ * <ol>
+ * <li>{@code /engine/**}：服务间内部入口，白名单 + 内部令牌，不满足统一 404 隐藏路由；</li>
+ * <li>{@code /api/v1/**}：面向用户的 Bearer JWT（HS256），公开路径放行，
+ * {@code /admin/**} 要求 ADMIN 角色，其余要求已认证；</li>
+ * <li>其余路径（actuator/health 等）放行。</li>
+ * </ol>
+ *
+ * <p>JWT 校验口径与 {@link JwtService} 签发端保持一致：HS256、iss=agentflow、
+ * aud=agentflow-api、必须未过期，roles 声明转为 {@code ROLE_*} 权限。
+ * 401/403 的 ProblemDetail 错误码保持原契约（AGT-AUTH-001 / USR-TOKEN-001 /
+ * WF-FORBIDDEN-001），避免前端与 E2E 断言漂移。
+ */
+@Configuration
+public class GatewaySecurityConfiguration {
+
+    @Bean
+    @Order(1)
+    public SecurityFilterChain engineRoutes(HttpSecurity http,
+            @Value("${agentflow.internal-token}") String controlPlaneToken) throws Exception {
+        http.securityMatcher("/engine/**")
+                .csrf(AbstractHttpConfigurer::disable)
+                .httpBasic(AbstractHttpConfigurer::disable)
+                .formLogin(AbstractHttpConfigurer::disable)
+                .logout(AbstractHttpConfigurer::disable)
+                .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(a -> a.anyRequest().permitAll())
+                .addFilterBefore(new EngineInternalTokenFilter(controlPlaneToken),
+                        AuthorizationFilter.class);
+        return http.build();
+    }
+
+    @Bean
+    @Order(2)
+    public SecurityFilterChain apiRoutes(HttpSecurity http, JwtDecoder gatewayJwtDecoder)
+            throws Exception {
+        ProblemAuthenticationEntryPoint entryPoint = new ProblemAuthenticationEntryPoint();
+        ProblemAccessDeniedHandler deniedHandler = new ProblemAccessDeniedHandler();
+        http.securityMatcher("/api/v1/**")
+                .csrf(AbstractHttpConfigurer::disable)
+                .httpBasic(AbstractHttpConfigurer::disable)
+                .formLogin(AbstractHttpConfigurer::disable)
+                .logout(AbstractHttpConfigurer::disable)
+                .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(auth -> auth
+                        .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                        .requestMatchers(request -> PublicPaths.isPublic(request.getRequestURI()))
+                        .permitAll()
+                        .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
+                        .anyRequest().authenticated())
+                .oauth2ResourceServer(oauth -> oauth
+                        .jwt(jwt -> jwt.decoder(gatewayJwtDecoder)
+                                .jwtAuthenticationConverter(jwtAuthenticationConverter()))
+                        .authenticationEntryPoint(entryPoint))
+                .exceptionHandling(ex -> ex
+                        .authenticationEntryPoint(entryPoint)
+                        .accessDeniedHandler(deniedHandler))
+                .addFilterAfter(new CurrentUserAttributeFilter(),
+                        BearerTokenAuthenticationFilter.class);
+        return http.build();
+    }
+
+    @Bean
+    @Order(3)
+    public SecurityFilterChain nonApiRoutes(HttpSecurity http) throws Exception {
+        http.csrf(AbstractHttpConfigurer::disable)
+                .httpBasic(AbstractHttpConfigurer::disable)
+                .formLogin(AbstractHttpConfigurer::disable)
+                .authorizeHttpRequests(a -> a.anyRequest().permitAll());
+        return http.build();
+    }
+
+    /**
+     * HS256 验签器。Nimbus 自带 exp/nbf 校验；iss 与 aud 由显式校验器补齐，
+     * {@code JwtService.verify} 的 {@code requireIssuer/requireAudience} 一一对应。
+     */
+    @Bean
+    public JwtDecoder gatewayJwtDecoder(@Value("${agentflow.jwt.secret}") String secret) {
+        SecretKeySpec key = new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8),
+                "HmacSHA256");
+        NimbusJwtDecoder decoder = NimbusJwtDecoder.withSecretKey(key)
+                .macAlgorithm(org.springframework.security.oauth2.jose.jws.MacAlgorithm.HS256)
+                .build();
+        OAuth2TokenValidator<Jwt> audience = jwt -> {
+            List<String> audienceClaim = jwt.getAudience();
+            if (audienceClaim != null && audienceClaim.contains(JwtService.AUDIENCE)) {
+                return OAuth2TokenValidatorResult.success();
+            }
+            return OAuth2TokenValidatorResult.failure(new OAuth2Error(
+                    "invalid_token", "missing required audience", null));
+        };
+        decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
+                JwtValidators.createDefaultWithIssuer(JwtService.ISSUER), audience));
+        return decoder;
+    }
+
+    private static JwtAuthenticationConverter jwtAuthenticationConverter() {
+        JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
+        converter.setJwtGrantedAuthoritiesConverter(jwt -> {
+            List<String> roles = jwt.getClaimAsStringList("roles");
+            if (roles == null) {
+                return List.of();
+            }
+            return roles.stream()
+                    .map(role -> (GrantedAuthority) new SimpleGrantedAuthority("ROLE_" + role))
+                    .toList();
+        });
+        return converter;
+    }
+}

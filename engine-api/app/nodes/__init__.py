@@ -9,6 +9,8 @@ import redis.asyncio as aioredis
 from ..commands.providers.connector_llm import ConnectorLlmFactory
 from ..commands.providers.http_tool import HttpToolConnector
 from ..commands.providers.knowledge_search import KnowledgeSearchClient
+from ..memory import RedisConversationMemory
+from .agent import AgentExecutor
 from .condition import ConditionExecutor
 from .end import EndExecutor
 from .human_gate import HumanGateExecutor
@@ -39,6 +41,7 @@ def build_executors(
     reranker=None,
     rerank_timeout_s: float = 5.0,
     rerank_candidate_factor: int = 3,
+    inline_embed_limit: int = 32,
 ) -> dict[str, NodeExecutor]:
     """connector_gateway=(gateway_base, internal_token) 时启用真实连接器与模型连接；
     knowledge_gateway 同源，启用文档检索节点。两者缺省时对应节点给出明确错误而非静默回落。
@@ -73,9 +76,16 @@ def build_executors(
             reranker,
             rerank_timeout_s,
             rerank_candidate_factor,
+            inline_embed_limit,
         ),
         "tool": ToolExecutor(connectors),
         "mcp": McpExecutor(connectors),
+        "agent": AgentExecutor(
+            llm_providers,
+            connector_llms,
+            connectors,
+            memory=RedisConversationMemory(redis),
+        ),
         "condition": ConditionExecutor(),
         "transform": TransformExecutor(),
         "loop": LoopExecutor(),

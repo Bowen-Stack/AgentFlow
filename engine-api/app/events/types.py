@@ -1,4 +1,4 @@
-"""执行事件类型目录（architecture.md §5.2）。扩展事件（标记为 extra）均有条款依据。"""
+"""执行事件类型目录。扩展事件（标记为 extra）均有条款依据。"""
 
 from __future__ import annotations
 
@@ -29,10 +29,17 @@ class EventType(StrEnum):
     NODE_SUSPENDED = "NodeSuspended"
     GATE_SUSPENDED = "GateSuspended"
     GATE_RESOLVED = "GateResolved"
-    # 命令级（§8.2.3 命令与结果成对落事件）
+    # 命令级（命令与结果成对落事件）
     COMMAND_ISSUED = "CommandIssued"
     COMMAND_COMPLETED = "CommandCompleted"
     COMMAND_FAILED = "CommandFailed"
+    # 副作用治理：意图先行 + 持久化幂等状态机。
+    # SIDE_EFFECT_INTENDED 必须在任何外部调用发出之前落库；其后状态流转为
+    # IN_PROGRESS / COMPLETED(resultRef) / UNKNOWN。事件流是真相，Redis 只加速。
+    SIDE_EFFECT_INTENDED = "SideEffectIntended"
+    SIDE_EFFECT_IN_PROGRESS = "SideEffectInProgress"
+    SIDE_EFFECT_COMPLETED = "SideEffectCompleted"
+    SIDE_EFFECT_UNKNOWN = "SideEffectUnknown"
     # 输出增量（extra）：LLM 逐 token 流式展示的展示层事件。
     # 语义上从属于一次 Command：COMMAND_ISSUED → (OUTPUT_DELTA*) → COMMAND_COMPLETED，
     # 且绝不影响节点结果 —— 下游 condition/JSON 校验/变量引用仍只消费 COMMAND_COMPLETED 的完整结果。

@@ -11,7 +11,7 @@ contract-drift 这种秒级独立检查，两边不对称。
   * 类级 @RequestMapping("/prefix") + 方法级 @GetMapping("/suffix") 拼出全路径
   * 方法级直接写全路径、以及不限方法的 @RequestMapping("/engine/**") 也支持
   * common 模块的共享端点（/health）按「每个服务都可见」处理
-  * 与基线 paths/methods 双向比对：源码多、基线多、或出现无法判定的注解写法，一律失败
+  * 基线 paths/methods 双向比对：源码多、基线多、或出现无法判定的注解写法，一律失败
 
 它只能发现「路由集合变了但没刷基线」。请求/响应 schema、参数类型的漂移仍由 e2e 里的
 `dump-openapi-java.py --check`（运行时全量 spec）负责——粗筛与精查是互补关系。
@@ -32,7 +32,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OUT_DIR = ROOT / "docs" / "openapi"
 
-# 与 dump-openapi-java.py 的 SERVICES 保持同一组服务名。
+# dump-openapi-java.py 的 SERVICES 保持同一组服务名。
 SERVICES = (
     "agent-gateway",
     "workflow-service",

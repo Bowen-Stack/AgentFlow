@@ -39,11 +39,26 @@ jobs:
       - name: ruff format --check
         working-directory: engine-api
         run: ruff format --check app tests
+      - name: mypy 类型检查（基线门禁，暂不阻断）
+        working-directory: engine-api
+        # 基线：app/ 82 个文件共 54 处错误（mypy 2.5.0 + 基本配置）。先以非阻断
+        # 方式拦住新增类型错误，清零一批后再去掉 continue-on-error 并逐步打开严格选项。
+        continue-on-error: true
+        run: |
+          pip install "mypy==2.5.0"
+          mypy app
       - name: pytest (unit + integration, branch coverage and baseline threshold)
         id: pytest
         working-directory: engine-api
         # pyproject addopts 启用 branch coverage、XML/HTML 报告及 fail-under 基线。
         run: pytest -q
+      - name: Coverage gate (per module, branch)
+        # 全局 50% 挡不住 engine/nodes 退化；events/rag 的门槛依赖真实 PG 集成用例，
+        # 因此本步骤必须跑在带 docker 的 runner 上（integration 用例会自行拉起容器）。
+        # 参数是 .coverage 所在目录：门禁自己用 coverage json 重新渲染，
+        # 不读 pytest-cov 结束时那份可能缺数据的 json（见脚本 docstring）。
+        working-directory: engine-api
+        run: python ../ops/check_module_coverage.py .
       - name: Upload Python coverage reports
         if: ${{ always() && steps.pytest.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

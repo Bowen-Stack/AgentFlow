@@ -18,7 +18,7 @@ import java.util.Map;
  *
  * <p>「无上限」用 {@code null} 表达（没有账本行，或限额字段 &lt;= 0）。不要用
  * {@code Long.MAX_VALUE} 冒充：它会一路冒到 JSON 与进度条上，前端还得反推这个魔数是什么意思。
- * 与 {@link UsageService#ratio} 的口径一致——那里同样把「没有有效限额」折算成 0 利用率。
+ * {@link UsageService#ratio} 的口径一致——那里同样把「没有有效限额」折算成 0 利用率。
  */
 final class TenantLimitResolver {
 

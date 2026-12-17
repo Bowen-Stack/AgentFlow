@@ -556,6 +556,11 @@ pre,
   box-shadow: -1px 0 0 var(--af-ink);
 }
 
+/* 浅色模块卡（铬黄 / 氧化橙）上的标签用墨字才够对比度；其余模块仍用白字。 */
+.af-tab--ink {
+  color: var(--af-ink);
+}
+
 .af-tab--active .af-tab__hole {
   background: var(--af-ink);
   border-color: var(--af-ink);

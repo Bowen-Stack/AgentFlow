@@ -14,7 +14,17 @@ from __future__ import annotations
 import logging
 from typing import Any, Protocol
 
-from ..commands.base import CommandKind, CommandResult, digest_of, make_call_id
+from ..commands.base import (
+    CommandKind,
+    CommandResult,
+    IdempotencyCapability,
+    digest_of,
+    idempotency_key,
+    make_call_id,
+    make_fingerprint,
+    make_operation_id,
+)
+from ..commands.idempotency import recovery_decision
 from ..commands.providers.model_capabilities import (
     REASONING_MIN_OUTPUT_TOKENS,
     is_reasoning_model,
@@ -22,6 +32,7 @@ from ..commands.providers.model_capabilities import (
 from ..dsl.models import LlmNode
 from ..errors import (
     BudgetExhaustedError,
+    NeedsReconciliationError,
     PermanentNodeError,
     PiiBlockedError,
     TransientNodeError,
@@ -161,10 +172,76 @@ class LlmExecutor:
 
         call_id = make_call_id(ctx.execution_id, ctx.node_key, ctx.attempt)
         request_digest = digest_of({"prompt": prompt, "system": system, "model": cfg.model})
+
+        # 身份分层：LLM 调用同样有外部计费副作用。用稳定键
+        # (operationId, fingerprint) 做崩溃恢复去重；attempt 级 callId 仅作诊断。
+        # fingerprint 取语义输入（provider/model/prompt/system/采样参数），
+        # 不含 attempt 等诊断字段，重放时同一次调用摘要稳定。
+        operation_id = make_operation_id(ctx.execution_id, ctx.node_key)
+        fingerprint = make_fingerprint(
+            "llm",
+            cfg.model,
+            {
+                "prompt": prompt,
+                "system": system,
+                "temperature": cfg.temperature,
+                "outputMode": cfg.output_mode,
+            },
+        )
+        stable_key = idempotency_key(ctx.execution_id, ctx.node_key, fingerprint)
+        capability = IdempotencyCapability.KEY_BASED  # 连接器按 callId 去重；见下方 intent
+        ledger = ctx.idempotency_ledger
+        if ledger is not None:
+            ledger.check_no_conflict(operation_id, fingerprint)
+            decision = recovery_decision(ledger.lookup(stable_key), capability)
+            if decision == "REUSE_RESULT":
+                cached = ledger.lookup(stable_key)
+                if cached is None or cached.result is None:
+                    # 账本与决策不自洽：宁可硬失败，也不要把「无结果」当成成功返回
+                    raise RuntimeError("REUSE_RESULT without a cached result")
+                await ctx.emit(
+                    EventType.SIDE_EFFECT_COMPLETED,
+                    {
+                        "operationId": operation_id,
+                        "fingerprint": fingerprint,
+                        "idempotencyKey": stable_key,
+                        "status": "REUSED",
+                        "attempt": ctx.attempt,
+                    },
+                )
+                return NodeResult(
+                    output=cached.result,
+                    input_snapshot={
+                        "model": cfg.model,
+                        "prompt": prompt,
+                        "idempotencyKey": stable_key,
+                    },
+                    token_used=int(cached.result.get("tokenUsed", 0) or 0),
+                )
+            if decision == "HALT":
+                raise NeedsReconciliationError(operation_id, f"capability={capability.value}")
+
+        # 意图先行：外部调用发出前先落 SIDE_EFFECT_INTENDED（write-ahead intent）。
+        if ledger is not None:
+            await ctx.emit(
+                EventType.SIDE_EFFECT_INTENDED,
+                {
+                    "operationId": operation_id,
+                    "fingerprint": fingerprint,
+                    "idempotencyKey": stable_key,
+                    "tool": cfg.model,
+                    "requestDigest": request_digest,
+                    "capability": capability.value,
+                    "callId": call_id,
+                    "attempt": ctx.attempt,
+                    "status": "INTENDED",
+                },
+            )
         await ctx.emit(
             EventType.COMMAND_ISSUED,
             {
                 "callId": call_id,
+                "idempotencyKey": stable_key,
                 "kind": str(CommandKind.LLM),
                 "model": cfg.model,
                 "requestDigest": request_digest,
@@ -177,6 +254,10 @@ class LlmExecutor:
                 ),
             },
         )
+
+        # 将稳定键传给 provider：经 connector-service 的 LLM 调用按此键去重，
+        # 即便引擎完成事件丢失，连接器侧也不会因重放重复计费。
+        provider_call_id = stable_key if cfg.connection_id else call_id
 
         result: CommandResult | None = None
         # 流式只对纯文本模式有意义：JSON 模式必须一次性拿到完整结果做 schema 校验，
@@ -193,7 +274,7 @@ class LlmExecutor:
             "output_schema": cfg.output_schema,
             "seed": ctx.derived_seed(),
             "trace_id": ctx.trace_id,
-            "call_id": call_id,
+            "call_id": provider_call_id,
             "space_id": ctx.space_id,
         }
         if cfg.output_mode != "text" and _accepts_stream_kwarg(provider):
@@ -219,6 +300,7 @@ class LlmExecutor:
         try:
             result = await provider.complete(**kwargs)
         except TransientNodeError as exc:
+            await self._side_effect_unknown(ctx, operation_id, fingerprint, stable_key, exc.code)
             await self._command_failed(ctx, call_id, exc.code)
             # provider 抛异常时未走到成功/失败结果分支，已 reserve 的 grant 必须在这里
             # 回冲，否则 pending 永远 > 0，reconcile 跳过，同执行后续节点预算被虚减。
@@ -226,6 +308,9 @@ class LlmExecutor:
                 await ctx.budget.settle(ctx.execution_id, grant, 0)
             raise
         except Exception as exc:  # provider 未分类异常按瞬时处理（网络/5xx 类）
+            await self._side_effect_unknown(
+                ctx, operation_id, fingerprint, stable_key, "LLM-UPSTREAM-001"
+            )
             await self._command_failed(ctx, call_id, "LLM-UPSTREAM-001")
             if grant is not None and ctx.budget is not None:
                 await ctx.budget.settle(ctx.execution_id, grant, 0)
@@ -240,11 +325,16 @@ class LlmExecutor:
             raise
 
         if not result.ok:
-            await self._command_failed(ctx, call_id, result.error_code or "LLM-UNKNOWN")
+            error_code = result.error_code or "LLM-UNKNOWN"
+            if result.transient:
+                await self._side_effect_unknown(
+                    ctx, operation_id, fingerprint, stable_key, error_code
+                )
+            await self._command_failed(ctx, call_id, error_code)
             if grant is not None and ctx.budget is not None:
                 await ctx.budget.settle(ctx.execution_id, grant, 0)
             error_cls = TransientNodeError if result.transient else PermanentNodeError
-            raise error_cls(result.error_code or "LLM-UNKNOWN", "llm command failed")
+            raise error_cls(error_code, "llm command failed")
 
         # provider 可能把占位模型名回落到服务端默认模型；审计需记录真实下发的模型名
         resolved_model = str(result.extra.get("model") or cfg.model)
@@ -284,7 +374,10 @@ class LlmExecutor:
             await ctx.budget.settle(ctx.execution_id, grant, result.token_usage)
 
         if result.data is None:
-            raise PermanentNodeError("LLM-UPSTREAM-001", "provider returned empty data")
+            # 空响应是「上游返回了非法结果」，属永久错误；不能沿用 LLM-UPSTREAM-001
+            # ——那个码表示 5xx/网络异常，是瞬时可重试的。同码双义会让审计与重试
+            # 决策互相矛盾（详见 app/error_taxonomy.py）。
+            raise PermanentNodeError("LLM-RESPONSE-001", "provider returned empty data")
         usage = result.extra.get("usage") or {
             "prompt": None,
             "completion": None,
@@ -299,6 +392,21 @@ class LlmExecutor:
         }
         if resolved_model != cfg.model:
             output["requestedModel"] = cfg.model
+        # 成功结果落幂等账本：崩溃恢复时若 NODE_COMPLETED 未落库，
+        # 用 SIDE_EFFECT_COMPLETED 的结果直接复用，避免重复计费。
+        if ledger is not None:
+            await ctx.emit(
+                EventType.SIDE_EFFECT_COMPLETED,
+                {
+                    "operationId": operation_id,
+                    "fingerprint": fingerprint,
+                    "idempotencyKey": stable_key,
+                    "result": {**output, "tokenUsed": result.token_usage},
+                    "resultRef": f"node_io://{ctx.node_key}/OUT",
+                    "status": "COMPLETED",
+                    "attempt": ctx.attempt,
+                },
+            )
         return NodeResult(
             output=output,
             input_snapshot={
@@ -319,6 +427,28 @@ class LlmExecutor:
     @staticmethod
     async def _command_failed(ctx: NodeContext, call_id: str, code: str) -> None:
         await ctx.emit(EventType.COMMAND_FAILED, {"callId": call_id, "errorCode": code})
+
+    @staticmethod
+    async def _side_effect_unknown(
+        ctx: NodeContext,
+        operation_id: str,
+        fingerprint: str,
+        stable_key: str,
+        reason: str,
+    ) -> None:
+        """外部结果未知（超时/断连/5xx）：落账本供恢复决策，绝不在此自动重放。"""
+        if ctx.idempotency_ledger is None:
+            return
+        await ctx.emit(
+            EventType.SIDE_EFFECT_UNKNOWN,
+            {
+                "operationId": operation_id,
+                "fingerprint": fingerprint,
+                "idempotencyKey": stable_key,
+                "reason": reason,
+                "attempt": ctx.attempt,
+            },
+        )
 
 
 def _accepts_stream_kwarg(provider: LLMProvider) -> bool:

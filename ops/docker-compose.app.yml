@@ -57,7 +57,6 @@ x-engine-secrets: &engine-secrets
   AF_LLM_ALLOW_INSECURE_HTTP: ${AF_LLM_ALLOW_INSECURE_HTTP:-false}
   AF_ENV: ${AF_ENV:-}
   AF_PRODUCTION: ${AF_PRODUCTION:-}
-  AF_MQ_CONSUME: ${AF_MQ_CONSUME:-true}
 
 services:
   mq-init:
@@ -74,7 +73,7 @@ services:
       - sh
       - -c
       - |
-        for t in af-audit-event af-gate-decision; do
+        for t in af-audit-event; do
           ok=false
           for i in $$(seq 1 18); do
             sh mqadmin updateTopic -n rocketmq-namesrv:9876 -c DefaultCluster -t $$t >/dev/null 2>&1

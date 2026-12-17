@@ -149,7 +149,7 @@ public class ExecutionService {
                             "limitCalls", ledger.limitCalls())));
             throw new BusinessException(ErrorCode.WF_BUDGET_001, "monthly budget exhausted");
         }
-        // 灰度分流（P1）：未显式指定版本时，按 canary 配置路由到新旧版本；审计留痕。
+        // 灰度分流：未显式指定版本时，按 canary 配置路由到新旧版本；审计留痕。
         String effectiveVersionId = versionId;
         if (versionId == null) {
             CanaryService.Decision decision = canary.route(definitionId, def.currentVersionId());
@@ -163,7 +163,7 @@ public class ExecutionService {
         }
         var version = resolveVersion(def, effectiveVersionId);
 
-        // 政策钳制：任何字段超租户上限即下调并审计（§7）
+        // 政策钳制：任何字段超租户上限即下调并审计
         int tokenBudget = clamp(policy != null ? policy.tokenBudget() : null, defaultTokenBudget);
         int maxSteps = clamp(policy != null ? policy.maxSteps() : null, defaultMaxSteps);
         int deadlineMs = clamp(policy != null ? policy.deadlineMs() : null, defaultDeadlineMs);
@@ -231,7 +231,7 @@ public class ExecutionService {
             dispatch = engine.submitExecution(engineRequest);
         } catch (BusinessException e) {
             if (ErrorCode.AGT_UPSTREAM_002 == e.errorCode()) {
-                // AF-01：读超时——引擎可能已写入 ExecutionCreated 并正在执行。
+                // 读超时——引擎可能已写入 ExecutionCreated 并正在执行。
                 // 标记 DISPATCH_UNKNOWN 而非 FAILED，由对账任务查询引擎真实状态后决定终态。
                 executions.markFailedDispatch(executionId, "DISPATCH_UNKNOWN", ErrorCode.AGT_UPSTREAM_002.code());
                 audit.publish(AuditMessage.of(tenantId, executionId, userId,

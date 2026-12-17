@@ -69,7 +69,7 @@ const MISFIRE_POLICY_TEXT: Record<MisfirePolicyValue, { label: string; hint: str
     hint: '只推游标、留一条审计，不补跑——下午补发早晨的提醒是噪音',
   },
 }
-// CT-1：取值来自单一 contract-enums.ts，这里只补展示文案，不再抄一遍枚举值。
+// 取值来自单一 contract-enums.ts，这里只补展示文案，不再抄一遍枚举值。
 const MISFIRE_POLICIES: { value: MisfirePolicy; label: string; hint: string }[] =
   MISFIRE_POLICY_VALUES.map((value) => ({ value, ...MISFIRE_POLICY_TEXT[value] }))
 
@@ -146,7 +146,7 @@ async function run<T>(action: () => Promise<T>, message: string): Promise<T | nu
 }
 
 /**
- * 一次性明文密钥只存在于 create/rotate 的响应里（SEC-3）。list 不再回传，
+ * 一次性明文密钥只存在于 create/rotate 的响应里。list 不再回传，
  * 因此用单独的 ref 承接；切走/刷新后清空，避免明文滞留在页面状态里。
  */
 const revealedSecret = ref<string | null>(null)

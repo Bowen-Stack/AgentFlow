@@ -61,7 +61,7 @@ public class ProjectorWriter {
         this.approvers = approvers;
         this.monthlyCallLimit = callLimit;
         this.monthlyTokenLimit = tokenLimit;
-        // AF-07：游标按 space 分区——分片部署时各 space 有独立游标，互不干扰
+        // 游标按 space 分区——分片部署时各 space 有独立游标，互不干扰
         this.projectorKey = spaceId.isEmpty() ? "engine-events" : "engine-events:" + spaceId;
     }
 

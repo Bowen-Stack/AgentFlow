@@ -8,7 +8,7 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
 /**
- * audit_event 读写。只追加纪律（§13.3）：
+ * audit_event 读写。只追加纪律：
  * DB 层（触发器 + 最小授权）与本接口（无 UPDATE/DELETE 方法）三重保证。
  */
 @Mapper

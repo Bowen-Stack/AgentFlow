@@ -24,4 +24,7 @@ def extract_trace_id(headers: dict[str, str]) -> str:
 
 
 def new_traceparent(trace_id: str) -> str:
-    return f"00-{trace_id}-{uuid.uuid4().hex[:16]}-01"
+    # W3C 要求 trace-id 是 32 位小写 hex 且非全零：非法值原样发出会被下游按
+    # 「无父上下文」丢弃并另起 trace，表面上透传了、实际断链 —— 比不发更难排查。
+    tid = trace_id if _TRACE_ID.match(trace_id or "") and trace_id != "0" * 32 else uuid.uuid4().hex
+    return f"00-{tid}-{uuid.uuid4().hex[:16]}-01"

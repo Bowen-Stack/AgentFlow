@@ -237,6 +237,31 @@ async def test_index_cap_refuses_oversized_knowledge_base() -> None:
 
 
 @pytest.mark.asyncio
+async def test_large_backlog_embeds_inline_batch_then_warms_in_background() -> None:
+    import asyncio
+
+    from app.nodes.retrieval import RetrievalExecutor
+
+    store, embedding = _FakeStore(), _FakeEmbedding()
+    client = _FakeClient([_chunk(f"c{i}", f"内容{i}") for i in range(5)])
+    executor = RetrievalExecutor(client, embedding, store, inline_embed_limit=2)
+    with pytest.raises(TransientNodeError) as exc:
+        await executor.execute(_node("vector"), _Ctx())
+    assert exc.value.code == "RETRIEVAL-INDEX-WARMING-001"
+    # 请求内只同步嵌入了内联上限（2 条），没有一次性把 5 条全做完
+    assert len(embedding.calls) == 1
+    assert len(embedding.calls[0]) == 2
+    assert len(store.rows) == 2
+
+    # 后台预热把剩余切片补齐；之后的查询不再报预热中
+    await asyncio.gather(*list(executor._warm_tasks.values()))
+    assert len(store.rows) == 5
+    result = await executor.execute(_node("vector"), _Ctx())
+    assert result.output["results"]
+    assert result.output["retrievalMode"] == "vector"
+
+
+@pytest.mark.asyncio
 async def test_lexical_mode_unchanged_without_embedding() -> None:
     from app.nodes.retrieval import RetrievalExecutor
 

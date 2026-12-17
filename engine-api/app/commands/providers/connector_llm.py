@@ -1,6 +1,6 @@
 """经连接器服务调用的 LLM Provider（画布里的「模型连接」）。
 
-信任边界（§5.2）与 tool 节点一致：引擎只持有连接 id 与内部令牌，端点地址和 API Key
+信任边界与 tool 节点一致：引擎只持有连接 id 与内部令牌，端点地址和 API Key
 全部留在 connector-service，由它解密后注入请求头、按白名单出网。Python 侧既拿不到明文
 密钥，也无法把请求指向别的主机——画布配置里没有 URL 字段，只有连接 id。
 
@@ -18,6 +18,7 @@ from typing import Any
 import httpx
 
 from ...governance.tokenmeter import estimate_tokens
+from ...observability.trace import new_traceparent
 from ..base import CommandResult
 from .openai_compatible import build_chat_payload, extract_text, int_or
 
@@ -153,7 +154,13 @@ class ConnectorLlmProvider:
             resp = await self._client.post(
                 f"/internal/connectors/{self.connector_id}/invoke",
                 json=request,
-                headers=self._headers,
+                # 与 tool 调用同一条 trace：只传 body.traceId 不会让 Java 侧续接 span，
+                # 「模型这一跳超时」在 trace 里就断开了。
+                headers={
+                    **self._headers,
+                    "traceparent": new_traceparent(trace_id),
+                    "X-Trace-Id": trace_id,
+                },
             )
         except httpx.TimeoutException:
             return self._failure("LLM-TIMEOUT-001", True, started, "gateway timeout")

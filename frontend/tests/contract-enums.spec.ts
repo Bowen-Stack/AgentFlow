@@ -17,7 +17,7 @@ import {
 import { NODE_TYPE_METAS } from '@/dsl/types'
 
 /**
- * CT-1 防漂移门禁：前端所有 DSL / 跨端枚举收敛到单一 contract-enums.ts，
+ * 防漂移门禁：前端所有 DSL / 跨端枚举收敛到单一 contract-enums.ts，
  * 且每个数组都要跟权威源（引擎 Pydantic Literal / MySQL ENUM / Java enum）对账。
  * 同时扫描源码，禁止再出现手写的枚举字面量副本。
  *
@@ -83,7 +83,7 @@ function engineMisfirePolicies(): string[] {
   return [...body.matchAll(/\b([A-Z][A-Z_]+)\b/g)].map((m) => m[1])
 }
 
-describe('DSL 枚举与引擎模型对齐（CT-1 单一事实源）', () => {
+describe('DSL 枚举与引擎模型对齐（单一事实源）', () => {
   it('subworkflow 版本策略与 SubworkflowConfig.version_policy 完全一致', () => {
     expect([...SUBWORKFLOW_VERSION_POLICIES]).toEqual(engineEnum('version_policy'))
   })
@@ -106,14 +106,14 @@ describe('DSL 枚举与引擎模型对齐（CT-1 单一事实源）', () => {
 
   it('节点 type 与引擎判别联合完全一致，且 NODE_TYPE_METAS 全覆盖', () => {
     const fromEngine = engineNodeTypes()
-    expect(fromEngine.length).toBe(12)
+    expect(fromEngine.length).toBe(13)
     expect([...NODE_TYPES]).toEqual(fromEngine)
     expect([...NODE_TYPE_METAS.map((m) => m.type)].sort()).toEqual([...NODE_TYPES].sort())
   })
 
   it('执行 status 与 MySQL workflow_execution.status 完全一致', () => {
     expect([...EXECUTION_STATUSES]).toEqual(engineExecutionStatuses())
-    // 手写 api.ts 里的联合类型也不能漂移（CT-2 生成后由生成物接管）
+    // 手写 api.ts 里的联合类型也不能漂移（生成后由生成物接管）
     const line = read('frontend/src/types/api.ts')
       .split('\n')
       .find((l) => l.includes("status: 'PENDING' |"))

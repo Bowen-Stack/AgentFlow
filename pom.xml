@@ -42,6 +42,9 @@
         <!-- POI 5.5.x 为 Java 8 基线的维护线；6.0.0 起要求 JDK 17+，暂留 5.5.x 降低迁移面 -->
         <poi.version>5.5.1</poi.version>
         <jacoco.version>0.8.16</jacoco.version>
+        <!-- 各模块 JaCoCo 行覆盖率下限（实测：common 45.6% / audit 38.5% / gateway 76.0%
+             / connector 63.8% / workflow 58.4%，按模块当前值与余量分别设定，只升不降） -->
+        <jacoco.line.minimum>0.35</jacoco.line.minimum>
     </properties>
 
     <dependencyManagement>
@@ -210,7 +213,7 @@
                                         <limit>
                                             <counter>LINE</counter>
                                             <value>COVEREDRATIO</value>
-                                            <minimum>0.20</minimum>
+                                            <minimum>${jacoco.line.minimum}</minimum>
                                         </limit>
                                     </limits>
                                 </rule>

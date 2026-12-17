@@ -5,7 +5,7 @@ import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 
-/** ProblemDetail 统一构造：扩展属性 code + traceId（§7 契约）。 */
+/** ProblemDetail 统一构造：扩展属性 code + traceId（契约）。 */
 public final class ProblemDetailFactory {
 
     private static final int MAX_DETAIL = 1000;

@@ -124,6 +124,20 @@ export function newNodeConfig(
       return { connectorId: '', operation: '', paramsMapping: {} }
     case 'mcp':
       return { connectorId: '', capability: 'resource', uri: '', argumentsMapping: {} }
+    case 'agent':
+      return {
+        provider: 'openai-compatible',
+        ...(llmConnection ? { connectionId: llmConnection.id } : {}),
+        model: llmConnection?.defaultModel || llmModel || 'deepseek-flash',
+        systemPrompt: '',
+        userPromptTemplate: '{{ vars.question }}',
+        tools: [],
+        toolChoice: 'auto',
+        maxSteps: 8,
+        temperature: 0.2,
+        maxTokens: 1024,
+        memoryWindow: 6,
+      }
     case 'condition':
       // when 用字面量 True：空工作流里没有变量可引用，先给一个能发布的起点
       return { cases: [{ name: 'yes', when: 'True' }], elseBranch: 'default' }

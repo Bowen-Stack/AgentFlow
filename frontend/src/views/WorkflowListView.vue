@@ -111,12 +111,14 @@ onMounted(() => load())
           v-model="keyword"
           class="af-input af-search"
           placeholder="搜索名称或描述…"
+          aria-label="搜索名称或描述"
           @keyup.enter="load()"
         >
         <select
           v-model="status"
           class="af-select"
           style="width: 140px"
+          aria-label="按状态筛选工作流"
           @change="load()"
         >
           <option value="">

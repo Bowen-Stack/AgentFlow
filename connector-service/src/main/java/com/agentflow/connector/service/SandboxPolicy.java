@@ -12,7 +12,7 @@ import java.util.stream.Collectors;
 /**
  * 出网沙箱：域名白名单 + 私网地址拒绝。
  *
- * <p>规则（架构 §5.2「沙箱」）：
+ * <p>规则（「沙箱」）：
  * <ul>
  * <li>scheme 只允许 https；本地回环 + 显式 allowInsecureHttp 时才允许 http（仅测试/自建内网网关）；</li>
  * <li>host 必须命中 {@code allowedHosts}（支持 {@code *.example.com} 通配，仅匹配一层以上子域）；</li>

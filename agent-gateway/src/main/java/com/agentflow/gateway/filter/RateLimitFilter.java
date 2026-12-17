@@ -2,6 +2,7 @@ package com.agentflow.gateway.filter;
 
 import com.agentflow.common.error.ErrorCode;
 import com.agentflow.common.security.AuthenticatedUser;
+import com.agentflow.gateway.security.CurrentUserAttributeFilter;
 import com.agentflow.common.web.FilterExceptionWriter;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -127,7 +128,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
     }
 
     private static String userKey(HttpServletRequest request) {
-        var user = request.getAttribute(GatewayAuthFilter.ATTR_USER);
+        var user = request.getAttribute(CurrentUserAttributeFilter.ATTR_USER);
         if (user instanceof AuthenticatedUser u) {
             return u.userId();
         }

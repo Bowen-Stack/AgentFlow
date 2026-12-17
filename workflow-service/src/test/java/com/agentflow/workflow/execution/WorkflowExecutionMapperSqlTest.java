@@ -1,0 +1,78 @@
+package com.agentflow.workflow.execution;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
+import org.junit.jupiter.api.Test;
+
+/**
+ * 执行状态机里 {@code DISPATCH_UNKNOWN} 的 SQL 契约。
+ *
+ * <p>这个状态只在「派发读超时、引擎可能已收到」时出现。它既不是终态，也不能永远挂着：
+ * 看护必须能扫到它，引擎说已开始时能推进，引擎说不认识时能收口。任何一条 SQL 的状态
+ * 守卫漏掉它，都会表现为「执行永远停在 DISPATCH_UNKNOWN」——编译和普通投影测试都发现不了。
+ */
+class WorkflowExecutionMapperSqlTest {
+
+    private static String sql(Class<? extends java.lang.annotation.Annotation> annotation,
+                              Class<?> mapper, String method, Class<?>... params) throws Exception {
+        Method target = mapper.getMethod(method, params);
+        if (annotation == Update.class) {
+            Update found = target.getAnnotation(Update.class);
+            assertThat(found).as(method + " must stay an @Update").isNotNull();
+            return String.join(" ", found.value()).replaceAll("\\s+", " ");
+        }
+        Select found = target.getAnnotation(Select.class);
+        assertThat(found).as(method + " must stay a @Select").isNotNull();
+        return String.join(" ", found.value()).replaceAll("\\s+", " ");
+    }
+
+    @Test
+    void staleQueryIncludesDispatchUnknown() throws Exception {
+        String sql = sql(Select.class, WorkflowExecutionMapper.class, "findStale",
+                java.sql.Timestamp.class, java.sql.Timestamp.class, int.class);
+        assertThat(sql).contains("status IN ('PENDING', 'RUNNING', 'DISPATCH_UNKNOWN')");
+        assertThat(sql).contains("status IN ('PENDING', 'DISPATCH_UNKNOWN')");
+    }
+
+    @Test
+    void activeCountIncludesDispatchUnknown() throws Exception {
+        String sql = sql(Select.class, WorkflowExecutionMapper.class, "countActive",
+                String.class);
+        assertThat(sql).contains("'PENDING','RUNNING','DISPATCH_UNKNOWN'");
+    }
+
+    @Test
+    void projectionCanPromoteDispatchUnknown() throws Exception {
+        String running = sql(Update.class, WorkflowExecutionMapper.class, "markRunning",
+                String.class, String.class);
+        assertThat(running).contains("status IN ('PENDING','DISPATCH_UNKNOWN')");
+
+        String suspended = sql(Update.class, WorkflowExecutionMapper.class, "markSuspended",
+                String.class);
+        assertThat(suspended).contains("status IN ('RUNNING','DISPATCH_UNKNOWN')");
+    }
+
+    @Test
+    void migrationExtendsStatusEnumWithoutEditingHistory() throws Exception {
+        Path dir = Path.of(System.getProperty("user.dir")).toAbsolutePath();
+        Path migration = null;
+        for (Path candidate = dir; candidate != null; candidate = candidate.getParent()) {
+            Path file = candidate.resolve(
+                    "db/mysql/migration/V024__execution_dispatch_unknown.sql");
+            if (Files.isRegularFile(file)) {
+                migration = file;
+                break;
+            }
+        }
+        assertThat(migration).as("V024 migration must exist").isNotNull();
+        assertThat(Files.readString(migration))
+                .contains("MODIFY status ENUM(")
+                .contains("'DISPATCH_UNKNOWN'")
+                .contains("NOT NULL DEFAULT 'PENDING'");
+    }
+}

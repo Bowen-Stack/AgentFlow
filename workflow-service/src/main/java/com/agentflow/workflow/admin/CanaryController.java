@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 管理端（P1）：工作流版本灰度配置 / 查询 / 一键回滚。仅平台 ADMIN。 */
+/** 管理端：工作流版本灰度配置 / 查询 / 一键回滚。仅平台 ADMIN。 */
 @RestController
 @RequestMapping("/api/v1/admin/canary")
 public class CanaryController {

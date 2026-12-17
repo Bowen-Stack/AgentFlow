@@ -13,7 +13,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 审批待办与裁决（P3）。 */
+/** 审批待办与裁决。 */
 @RestController
 public class GateController {
 

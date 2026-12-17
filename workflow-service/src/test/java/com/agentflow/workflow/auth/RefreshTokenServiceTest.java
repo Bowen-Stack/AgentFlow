@@ -17,7 +17,7 @@ import org.junit.jupiter.api.Test;
 /**
  * refresh token 重用检测必须在抛异常前，把「吊销全族」委托给独立事务 Bean。
  *
- * <p>用 Mockito 验证委托关系——只要 rotate() 调用的是 revocationService（REQUIRES_NEW Bean）
+ * <p>用 Mockito 验证委托关系——只要 rotate 调用的是 revocationService（REQUIRES_NEW Bean）
  * 而非直接调 mapper.revokeFamily，吊销就不会被本方法事务回滚。真实事务语义由
  * Spring 的 REQUIRES_NEW 保证，这里锁定「委托给独立 Bean」这个可验证的不变量。
  */

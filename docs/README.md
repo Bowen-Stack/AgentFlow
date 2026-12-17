@@ -19,7 +19,9 @@
 | [system-and-modules.md](02-design/system-and-modules.md) | 组件图、Maven 模块依赖方向、Python 包与前端分层 |
 | [data-model.md](02-design/data-model.md) | MySQL / PostgreSQL 完整 DDL 与迁移约束 |
 | [api-contract.md](02-design/api-contract.md) | 对外 `/api/v1` 与内部 `/engine/**` 契约 |
-| [execution-engine.md](02-design/execution-engine.md) | 状态机、事件目录、重放协议、调度、租约、预算 |
+| [execution-engine.md](02-design/execution-engine.md) | 状态机、事件目录、重放协议、调度、租约、预算（含 P0-2 前的历史段落，顶部有时效更正） |
+| [side-effect-semantics.md](02-design/side-effect-semantics.md) | **ADR**：副作用语义与崩溃恢复取舍（稳定键、意图先行、能力谱系，权威口径） |
+| [long-running-flow.md](02-design/long-running-flow.md) | 长运行业务流：审批、崩溃恢复、对账补偿、投影一致性与并发单活 |
 | [dsl-and-contracts.md](02-design/dsl-and-contracts.md) | DSL Schema、编译期校验、输出契约、错误码、可观测 |
 
 ## 根目录文档与资源

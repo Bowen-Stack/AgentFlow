@@ -150,6 +150,44 @@ class ExecutionReaperTest {
     }
 
     @Test
+    void dispatchUnknownIsReapedAsDispatchLostWhenEngineNeverReceivedIt() {
+        givenCandidate(dispatchUnknown("e-10"));
+        when(engine.findExecutionState("e-10")).thenReturn(Optional.empty());
+
+        var report = reaper.sweep();
+
+        // 读超时后引擎不认识它：派发没落地，不能永远停在 DISPATCH_UNKNOWN
+        verify(executions).markTerminal(eq("e-10"), eq("FAILED"), anyInt(), anyInt(),
+                eq(ExecutionReaper.DISPATCH_LOST));
+        assertEquals(1, report.reaped());
+    }
+
+    @Test
+    void dispatchUnknownIsPromotedWhenEngineActuallyStarted() {
+        givenCandidate(dispatchUnknown("e-11"));
+        when(engine.findExecutionState("e-11")).thenReturn(Optional.of(Map.of("status", "RUNNING")));
+
+        var report = reaper.sweep();
+
+        // 读超时不等于没收到：引擎已在跑，就把投影补成 RUNNING，后续事件继续投影
+        verify(executions).markRunning("e-11", "RUNNING");
+        verify(executions, never()).markTerminal(any(), any(), anyInt(), anyInt(), any());
+        assertEquals(1, report.reconciled());
+    }
+
+    @Test
+    void dispatchUnknownIsReconciledToTerminalWhenEngineFinished() {
+        givenCandidate(dispatchUnknown("e-12"));
+        when(engine.findExecutionState("e-12")).thenReturn(Optional.of(Map.of(
+                "status", "SUCCEEDED", "tokenUsed", 42, "stepsUsed", 2)));
+
+        var report = reaper.sweep();
+
+        verify(executions).markTerminal(eq("e-12"), eq("SUCCEEDED"), eq(42), eq(2), isNull());
+        assertEquals(1, report.reconciled());
+    }
+
+    @Test
     void leavesExecutionAloneWhenEngineSaysItIsStillRunning() {
         givenCandidate(running("e-4"));
         when(engine.findExecutionState("e-4")).thenReturn(Optional.of(Map.of("status", "RUNNING")));
@@ -252,6 +290,10 @@ class ExecutionReaperTest {
 
     private static WorkflowExecutionMapper.ExecutionRow pending(String id) {
         return row(id, "PENDING", new Timestamp(System.currentTimeMillis() - 600_000));
+    }
+
+    private static WorkflowExecutionMapper.ExecutionRow dispatchUnknown(String id) {
+        return row(id, "DISPATCH_UNKNOWN", new Timestamp(System.currentTimeMillis() - 600_000));
     }
 
     private static WorkflowExecutionMapper.ExecutionRow row(String id, String status,

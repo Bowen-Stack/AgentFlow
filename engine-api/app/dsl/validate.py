@@ -13,12 +13,15 @@ from pydantic import Field, ValidationError
 from ..config import Settings
 from .models import CamelModel, WorkflowDsl
 
-# ---- 错误码（与 architecture.md §8 对齐） ----
+# ---- 错误码（对齐） ----
 DSL_VALIDATION = "DSL-VALIDATION-001"
 DSL_CYCLE = "DSL-CYCLE-001"
 DSL_REF = "DSL-REF-001"
 DSL_ORPHAN = "DSL-ORPHAN-001"
 DSL_BRANCH = "DSL-BRANCH-001"
+# first_success 取消其余分支 ≠ 撤销已发出的副作用。配置期就要求参与节点的外部操作
+# 具备可安全重放的能力（天然幂等 / 幂等键），否则拒绝工作流。
+DSL_SIDE_EFFECT = "DSL-SIDE-EFFECT-001"
 
 _VAR_REF = re.compile(r"\bvars\.([A-Za-z_][A-Za-z0-9_]*)")
 _NODE_REF = re.compile(r"\bnodes\.([a-z][a-zA-Z0-9_-]{0,63})")
@@ -98,7 +101,7 @@ def validate_dsl(raw: dict[str, Any], settings: Settings) -> ValidationResult:
             )
         seen.add(n.key)
 
-    # 3) 阶段门：P0 仅启用部分节点类型
+    # 3) 阶段门：仅启用部分节点类型
     for n in dsl.nodes:
         if n.type not in settings.supported_node_types:
             errors.append(
@@ -177,6 +180,11 @@ def validate_dsl(raw: dict[str, Any], settings: Settings) -> ValidationResult:
         if n.type == "human_gate" and n.config.approvers.type == "EXPRESSION":
             errors.extend(_approver_expression_errors(n))
 
+    # 4.3) first_success 幂等能力校验：取消其余分支不会撤销已发出的
+    # 外部副作用。若分支里的 tool/mcp 操作声明为 NONE / QUERYABLE，取消后无法
+    # 保证效果只发生一次，发布期直接拒绝。llm 走连接器去重，天然可安全重放，不在拦截范围。
+    errors.extend(_first_success_idempotency_errors(dsl))
+
     # 5) start/end 数量
     starts = [n.key for n in dsl.nodes if n.type == "start"]
     ends = [n.key for n in dsl.nodes if n.type == "end"]
@@ -233,6 +241,53 @@ def _nested_nodes(dsl: WorkflowDsl) -> list[tuple[str, Any]]:
             for name, branch in node.config.branches.items():
                 out.extend((f"{node.key}.{name}", n) for n in branch.nodes)
     return out
+
+
+def _first_success_idempotency_errors(dsl: WorkflowDsl) -> list[DslError]:
+    """first_success 分支内的 tool/mcp 节点必须声明可安全重放的幂等能力。
+
+    取消其它分支时已发出的 Command 不会回滚；只有 IDEMPOTENT / KEY_BASED 能保证
+    「重放效果只发生一次」。NONE（非幂等且不可查询）与 QUERYABLE（需先查询）在
+    被取消分支里无从对账，发布期拒绝。嵌套在 loop/parallel 里的 first_success
+    同样下钻校验。
+    """
+    safe = {"IDEMPOTENT", "KEY_BASED"}
+    errors: list[DslError] = []
+
+    def check_subgraph(nodes: list[Any], parent: str) -> None:
+        for node in nodes:
+            if node.type not in ("tool", "mcp"):
+                continue
+            capability = getattr(node.config, "idempotency", "KEY_BASED")
+            if capability not in safe:
+                errors.append(
+                    DslError(
+                        code=DSL_SIDE_EFFECT,
+                        node_key=node.key,
+                        path=parent,
+                        message=(
+                            f"node '{node.key}' in a first_success branch declares "
+                            f"idempotency='{capability}'; only IDEMPOTENT / KEY_BASED "
+                            "operations may be cancelled without risking duplicate side effects"
+                        ),
+                    )
+                )
+
+    def walk(nodes: list[Any], parent: str, depth: int) -> None:
+        for node in nodes:
+            if node.type == "parallel" and node.config.join == "first_success":
+                for name, branch in node.config.branches.items():
+                    check_subgraph(branch.nodes, f"{parent}{node.key}.{name}")
+            if depth >= MAX_SUBGRAPH_DEPTH:
+                continue
+            if node.type == "parallel":
+                for name, branch in node.config.branches.items():
+                    walk(branch.nodes, f"{parent}{node.key}.{name}.", depth + 1)
+            elif node.type == "loop":
+                walk(node.config.body.nodes, f"{parent}{node.key}.", depth + 1)
+
+    walk(dsl.nodes, "", 0)
+    return errors
 
 
 # ---- EXPRESSION 审批人：与 Java 侧 GateExpression 保持同一文法子集 ----

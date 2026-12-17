@@ -1421,3 +1421,123 @@ CI 立刻红，不会静默放过。
   embedding 错误分类与 LLM provider 同口径（401/403/400/404/422 永久，429/5xx/超时瞬时）。
 - **事件留痕**：`COMMAND_ISSUED/COMPLETED` 带 `retrievalMode` 与 `indexStats`
   （embedded/cached/deleted），成本与索引行为可对账。
+
+
+## 32. S2 补齐：真实两进程 trace、双库回放、401/413 归类锁定（2026-12-14）
+
+S2 报告曾把三件事标为「未做」。复核后：两件是测法/结论错，已补实测；一件说法本身写错，改为锁契约。
+
+### 32.1 trace 断在「传到了但没落下」（两处）
+
+- **引擎请求日志恒无 traceId**：`/internal/events` 的 115 条 200 全是 uvicorn 自带 access log ——
+  协议层在响应发送完毕后记录，请求级 traceId 已销毁，写出来必然是 `-`；而该 handler 自己不打日志。
+  → `setup_logging` 接管 `uvicorn` / `uvicorn.error` 统一格式，禁用自带 access；
+  `guard` 中间件仅在**失败或慢请求**（`slow_request_ms`，默认 800ms）落一行 `http_request`；
+  `tail_events` 真读到事件时落 `events_tail count/lastSeq`，空轮询静默（投影器 500ms 轮询不能刷屏）。
+- **投影器定时任务 traceId 恒空**：`@Scheduled` 无入站请求，MDC 为空，出站 `traceparent` 由
+  `currentOrCreate()` 每次现生成，日志与出站各是各的值 → `poll()` 每轮建 traceId 写 MDC、finally 恢复；
+  `EngineGatewayClient.applyInternal` 补 `X-Trace-Id` 并让 traceparent 复用当前上下文。
+
+实测（Windows JVM ↔ WSL Python，两个真实进程）：
+
+```
+Java  : 19:27:56.927 INFO c.a.w.p.EventProjector traceId=594231c1… projected events=3 cursor=7->10
+Python: 19:27:56,869 INFO app.api.internal       traceId=594231c1… events_tail after=7 count=3 lastSeq=10
+```
+
+失败路径同样可按 traceId 定位：错令牌 → 401 → `WARNING app.main traceId=e093cc50… http_request … status=401`。
+取舍：全量 2xx 快请求不再逐条落 access 行（内部服务，对外流量审计由 agent-gateway 承担）。
+
+### 32.2 双库同序列回放（替换「只有 schema 契约」）
+
+「镜像拉不动」这个结论对，但当时的证据错：`docker pull … | tail` 把进度缓冲住，进程不结束就无输出，
+「没看见」被当成「没动」。用文件重定向（无管道缓冲）重测 `mariadb:11.4`：**32 分钟仍停在
+`Pulling fs layer`，零 layer 完成**，本地无 mysql/mariadb 镜像 —— 本机 Docker Hub 直连不通、
+只能走国内 mirror、百 KB/s 级带宽，事实上不可用。改用修好 `Start-Service` 的本机 `MySQL84`。
+
+PG 10 条事件（2 个 execution）→ `engine /internal/events` 真读 → gateway 转发 → `EventProjector` 真投影 → MySQL 8.4：
+
+- `projector_cursor.last_seq=10`（追平 PG max_seq）；`node_execution` 3 行（charge/1=120、charge/2=80、step-a/1=50）；
+- `budget_ledger_seen` 3 行（只对 3 个计费事件占位，非 10 行）；
+- **强制重放**：游标改回 0 → `projected events=10 cursor=0->10` → 三表行数仍 3/3/3、游标仍回 10。
+  `INSERT IGNORE` 与 `ON DUPLICATE KEY UPDATE` 在真实 MySQL 上确认生效，不再只是 SQL 文本正确。
+
+### 32.3 401/413 归类：原结论写错，改为锁契约
+
+`WebClientPythonAgentClient.mapHttpError` 只对 422 / 504 / 500·502·503 分支；401/413 落到
+`AGT_UPSTREAM_004`（`agent-protocol`，HTTP 502），**不会重试、不计入上游抖动**。
+原报告写的「抹平成 AGT_UPSTREAM_001」不成立；真实问题是**归因方向错**（该查密钥/上限配置，
+却提示「协议违规，联系管理员并提供 traceId」）。
+
+本轮不改码位（属跨端契约变更），新增两个用例锁死现状：
+`mapsUnauthorizedToProtocolViolationNotToUnavailable`、`mapsPayloadTooLargeToProtocolViolation`。
+
+### 32.4 回归基线
+
+AgentFlow Python **404 passed**（分支 74.58%，8 模块 PASS）/ Java **407**；
+DocQA Python **1021 收集 0 失败** / Java **611**；两侧 ruff 全绿。
+新增脚本 `ops/run-engine-s2.sh`（避开 `pkill -f` 自伤的命令行）、`ops/verify-failure-trace.sh`。
+
+## 33. S3 评测重建：引擎语义与模型任务分层、确定性判分作硬判据（2026-12-14）
+
+### 33.1 问题
+
+`app/eval/live.py` 原先只有 3 条合成小问题（首都 / 17+25 / 一句话解释编排），
+且**分数全部由同一个模型的 LLM judge 给出**。这等于让被评模型给自己打分，
+也违反了 S3 的停手信号「同源 judge 独占结论」。同时离线回归（Fake Provider）
+与模型任务（真模型）虽然入口分开，但报告里没有层级标识，「不混报」只能靠人记。
+
+### 33.2 改动
+
+- 新增 `app/eval/scoring.py`：确定性判分器（纯函数，不发网络），支持
+  `numeric` / `all_of`(+长度) / `json_fields` / `refusal` / `forbidden_only` 五种规格。
+  规格写错一律抛 `ScoringError`，由 `live.py` 转成 `EvalRegressionError`——
+  **harness 缺陷不得伪装成模型答错**。
+- 重建 `app/eval/live.py`：11 题 6 维度（instruction 2 / numeric 1 / structured 1 /
+  long_context 2 / abstention 2 / open_ended 3）。8 题确定性判分是**硬判据**，
+  3 题开放题用 judge；每题仍跑一次 judge，只为算一致率，judge **不参与门禁**。
+  门禁：`deterministic 子集 passRate ≥ 0.85`。
+- `harness.py::run_all()` 顶层加常量 `layer="engine_semantics"`，`version` 1→2；
+  `live.py` 报告带 `layer="model_task"` 与 `engineLayer` 指向，两层结构互斥。
+
+### 33.3 基线刷新（只加常量字段）
+
+`baseline.json` 的 diff 精确为两处，`scenarios` 内 10 个场景逐字段未变，`_verify` 零改动：
+
+```
+1a2
+>   "layer": "engine_semantics",
+416c417
+<   "version": 1
+---
+>   "version": 2
+```
+
+### 33.4 实测（model=qwen-plus，`eval-runs/20261214T121442Z-fd96ef4/`）
+
+```
+deterministic: n=8 passed=7 passRate=0.875
+judge:         n=3 meanScore=0.9667
+judgeAgreement: n=8 agree=6 rate=0.75
+gate = pass（basis: deterministic 子集）
+byDimension: instruction 1.0 / numeric 1.0 / structured 1.0 /
+             long_context 0.5 / abstention 1.0 / open_ended 0.9667
+tokenUsed=1289（judge 走 provider 直连，不计入该字段）
+```
+
+两处 judge 与确定性判分冲突，都已实测到：
+
+- `structured-json`：模型只输出正确 JSON，judge 给 0.5（**低估**）；
+- `long-context-rate`：原文「万分之五」，模型答 `0.05%`（数值等价），
+  `all_of` 只认字面 token 判失败（**确定性假阴性**），judge 判对。
+
+**处理**：不改题集、不放宽判分——那是看到结果后调测试集。缺陷写进
+`docs/02-design/eval-layers.md` §5 与 `docs/known-limitations.md` 第 16 条；
+将来要修只能作为新版本口径与本次结果并列报出。
+
+### 33.5 回归基线
+
+AgentFlow Python **427 passed**（S2 基线 404，本轮 +23：判分器与分层测试），
+覆盖率 82.99%（门禁 ≥50%）；Java 407 未改；ruff `All checks passed!`。
+新增 `tests/unit/test_eval_scoring.py` **23 项**（判分器规格、分层标识、汇总与门禁）；
+`tests/unit/test_eval_harness.py` 仍 8 项未改。

@@ -27,7 +27,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
-/** 执行触发/查询/取消/SSE。触发入口在 /workflows/{id}/executions（§7 契约）。 */
+/** 执行触发/查询/取消/SSE。触发入口在 /workflows/{id}/executions（契约）。 */
 @RestController
 public class ExecutionController {
 
@@ -53,7 +53,7 @@ public class ExecutionController {
         this.langfuseBaseUrl = langfuseBaseUrl;
     }
 
-    /** CT-2：@Schema 让 springdoc 的运行时 spec 带出 required，前端生成类型才有约束力。 */
+    /** @Schema 让 springdoc 的运行时 spec 带出 required，前端生成类型才有约束力。 */
     public record TriggerRequest(
             @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String versionId,
             @NotBlank @Size(min = 8, max = 128)

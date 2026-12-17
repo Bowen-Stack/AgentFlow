@@ -1,4 +1,4 @@
-"""P2-E2E：三级租户继承 —— ORG 成员可进入子 SPACE，非成员仍是 404。"""
+"""三级租户继承 —— ORG 成员可进入子 SPACE，非成员仍是 404。"""
 
 from __future__ import annotations
 

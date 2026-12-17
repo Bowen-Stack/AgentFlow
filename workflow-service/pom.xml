@@ -10,6 +10,10 @@
     </parent>
     <artifactId>workflow-service</artifactId>
 
+    <properties>
+        <jacoco.line.minimum>0.55</jacoco.line.minimum>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>com.agentflow</groupId>

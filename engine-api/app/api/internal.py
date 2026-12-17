@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from typing import Any, Literal
 
@@ -22,6 +23,7 @@ from ..events.types import EventType
 from ..preview import plan_preview
 
 router = APIRouter(prefix="/internal")
+log = logging.getLogger(__name__)
 
 
 class ValidateRequest(CamelModel):
@@ -242,7 +244,7 @@ async def preview_node(body: NodePreviewRequest, request: Request) -> dict[str, 
 async def resolve_gate(
     execution_id: uuid.UUID, node_key: str, body: GateResolveRequest, request: Request
 ) -> dict[str, Any]:
-    """人工审批回调（P3）。幂等：重复裁决返回 ALREADY_RESOLVED。"""
+    """人工审批回调。幂等：重复裁决返回 ALREADY_RESOLVED。"""
     result = await request.app.state.dispatcher.resolve_gate(
         execution_id, node_key, body.decision, body.resolved_by, body.comment
     )
@@ -254,18 +256,6 @@ async def resolve_gate(
     if status == "BUSY":
         raise EngineError("EXEC-GATE_BUSY-001", "gate is being resolved, retry")
     return result
-
-
-@router.get("/mq/status")
-async def mq_status(request: Request) -> dict[str, Any]:
-    """裁决 MQ 通道水位：连接状态、已消费/已应用/重复计数与最近错误。
-
-    没有它就只能靠日志猜「MQ 到底有没有在工作」；e2e 也用它确认消费端真的连上了。
-    """
-    consumer = getattr(request.app.state, "gate_consumer", None)
-    if consumer is None:
-        return {"enabled": False, "reason": "AF_MQ_ENABLED / AF_MQ_CONSUME 未开启"}
-    return consumer.status()
 
 
 @router.post("/executions/{execution_id}/cancel")
@@ -306,6 +296,16 @@ async def tail_events(
     after = after_seq_camel if after_seq_camel is not None else after_seq
     scope = space_id.strip() if space_id and space_id.strip() else None
     events = await _store(request).tail(after, limit, space_id=scope)
+    if events:
+        # 只在这一读真的取走事件时落一行：这是跨进程 trace 的落点（投影器出站
+        # traceparent → 这里记下同一 traceId），空轮询保持静默，避免 500ms 刷屏。
+        log.info(
+            "events_tail after=%d count=%d lastSeq=%d spaceId=%s",
+            after,
+            len(events),
+            events[-1].seq,
+            scope or "-",
+        )
     return {
         "events": [e.to_dict() for e in events],
         "lastSeq": events[-1].seq if events else after,
