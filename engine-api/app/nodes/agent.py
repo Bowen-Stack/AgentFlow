@@ -376,7 +376,7 @@ class AgentExecutor:
                 return_exceptions=True,
             )
             failure: BaseException | None = None
-            for (idx, call_ref, name, raw_args), outcome in zip(pending, outcomes, strict=True):
+            for (_idx, call_ref, name, raw_args), outcome in zip(pending, outcomes, strict=True):
                 if isinstance(outcome, BaseException):
                     # 所有调用都已跑完再上抛，避免兄弟调用留下半截事件；
                     # 保留首个异常（通常是授权/对账类硬失败）作为节点失败原因。

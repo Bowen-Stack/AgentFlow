@@ -9,4 +9,4 @@ CREATE TABLE leader_lease (
   holder_id  VARCHAR(64)  NOT NULL,
   expires_at DATETIME(3)  NOT NULL,
   PRIMARY KEY (lease_key)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

@@ -1,0 +1,21 @@
+{
+  "total": 54,
+  "files": {
+    "app/commands/idempotency.py": 3,
+    "app/commands/providers/connector_llm.py": 3,
+    "app/commands/providers/openai_compatible.py": 6,
+    "app/dsl/models.py": 2,
+    "app/dsl/validate.py": 1,
+    "app/engine/executor.py": 1,
+    "app/engine/scheduler.py": 1,
+    "app/eval/agent_bench.py": 4,
+    "app/eval/harness.py": 9,
+    "app/eval/judge.py": 4,
+    "app/llm_gateway.py": 2,
+    "app/nodes/__init__.py": 13,
+    "app/nodes/agent.py": 1,
+    "app/nodes/loop.py": 1,
+    "app/nodes/parallel.py": 1,
+    "app/nodes/subgraph.py": 2
+  }
+}

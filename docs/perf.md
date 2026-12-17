@@ -35,7 +35,8 @@ Java 模块门禁（`pom.xml` 的 `jacoco.line.minimum`，按当前实测值留�
 | audit-service | 38.46% | 0.35 |
 
 类型门禁：`engine-api/pyproject.toml` 新增 `[tool.mypy]`（`files = ["app"]`，`ignore_missing_imports`），
-当前基线 54 处错误（82 个文件），CI 以 `continue-on-error: true` 非阻断运行，用于拦住新增类型错误；
+当前基线 54 处错误（16 个文件）登记在 `scripts/mypy_baseline.json`，CI 以基线门禁运行：错误总数或
+单文件错误数超出基线即失败；
 清零后去掉非阻断并收紧严格度。
 
 ## 2. 热路径组件微基准

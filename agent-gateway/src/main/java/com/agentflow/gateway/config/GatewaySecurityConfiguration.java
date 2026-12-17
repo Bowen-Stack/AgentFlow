@@ -55,6 +55,7 @@ public class GatewaySecurityConfiguration {
     @Order(1)
     public SecurityFilterChain engineRoutes(HttpSecurity http,
             @Value("${agentflow.internal-token}") String controlPlaneToken) throws Exception {
+        // codeql[java/spring-disabled-csrf-protection]: 内部服务间调用使用请求头令牌，不依赖 Cookie/Session，CSRF 不适用。
         http.securityMatcher("/engine/**")
                 .csrf(AbstractHttpConfigurer::disable)
                 .httpBasic(AbstractHttpConfigurer::disable)
@@ -73,6 +74,7 @@ public class GatewaySecurityConfiguration {
             throws Exception {
         ProblemAuthenticationEntryPoint entryPoint = new ProblemAuthenticationEntryPoint();
         ProblemAccessDeniedHandler deniedHandler = new ProblemAccessDeniedHandler();
+        // codeql[java/spring-disabled-csrf-protection]: 无状态 Bearer JWT 由前端显式放在 Authorization 头，跨站表单无法携带该头。
         http.securityMatcher("/api/v1/**")
                 .csrf(AbstractHttpConfigurer::disable)
                 .httpBasic(AbstractHttpConfigurer::disable)
@@ -100,6 +102,7 @@ public class GatewaySecurityConfiguration {
     @Bean
     @Order(3)
     public SecurityFilterChain nonApiRoutes(HttpSecurity http) throws Exception {
+        // codeql[java/spring-disabled-csrf-protection]: 非 API 链仅暴露健康探针等只读端点，无状态变更操作。
         http.csrf(AbstractHttpConfigurer::disable)
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)

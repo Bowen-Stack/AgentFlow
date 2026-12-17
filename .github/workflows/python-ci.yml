@@ -39,14 +39,12 @@ jobs:
       - name: ruff format --check
         working-directory: engine-api
         run: ruff format --check app tests
-      - name: mypy 类型检查（基线门禁，暂不阻断）
+      - name: mypy 类型检查（基线门禁）
         working-directory: engine-api
-        # 基线：app/ 82 个文件共 54 处错误（mypy 2.5.0 + 基本配置）。先以非阻断
-        # 方式拦住新增类型错误，清零一批后再去掉 continue-on-error 并逐步打开严格选项。
-        continue-on-error: true
+        # 基线登记在 scripts/mypy_baseline.json：错误总数或单文件错误数超出基线即失败。
         run: |
           pip install "mypy==2.5.0"
-          mypy app
+          python ../scripts/check_mypy_baseline.py
       - name: pytest (unit + integration, branch coverage and baseline threshold)
         id: pytest
         working-directory: engine-api
