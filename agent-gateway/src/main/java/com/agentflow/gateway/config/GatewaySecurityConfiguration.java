@@ -102,7 +102,10 @@ public class GatewaySecurityConfiguration {
     @Bean
     @Order(3)
     public SecurityFilterChain nonApiRoutes(HttpSecurity http) throws Exception {
-        http.httpBasic(AbstractHttpConfigurer::disable)
+        // /internal/** 为服务间调用（X-Internal-Token 请求头，无 Cookie/Session），
+        // 与其他两条链同一口径：仅对内部路径免除 CSRF 令牌校验。
+        http.csrf(csrf -> csrf.ignoringRequestMatchers("/internal/**"))
+                .httpBasic(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)
                 .authorizeHttpRequests(a -> a.anyRequest().permitAll());
         return http.build();

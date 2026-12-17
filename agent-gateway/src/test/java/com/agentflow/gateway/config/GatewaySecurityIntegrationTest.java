@@ -1,6 +1,7 @@
 package com.agentflow.gateway.config;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -19,6 +20,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -55,6 +57,11 @@ class GatewaySecurityIntegrationTest {
         @GetMapping("/api/v1/admin/test/ping")
         String adminPing() {
             return "admin-ok";
+        }
+
+        @PostMapping("/internal/test/echo")
+        String internalEcho() {
+            return "internal-ok";
         }
     }
 
@@ -122,5 +129,12 @@ class GatewaySecurityIntegrationTest {
     void nonApiPathIsNotBlocked() throws Exception {
         mockMvc.perform(get("/actuator/health"))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void internalPostWithoutCsrfTokenIsAccepted() throws Exception {
+        mockMvc.perform(post("/internal/test/echo"))
+                .andExpect(status().isOk())
+                .andExpect(content().string("internal-ok"));
     }
 }
