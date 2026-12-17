@@ -2384,6 +2384,7 @@ export interface operations {
             header?: {
                 "X-AF-Signature"?: string;
                 "X-AF-Timestamp"?: string;
+                "X-AF-Nonce"?: string;
                 "X-AF-Idempotency-Key"?: string;
             };
             path: {
