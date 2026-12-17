@@ -55,9 +55,9 @@ public class GatewaySecurityConfiguration {
     @Order(1)
     public SecurityFilterChain engineRoutes(HttpSecurity http,
             @Value("${agentflow.internal-token}") String controlPlaneToken) throws Exception {
-        // codeql[java/spring-disabled-csrf-protection]: 内部服务间调用使用请求头令牌，不依赖 Cookie/Session，CSRF 不适用。
+        // 内部服务间调用使用请求头令牌，不依赖 Cookie/Session，该链免除 CSRF 令牌校验。
         http.securityMatcher("/engine/**")
-                .csrf(AbstractHttpConfigurer::disable)
+                .csrf(csrf -> csrf.ignoringRequestMatchers("/engine/**"))
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)
                 .logout(AbstractHttpConfigurer::disable)
@@ -74,9 +74,9 @@ public class GatewaySecurityConfiguration {
             throws Exception {
         ProblemAuthenticationEntryPoint entryPoint = new ProblemAuthenticationEntryPoint();
         ProblemAccessDeniedHandler deniedHandler = new ProblemAccessDeniedHandler();
-        // codeql[java/spring-disabled-csrf-protection]: 无状态 Bearer JWT 由前端显式放在 Authorization 头，跨站表单无法携带该头。
+        // 无状态 Bearer JWT 由前端显式放在 Authorization 头，跨站表单无法携带该头，API 链免除 CSRF 令牌校验。
         http.securityMatcher("/api/v1/**")
-                .csrf(AbstractHttpConfigurer::disable)
+                .csrf(csrf -> csrf.ignoringRequestMatchers("/api/v1/**"))
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)
                 .logout(AbstractHttpConfigurer::disable)
@@ -102,9 +102,7 @@ public class GatewaySecurityConfiguration {
     @Bean
     @Order(3)
     public SecurityFilterChain nonApiRoutes(HttpSecurity http) throws Exception {
-        // codeql[java/spring-disabled-csrf-protection]: 非 API 链仅暴露健康探针等只读端点，无状态变更操作。
-        http.csrf(AbstractHttpConfigurer::disable)
-                .httpBasic(AbstractHttpConfigurer::disable)
+        http.httpBasic(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)
                 .authorizeHttpRequests(a -> a.anyRequest().permitAll());
         return http.build();

@@ -779,7 +779,7 @@
     },
     "/internal/executions/{execution_id}/gates/{node_key}/resolve": {
       "post": {
-        "description": "人工审批回调（P3）。幂等：重复裁决返回 ALREADY_RESOLVED。",
+        "description": "人工审批回调。幂等：重复裁决返回 ALREADY_RESOLVED。",
         "operationId": "resolve_gate_internal_executions__execution_id__gates__node_key__resolve_post",
         "parameters": [
           {

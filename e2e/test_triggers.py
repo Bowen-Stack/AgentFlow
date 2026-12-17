@@ -100,16 +100,21 @@ def test_webhook_verifies_signature_when_present(client, editor_token, admin_tok
     assert bad.status_code == 403, bad.text
 
     ts = str(int(time.time()))
-    digest = hmac.new(hook["secret"].encode(), f"{ts}.{body}".encode(), hashlib.sha256).hexdigest()
-    # 签名覆盖时间戳：剥离 X-AF-Timestamp 后同一签名必然验签失败。
+    nonce = uuid.uuid4().hex
+    digest = hmac.new(
+        hook["secret"].encode(), f"{ts}.{nonce}.{body}".encode(), hashlib.sha256
+    ).hexdigest()
+    # 签名覆盖时间戳与一次性 nonce：剥离 X-AF-Timestamp 后同一签名必然验签失败。
     no_ts = client.post(url, content=body, headers={
         "X-AF-Signature": f"sha256={digest}",
+        "X-AF-Nonce": nonce,
         "Content-Type": "application/json",
     })
     assert no_ts.status_code == 403, no_ts.text
     good = client.post(url, content=body, headers={
         "X-AF-Signature": f"sha256={digest}",
         "X-AF-Timestamp": ts,
+        "X-AF-Nonce": nonce,
         "Content-Type": "application/json",
     })
     assert good.status_code == 200, good.text

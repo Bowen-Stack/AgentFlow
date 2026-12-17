@@ -669,3 +669,365 @@ async def test_stream_prefers_upstream_usage_when_present():
     assert result.extra["usage"]["prompt"] == 10
     assert result.extra["usage"]["completion"] == 5
     assert result.extra["usage"]["total"] == 15
+
+
+# ---------- 边界分支：请求构造、响应解析、模型清单与 tool calling ----------
+
+
+def test_build_payload_stream_usage_and_extract_text_shapes(monkeypatch):
+    from app.commands.providers.openai_compatible import (
+        _content_text,
+        build_chat_payload,
+        extract_text,
+    )
+
+    monkeypatch.setenv("AF_LLM_STREAM_INCLUDE_USAGE", "yes")
+    payload = build_chat_payload(
+        model="m",
+        prompt="p",
+        system="",
+        temperature=0.1,
+        max_tokens=10,
+        output_mode="text",
+        output_schema=None,
+        json_response_format=False,
+        stream=True,
+    )
+    assert payload["messages"] == [{"role": "user", "content": "p"}]
+    assert payload["stream_options"] == {"include_usage": True}
+
+    assert extract_text("not-a-dict") == ""
+    assert extract_text({}) == ""
+    assert extract_text({"choices": "oops"}) == ""
+    assert extract_text({"choices": []}) == ""
+    assert extract_text({"choices": ["oops"]}) == ""
+    assert extract_text({"choices": [{"message": "oops"}]}) == ""
+    assert extract_text({"choices": [{"message": {"content": 123}}]}) == ""
+    assert (
+        extract_text(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": [
+                                {"type": "text", "text": " a "},
+                                {"type": "image"},
+                                {"text": "b"},
+                            ]
+                        }
+                    }
+                ]
+            }
+        )
+        == "a b"
+    )
+    assert _content_text(None) == ""
+    assert _content_text(["not-a-dict", {"type": "text", "text": " hi "}]) == "hi"
+
+
+async def test_list_models_rejects_non_list_and_skips_bad_entries() -> None:
+    def non_list(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": "not-a-list"})
+
+    catalog = await _provider(non_list).list_models()
+    assert catalog.configured is True
+    assert catalog.models == []
+    assert catalog.error == "LLM-RESPONSE-001"
+
+    def bad_entries(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    "not-a-dict",
+                    {"id": 42},
+                    {"id": "   "},
+                    {"id": "  gpt-4o  ", "context_length": 128000},
+                    {"id": "gpt-4o"},
+                ]
+            },
+        )
+
+    catalog = await _provider(bad_entries, default_model="qwen-plus").list_models()
+    assert catalog.error is None
+    assert catalog.models == ["gpt-4o", "qwen-plus"]
+    assert [item.id for item in catalog.items] == ["gpt-4o", "qwen-plus"]
+
+
+async def test_list_models_caps_entries_and_merges_default() -> None:
+    def many(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"data": [{"id": f"model-{index:03d}"} for index in range(205)]}
+        )
+
+    catalog = await _provider(many, default_model="deepseek-chat").list_models()
+    assert len(catalog.models) == 201
+    assert catalog.models[-1] == "model-199"
+    assert "deepseek-chat" in catalog.models
+    assert len(catalog.items) == 201
+
+
+async def test_complete_rejects_non_object_body_and_reasoning_only_reply(caplog) -> None:
+    non_object = _provider(lambda request: httpx.Response(200, json=["not-an-object"]))
+    result = await _complete(non_object)
+    await non_object.aclose()
+    assert result.ok is False
+    assert result.error_code == "LLM-RESPONSE-001"
+
+    def reasoning_only(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": "", "reasoning_content": "long chain of thought"}}
+                ]
+            },
+        )
+
+    provider = _provider(reasoning_only)
+    with caplog.at_level(logging.WARNING):
+        result = await _complete(provider)
+    await provider.aclose()
+    assert result.ok is False
+    assert result.error_code == "LLM-RESPONSE-001"
+    assert "raise maxTokens" in caplog.text
+
+
+async def test_chat_with_tools_requires_configuration() -> None:
+    provider = _provider(_unreachable, api_key="")
+    result = await provider.chat_with_tools(
+        model="m", messages=[{"role": "user", "content": "hi"}], tools=[]
+    )
+    await provider.aclose()
+    assert result.ok is False
+    assert result.error_code == "LLM-NOT-CONFIGURED-001"
+    assert result.transient is False
+
+
+async def test_chat_with_tools_payload_and_call_normalisation() -> None:
+    seen: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        seen["headers"] = dict(request.headers)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "content": [
+                                {"type": "text", "text": "先查一下"},
+                                {"type": "tool_use", "text": "忽略"},
+                            ],
+                            "tool_calls": [
+                                "not-a-dict",
+                                {"id": "no-fn", "function": "not-a-dict"},
+                                {"id": "blank-name", "function": {"name": "  ", "arguments": "{}"}},
+                                {
+                                    "id": "call_ok",
+                                    "function": {"name": "lookup", "arguments": {"q": "x"}},
+                                },
+                                {
+                                    "function": {
+                                        "name": " second ",
+                                        "arguments": ["not", "a", "string"],
+                                    }
+                                },
+                            ],
+                        },
+                    }
+                ]
+            },
+        )
+
+    provider = _provider(handler, send_seed=True)
+    tools = [{"type": "function", "function": {"name": "lookup"}}]
+    result = await provider.chat_with_tools(
+        model="mock-any",
+        messages=[{"role": "user", "content": "hi"}],
+        tools=tools,
+        tool_choice="required",
+        seed="00000010",
+        trace_id="trace-tools",
+        call_id="call-trace-1",
+    )
+    await provider.aclose()
+
+    assert result.ok is True
+    assert result.data["content"] == "先查一下"
+    assert result.data["finishReason"] == "tool_calls"
+    assert result.data["toolCalls"] == [
+        {
+            "id": "call_ok",
+            "type": "function",
+            "name": "lookup",
+            "arguments": json.dumps({"q": "x"}, ensure_ascii=False),
+        },
+        {"id": "call_4", "type": "function", "name": "second", "arguments": "{}"},
+    ]
+    assert result.token_usage > 0
+    assert seen["body"]["model"] == "deepseek-chat"
+    assert seen["body"]["tools"] == tools
+    assert seen["body"]["tool_choice"] == "required"
+    assert seen["body"]["seed"] == 16
+    assert seen["headers"]["x-call-id"] == "call-trace-1"
+
+
+async def test_chat_with_tools_without_tools_omits_tools_key() -> None:
+    seen: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json=_ok_body("plain answer"))
+
+    provider = _provider(handler)
+    result = await provider.chat_with_tools(
+        model="qwen-plus",
+        messages=[{"role": "user", "content": "hi"}],
+        tools=[],
+        seed="00000010",
+    )
+    await provider.aclose()
+
+    assert result.ok is True
+    assert result.data["content"] == "plain answer"
+    assert result.data["toolCalls"] == []
+    assert result.data["finishReason"] == ""
+    assert "tools" not in seen["body"]
+    assert "tool_choice" not in seen["body"]
+    assert "seed" not in seen["body"]
+    assert seen["body"]["model"] == "qwen-plus"
+
+
+async def test_chat_with_tools_error_paths() -> None:
+    def timeout(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    def network(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down", request=request)
+
+    cases: list[tuple[Any, str, bool]] = [
+        (timeout, "LLM-TIMEOUT-001", True),
+        (network, "LLM-UPSTREAM-001", True),
+        (_static(429, {"error": "busy"}), "LLM-RATE_LIMIT-001", True),
+        (lambda request: httpx.Response(200, text="<html>"), "LLM-RESPONSE-001", False),
+        (lambda request: httpx.Response(200, json=["not-an-object"]), "LLM-RESPONSE-001", False),
+        (lambda request: httpx.Response(200, json={}), "LLM-RESPONSE-001", False),
+        (lambda request: httpx.Response(200, json={"choices": []}), "LLM-RESPONSE-001", False),
+        (lambda request: httpx.Response(200, json={"choices": ["x"]}), "LLM-RESPONSE-001", False),
+        (
+            lambda request: httpx.Response(200, json={"choices": [{"message": "x"}]}),
+            "LLM-RESPONSE-001",
+            False,
+        ),
+        (
+            lambda request: httpx.Response(200, json={"choices": [{"message": {"content": " "}}]}),
+            "LLM-RESPONSE-001",
+            False,
+        ),
+    ]
+    for handler, code, transient in cases:
+        provider = _provider(handler)
+        result = await provider.chat_with_tools(
+            model="m", messages=[{"role": "user", "content": "hi"}], tools=[]
+        )
+        await provider.aclose()
+        assert result.ok is False, code
+        assert result.error_code == code
+        assert result.transient is transient
+
+
+async def test_chat_with_tools_enforces_response_size_limit() -> None:
+    def big_content(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "abcdef", "tool_calls": []}}]}
+        )
+
+    def big_calls(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": "",
+                            "tool_calls": [
+                                {"id": "c1", "function": {"name": "lookup", "arguments": "{}"}}
+                            ],
+                        }
+                    }
+                ]
+            },
+        )
+
+    for handler in (big_content, big_calls):
+        provider = _provider(handler, max_response_chars=5)
+        result = await provider.chat_with_tools(
+            model="m", messages=[{"role": "user", "content": "hi"}], tools=[]
+        )
+        await provider.aclose()
+        assert result.ok is False
+        assert result.error_code == "LLM-RESPONSE-001"
+
+
+async def test_stream_rejects_non_200_and_parses_json_output() -> None:
+    def limited(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, content=b"", headers={"Content-Type": "text/event-stream"})
+
+    provider = _provider(limited, stream=True)
+    result = await _complete(provider)
+    await provider.aclose()
+    assert result.ok is False
+    assert result.error_code == "LLM-RATE_LIMIT-001"
+    assert result.transient is True
+
+    def json_stream(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            content=_sse_body(_delta('{"answer": 42}')),
+            headers={"Content-Type": "text/event-stream"},
+        )
+
+    provider = _provider(json_stream, stream=True)
+    result = await _complete(provider, output_mode="json")
+    await provider.aclose()
+    assert result.ok is True
+    assert result.data == {"text": '{"answer": 42}', "parsed": {"answer": 42}}
+
+
+async def test_stream_empty_body_and_delta_shapes() -> None:
+    def empty(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"", headers={"Content-Type": "text/event-stream"})
+
+    provider = _provider(empty, stream=True)
+    result = await _complete(provider)
+    await provider.aclose()
+    assert result.ok is False
+    assert result.error_code == "LLM-RESPONSE-001"
+
+    extract = OpenAICompatibleProvider._extract_delta
+    assert extract("not-a-dict") == ""
+    assert extract({}) == ""
+    assert extract({"choices": []}) == ""
+    assert extract({"choices": ["x"]}) == ""
+    assert extract({"choices": [{"delta": "x"}]}) == ""
+    assert (
+        extract(
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "content": [
+                                {"type": "text", "text": "a"},
+                                {"type": "image"},
+                                {"text": "b"},
+                            ]
+                        }
+                    }
+                ]
+            }
+        )
+        == "ab"
+    )

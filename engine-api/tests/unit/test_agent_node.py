@@ -15,7 +15,7 @@ from app.dsl.models import AgentConfig, AgentNode, AgentToolSpec
 from app.dsl.validate import validate_dsl
 from app.errors import BudgetExhaustedError, PermanentNodeError, TransientNodeError
 from app.memory import InMemoryConversationMemory, RedisConversationMemory
-from app.nodes.agent import AgentExecutor
+from app.nodes.agent import AgentExecutor, _compiled_validator, _schema_error
 from app.nodes.base import NodeContext, Policy
 from app.nodes.tool import ConnectorRegistry
 
@@ -566,3 +566,80 @@ async def test_agent_runs_multiple_tool_calls_in_one_step_concurrently() -> None
     assert [m["tool_call_id"] for m in tool_messages] == ["c1", "c2"]
     assert "北京" in tool_messages[0]["content"]
     assert "上海" in tool_messages[1]["content"]
+
+
+def test_compiled_validator_ignores_invalid_and_non_object_schemas() -> None:
+    assert _compiled_validator("{not-json") is None
+    assert _compiled_validator("[]") is None
+    assert _compiled_validator(json.dumps({"type": "string"})) is None
+    assert _compiled_validator(json.dumps({"type": "object", "properties": 1})) is None
+    validator = _compiled_validator(
+        json.dumps({"type": "object", "properties": {"a": {"type": "string"}}})
+    )
+    assert validator is not None
+    assert validator.is_valid({"a": "ok"})
+
+
+def test_schema_error_handles_empty_uncompilable_and_unserialisable_schemas() -> None:
+    assert _schema_error(None, {}) is None
+    assert _schema_error({}, {}) is None
+    assert _schema_error({"type": "string"}, {}) is None
+    assert _schema_error({1: "a", "b": 2, "type": "object"}, {}) is None
+    assert _schema_error({"type": "object", "required": ["city"]}, {"city": "上海"}) is None
+    assert (
+        _schema_error({"type": "object", "required": ["city"]}, {})
+        == "tool arguments do not match parametersSchema at $"
+    )
+
+
+def test_provider_selection_connector_checks_and_unknown_provider() -> None:
+    cfg = _make_node(connection_id="conn-llm").config
+
+    with pytest.raises(PermanentNodeError) as unauthorized:
+        AgentExecutor({})._provider_for(cfg, frozenset())
+    assert unauthorized.value.code == "CONN-FORBIDDEN-001"
+
+    with pytest.raises(PermanentNodeError) as disabled:
+        AgentExecutor({}, None)._provider_for(cfg, frozenset({"conn-llm"}))
+    assert disabled.value.code == "LLM-CONNECTION-001"
+
+    class _ToolCallingProvider:
+        async def chat_with_tools(self, **kwargs: Any) -> CommandResult:  # pragma: no cover
+            raise AssertionError("not called during provider selection")
+
+    chosen = _ToolCallingProvider()
+
+    class _ConnectorPool:
+        def for_connection(self, connection_id: str) -> Any:
+            assert connection_id == "conn-llm"
+            return chosen
+
+    executor = AgentExecutor({}, _ConnectorPool())
+    assert executor._provider_for(cfg, frozenset({"conn-llm"})) is chosen
+
+    with pytest.raises(PermanentNodeError) as unknown:
+        AgentExecutor({})._provider_for(_make_node().config, frozenset({"conn-weather"}))
+    assert unknown.value.code == "LLM-PROVIDER-001"
+
+
+@pytest.mark.asyncio
+async def test_executor_aclose_closes_providers_with_and_without_closer() -> None:
+    class _Bare:
+        name = "openai-compatible"
+
+    class _Pool:
+        def __init__(self) -> None:
+            self.closed = 0
+
+        async def aclose(self) -> None:
+            self.closed += 1
+
+    provider = _ScriptedProvider([("ok", [])])
+    pool = _Pool()
+    executor = AgentExecutor({"openai-compatible": provider, "bare": _Bare()}, pool)
+    await executor.aclose()
+    assert provider.closed == 1
+    assert pool.closed == 1
+
+    await AgentExecutor({"openai-compatible": provider}, None).aclose()
+    assert provider.closed == 2
