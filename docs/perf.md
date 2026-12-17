@@ -94,10 +94,36 @@ python -m app.eval --check-baseline
 judge 子集 3/3（均分 0.9667），judge 与确定性判定一致率 6/8（0.75），token 用量 1289。
 引擎语义层仍由 `baseline.json` 的 10 个离线场景覆盖，与本报告指标不混算。
 
-## 5. 尚未测量的项
+## 5. 全栈端到端压测（2026-12-17，本机 Docker Desktop）
 
-- **全栈端到端 P50/P95 与并发吞吐**：需要 Docker 启动 PG / Redis / MySQL / RocketMQ 与 5 个 Java 服务；
-  本机 Docker daemon 不可用，未跑压测。
+环境：Docker Desktop 29.8.0 按全新卷启动 MySQL 8.4 / PostgreSQL / Redis / RocketMQ，
+迁移至 v025 并完成最小授权与种子；本机运行四个 Java 服务 0.6.2 与引擎（uvicorn 单进程）、
+网关入口 `127.0.0.1:8080`；模型端点使用 `e2e/support/fake_openai.py`（`127.0.0.1:8099`），
+引擎仍走真实 HTTP 调用、真实 token 计量与事件/审计（RocketMQ）链路。
+脚本 `scripts/loadtest-fullstack.py` 并发 10，预热 5 次执行与 20 次读请求后，
+建一条 3 节点工作流（start → llm draft → end）并触发 50 次执行，轮询到终态（轮询间隔 200ms）；
+随后以并发 10 发 200 次 `GET /api/v1/executions?limit=20`。
+
+```bash
+engine-api/.venv/Scripts/python scripts/loadtest-fullstack.py \
+  --concurrency 10 --executions 50 --read-requests 200 --json
+```
+
+| 指标 | 第 1 轮 | 第 2 轮 |
+|---|---|---|
+| 执行成功 | 50/50 | 50/50 |
+| 执行吞吐 | 9.77 exec/s | 9.94 exec/s |
+| 触发接口 P50 / P95 | 97.5 ms / 158.5 ms | 81.9 ms / 186.7 ms |
+| 端到端 P50 / P95 / P99 | 778.2 / 1353.8 / 1613.9 ms | 920.2 / 1125.4 / 1572.8 ms |
+| 读接口 P50 / P95 | 16.2 ms / 26.1 ms | 13.5 ms / 20.6 ms |
+| 读吞吐 | 509.3 req/s | 608.3 req/s |
+
+口径说明：P50/P95 取 nearest-rank；端到端时间含轮询观测误差（≤ 200ms），
+不含预热样本；数值为单机回环 + 本地替身端点，只证明全栈链路在并发下的可用性与量级，
+不能替代真实模型厂商延迟（4.1 的 qwen-plus 延迟）或线上容量结论。
+
+## 6. 尚未测量的项
+
 - **检索向量路径（vector / hybrid + rerank）端到端延迟**：需要 `AF_EMBEDDING_*` / `AF_RERANK_*` 凭据与 pgvector。
 - **浏览器 E2E 业务全流程**：当前 Playwright 套件覆盖登录、工作流列表与 axe 可访问性扫描，
   未覆盖画布编辑、运行调度等完整交互链路。
