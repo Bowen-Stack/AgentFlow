@@ -12,8 +12,8 @@ import fakeredis.aioredis
 import pytest
 
 from app.config import Settings
-from app.events.types import TERMINAL_EVENTS, Event, EventType
 from app.errors import EventConcurrencyError, EventTerminalError
+from app.events.types import TERMINAL_EVENTS, Event, EventType
 
 
 class InMemoryEventStore:

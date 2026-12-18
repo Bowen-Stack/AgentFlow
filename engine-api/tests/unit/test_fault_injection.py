@@ -88,7 +88,9 @@ async def test_lease_lost_stops_writing_events(settings, fake_redis, mem_store):
     assert "ExecutionCompleted" not in types
     assert "ExecutionFailed" not in types  # 不写失败事件，等接管方续跑
     assert all(e.node_key != "end" for e in events)
-    assert not any(e.node_key == "slow" and e.event_type == EventType.NODE_COMPLETED for e in events)
+    assert not any(
+        e.node_key == "slow" and e.event_type == EventType.NODE_COMPLETED for e in events
+    )
 
 
 @pytest.mark.asyncio

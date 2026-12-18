@@ -154,8 +154,8 @@ class EventStore:
         pool = self._require_pool()
         async with pool.acquire() as conn:
             rows = await conn.fetch(
-                "SELECT seq, execution_id, event_type, node_key, payload, aggregate_version, fencing_token,"
-                " created_at"
+                "SELECT seq, execution_id, event_type, node_key, payload, aggregate_version,"
+                " fencing_token, created_at"
                 " FROM execution_event WHERE execution_id = $1 ORDER BY aggregate_version",
                 execution_id,
             )
