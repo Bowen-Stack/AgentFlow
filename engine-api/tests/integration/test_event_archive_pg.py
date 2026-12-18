@@ -142,3 +142,19 @@ async def test_dry_run_reports_without_moving(store: EventStore):
     assert report["events"] == 4
     assert report["nodeIo"] == 2  # n1 的 IN/OUT 两行
     assert len(await store.read_all(old_eid)) == 4
+
+
+async def test_event_store_pagination_and_fencing_watermark(store: EventStore):
+    """覆盖键集分页（满页续读）、非法 limit 与 max_fencing_token 的空/非空分支."""
+    eid = uuid.uuid4()
+    for i in range(5):
+        await store.append(eid, "NodeStarted", {"i": i}, node_key="n1", fencing_token=3)
+
+    events = await store.read_all(eid, page_size=2)
+    assert [e.aggregate_version for e in events] == [1, 2, 3, 4, 5]
+    page = await store.read_page(eid, after_version=2, limit=2)
+    assert [e.aggregate_version for e in page] == [3, 4]
+    with pytest.raises(ValueError, match="limit must be positive"):
+        await store.read_page(eid, limit=0)
+    assert await store.max_fencing_token(eid) == 3
+    assert await store.max_fencing_token(uuid.uuid4()) == 0
