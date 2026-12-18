@@ -56,7 +56,11 @@ async def store(pg_dsn):
     settings = Settings()
     await run_migrations(s.pool, settings.pg_migrations_path)
     async with s.pool.acquire() as conn:  # 测试间隔离
-        await conn.execute("TRUNCATE execution_event, execution_tracker, execution_spec, node_io")
+        # side_effect_ledger 外键引用 execution_event(seq)，必须同批 TRUNCATE
+        await conn.execute(
+            "TRUNCATE execution_event, execution_tracker, execution_spec, node_io,"
+            " side_effect_ledger"
+        )
     yield s
     await s.close()
 
@@ -107,9 +111,47 @@ async def test_terminal_tracker_is_irreversible(store):
 
     with pytest.raises(EventTerminalError):
         await store.append(eid, "NodeStarted", {"i": 1}, node_key="late")
+    # 第二个终态同样拒绝：成功不能被迟到的失败覆盖（终态唯一不变量）。
+    with pytest.raises(EventTerminalError):
+        await store.append(eid, "ExecutionFailed", {"errorCode": "LATE"})
     assert eid not in await store.open_executions()
     events = await store.read_all(eid)
     assert all(e.event_type != EventType.NODE_STARTED for e in events)
+    assert all(e.event_type != EventType.EXECUTION_FAILED for e in events)
+
+
+async def test_stale_fencing_token_is_rejected_by_real_pg(store):
+    """旧 epoch 的迟到 writer 必须被事件库拒绝；同 epoch 可连续追加。"""
+    from app.errors import EventConcurrencyError
+
+    eid = uuid.uuid4()
+    await store.append(eid, "ExecutionCreated", {}, fencing_token=2)
+    with pytest.raises(EventConcurrencyError, match="stale fencing token"):
+        await store.append(eid, "NodeStarted", {}, node_key="old-writer", fencing_token=1)
+    # 无 token（0）的系统补写在已有 epoch 之后同样被拒绝
+    with pytest.raises(EventConcurrencyError):
+        await store.append(eid, "NodeStarted", {}, node_key="no-token")
+    await store.append(eid, "NodeStarted", {}, node_key="current", fencing_token=2)
+    await store.append(eid, "NodeCompleted", {}, node_key="current", fencing_token=2)
+    events = await store.read_all(eid)
+    assert [e.node_key for e in events if e.node_key] == ["current", "current"]
+    assert all(e.fencing_token == 2 for e in events)
+
+
+async def test_side_effect_ledger_keeps_first_intent_identity(store):
+    """(operation_id, fingerprint) 唯一：重试重复 INTENDED 只登记首次。"""
+    eid = uuid.uuid4()
+    meta = {"operationId": f"{eid}/charge", "fingerprint": "fp-1"}
+    first = await store.append(eid, "SideEffectIntended", meta, node_key="charge")
+    await store.append(eid, "SideEffectIntended", meta, node_key="charge")
+    async with store.pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT operation_id, fingerprint, first_event_seq FROM side_effect_ledger"
+            " WHERE execution_id = $1",
+            eid,
+        )
+    assert len(rows) == 1
+    assert rows[0]["first_event_seq"] == first.seq
 
 
 async def test_tail_cursor(store):

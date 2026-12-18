@@ -58,6 +58,29 @@ Wait-ContainerSuccess 'agentflow-flyway'
 Wait-ContainerSuccess 'agentflow-grants'
 
 Write-Host '==> [2.6/5] 授权复核 + 种子数据（幂等，任一失败即终止）'
+# 演示口令：未显式设置时生成随机口令（启动结束打印），避免仓库固定口令被直接复用。
+# 种子按当前口令重新生成（bcrypt 由 engine venv 提供）。全容器模式允许宿主机
+# 没有 Python/bcrypt：此时回退静态种子的默认演示口令，并明确提示。
+$seedPy = Join-Path $root 'engine-api/.venv/Scripts/python.exe'
+if (-not (Test-Path $seedPy)) { $seedPy = 'python' }
+$canGenSeed = $false
+try {
+  & $seedPy -c 'import bcrypt' 2>$null | Out-Null
+  $canGenSeed = ($LASTEXITCODE -eq 0)
+} catch { $canGenSeed = $false }
+if ($canGenSeed) {
+  if ($null -eq $env:AF_DEMO_PASSWORD -or $env:AF_DEMO_PASSWORD -eq '') {
+    $env:AF_DEMO_PASSWORD = (& $seedPy -c 'import secrets; print(secrets.token_hex(8))')
+    if ($LASTEXITCODE -ne 0) { throw '生成演示口令失败' }
+  }
+  & $seedPy (Join-Path $root 'scripts/gen-seed.py')
+  if ($LASTEXITCODE -ne 0) { throw 'gen-seed.py 重新生成种子失败' }
+} elseif ($null -ne $env:AF_DEMO_PASSWORD -and $env:AF_DEMO_PASSWORD -ne '') {
+  throw '已设置 AF_DEMO_PASSWORD 但宿主机缺少 Python/bcrypt，无法生成匹配的种子'
+} else {
+  $env:AF_DEMO_PASSWORD = 'agentflow123'
+  Write-Host '    （宿主机无 Python/bcrypt：使用静态种子默认演示口令 agentflow123，仅限本地）'
+}
 # 管道必须按 UTF-8 发送字节给 mysql（PS5.1 默认 ASCII 会毁掉中文），并显式声明 utf8mb4。
 # MYSQL_ROOT_PASSWORD 已由 Compose 注入 MySQL 容器；在容器内通过 MYSQL_PWD 使用它，
 # 不把真实密码放到宿主命令行，也不因 PowerShell 展开语法而误传字面量。
@@ -115,6 +138,7 @@ if ($null -eq $env:AF_LLM_API_KEY -and $env:DEEPSEEK_API_KEY) {
 # 全容器模式——jar 由 Dockerfile 的 java-build stage 构建，topic 由 mq-init 预建，
 # 不依赖本机 JDK/Maven/Java，也不需要下面的宿主机 jar 构建与服务启动。
 if ($Containers) {
+  if ($null -eq $env:AF_ENV) { $env:AF_ENV = 'dev' }
   if ($null -eq $env:AF_INTERNAL_TOKEN) { $env:AF_INTERNAL_TOKEN = 'dev-internal-token' }
   if ($null -eq $env:AF_JWT_SECRET) { $env:AF_JWT_SECRET = 'dev-only-secret-key-0123456789abcdef' }
   if ($null -eq $env:AF_COOKIE_SECURE) { $env:AF_COOKIE_SECURE = 'false' }
@@ -152,6 +176,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 Pop-Location
 
+if ($null -eq $env:AF_ENV) { $env:AF_ENV = 'dev' }
 if ($null -eq $env:AF_INTERNAL_TOKEN) { $env:AF_INTERNAL_TOKEN = 'dev-internal-token' }
 if ($null -eq $env:AF_JWT_SECRET) { $env:AF_JWT_SECRET = 'dev-only-secret-key-0123456789abcdef' }
 # 本地走明文 HTTP，refresh Cookie 不能带 Secure，否则浏览器不回传
@@ -239,6 +264,7 @@ Write-Host ''
 Write-Host 'AgentFlow 已启动：'
 Write-Host '  前端        http://127.0.0.1:5174  (避开被 DocQA 占用的 5173)'
 Write-Host '  网关        http://127.0.0.1:8080'
-Write-Host '  演示账号    admin@agentflow.dev / agentflow123（ADMIN）'
-Write-Host '              editor@agentflow.dev / agentflow123（EDITOR · Space Alpha）'
+Write-Host "  演示账号    admin@agentflow.dev / $env:AF_DEMO_PASSWORD（ADMIN）"
+Write-Host "              editor@agentflow.dev / $env:AF_DEMO_PASSWORD（EDITOR · Space Alpha）"
+Write-Host '              （口令为本次启动生成/注入的 AF_DEMO_PASSWORD，e2e 需携带同一环境变量）'
 Write-Host '  停止        scripts/stop-dev.ps1'

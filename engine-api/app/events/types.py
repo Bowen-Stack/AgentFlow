@@ -75,6 +75,7 @@ class Event:
     aggregate_version: int
     created_at: datetime
     extra: dict[str, Any] = field(default_factory=dict, compare=False)
+    fencing_token: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -84,6 +85,7 @@ class Event:
             "nodeKey": self.node_key,
             "payload": self.payload,
             "aggregateVersion": self.aggregate_version,
+            "fencingToken": self.fencing_token,
             "createdAt": self.created_at.isoformat(),
         }
 

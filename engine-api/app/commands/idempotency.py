@@ -105,8 +105,11 @@ class IdempotencyLedger:
             rec = self._records.get(key)
             if rec is not None:
                 rec.status = "COMPLETED"
-                rec.result_ref = payload.get("resultRef")
-                rec.result = payload.get("result")
+                rec.result_ref = payload.get("resultRef", rec.result_ref)
+                # REUSED 只是「再次确认已有结果」，通常不重复携带大结果体。
+                # 不能用 None 覆盖首次 COMPLETED 的缓存，否则下一次恢复反而无结果可复用。
+                if payload.get("result") is not None:
+                    rec.result = payload.get("result")
                 rec.needs_reconciliation = False
         elif et == EventType.SIDE_EFFECT_UNKNOWN:
             key = self._key_from_payload(payload)

@@ -59,7 +59,7 @@ def test_all_real_migrations_pass_table_options_guard():
         len(table_opts.table_options(p.read_text(encoding="utf-8")))
         for p in sorted((ROOT / "db/mysql/migration").glob("V*.sql"))
    )
-    assert total == 30, "迁移表数量变化时必须同步复核守卫与 grants 对账"
+    assert total == 31, "迁移表数量变化时必须同步复核守卫与 grants 对账"
 
 
 def test_historical_missing_collate_requires_real_remediation(tmp_path):
@@ -142,8 +142,8 @@ def test_static_audit_rejects_drop_before_create_trigger():
 
 def test_migrations_are_version_ordered_and_increments_detected():
     files = idem.migration_files()
-    assert len(files) == 24
-    assert files[0].name.startswith("V001") and files[-1].name.startswith("V024")
+    assert len(files) == 25
+    assert files[0].name.startswith("V001") and files[-1].name.startswith("V025")
     increments = [p for p in files if idem.is_increment(p)]
     assert len(increments) == 12
     assert "V019__immutable_version_columns.sql" in {p.name for p in increments}

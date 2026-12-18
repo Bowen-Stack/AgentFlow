@@ -169,6 +169,8 @@ class AgentToolSpec(CamelModel):
     parameters_schema: dict[str, Any] = Field(
         default_factory=lambda: {"type": "object", "properties": {}}
     )
+    # 与普通 tool 节点同一能力谱系；缺省 KEY_BASED 保持既有 DSL 的恢复行为。
+    idempotency: Literal["IDEMPOTENT", "KEY_BASED", "QUERYABLE", "NONE"] = "KEY_BASED"
 
 
 class AgentConfig(CamelModel):

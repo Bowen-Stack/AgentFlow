@@ -152,9 +152,10 @@ class ToolExecutor:
                     f"capability={capability.value}, status={status}",
                 )
             if decision == "QUERY_FIRST":
-                # QUERYABLE：优先走连接器的 resultQuery（若支持）；当前连接器协议
-                # 未暴露专用查询端点，复用稳定键调用由 connector-service 侧做幂等查询。
-                # 语义上等价「先查再决定」，因为稳定键在服务端命中即返回首次结果。
+                # 当前没有独立 resultQuery 协议：这里只完成「重放前检查事件账本」，
+                # 随后以稳定键调用；connector-service 命中稳定键时返回首次结果，
+                # 未命中仍可能执行。因此这不是完整的远端 query-first，文档不得再
+                # 把它宣称为已实现的独立查询能力。
                 pass
 
         # 意图先行（write-ahead intent）：落库成功后才允许发出外部调用。

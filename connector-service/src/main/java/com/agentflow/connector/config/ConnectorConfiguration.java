@@ -8,8 +8,10 @@ import com.agentflow.common.security.JwtService;
 import com.agentflow.common.web.GlobalExceptionHandler;
 import com.agentflow.common.web.TraceIdFilter;
 import com.agentflow.connector.crypto.CredentialCipher;
+import com.agentflow.connector.service.BoundedBodyReader;
 import com.agentflow.connector.service.SandboxPolicy;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -39,6 +41,22 @@ public class ConnectorConfiguration {
             @Value("${agentflow.sandbox.allow-insecure-http:false}") boolean allowInsecureHttp,
             @Value("${agentflow.sandbox.allow-loopback:false}") boolean allowLoopback) {
         return new SandboxPolicy(allowInsecureHttp, allowLoopback);
+    }
+
+    /**
+     * 出网响应体读取专用有界池：阻塞读可能挂满整个 budget（滴流上游），
+     * 与 commonPool 共用会饿死无关并行计算；池满立即拒绝而不是无界排队。
+     * 上限可配，默认 32 个并发读取。
+     */
+    @Bean(destroyMethod = "shutdown")
+    public ExecutorService upstreamBodyReadExecutor(
+            @Value("${agentflow.upstream.max-concurrent-body-reads:32}") int maxReads) {
+        return BoundedBodyReader.newBoundedExecutor(maxReads);
+    }
+
+    @Bean
+    public BoundedBodyReader boundedBodyReader(ExecutorService upstreamBodyReadExecutor) {
+        return new BoundedBodyReader(upstreamBodyReadExecutor);
     }
 
     @Bean

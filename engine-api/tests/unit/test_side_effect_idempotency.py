@@ -123,6 +123,27 @@ def test_ledger_completed_result_is_reused_not_replayed() -> None:
     assert recovery_decision(ledger.lookup(key), IdempotencyCapability.NONE) == "REUSE_RESULT"
 
 
+def test_reused_completion_does_not_erase_cached_result() -> None:
+    eid = uuid.uuid4()
+    op = make_operation_id(eid, "charge")
+    fp = make_fingerprint("pay", "charge", {"order": "B"})
+    key = idempotency_key(eid, "charge", fp)
+    meta = {"operationId": op, "fingerprint": fp, "idempotencyKey": key}
+    ledger = IdempotencyLedger.from_events(
+        eid,
+        [
+            _side_effect_event(EventType.SIDE_EFFECT_INTENDED, meta, eid),
+            _side_effect_event(
+                EventType.SIDE_EFFECT_COMPLETED,
+                {**meta, "result": {"txn": "T-1"}, "status": "COMPLETED"},
+                eid,
+            ),
+            _side_effect_event(EventType.SIDE_EFFECT_COMPLETED, {**meta, "status": "REUSED"}, eid),
+        ],
+    )
+    assert ledger.lookup(key).result == {"txn": "T-1"}
+
+
 def test_same_operation_id_different_params_is_rejected() -> None:
     eid = uuid.uuid4()
     op = make_operation_id(eid, "charge")

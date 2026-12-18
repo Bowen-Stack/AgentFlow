@@ -16,16 +16,23 @@ BASE_URL = os.environ.get("AF_E2E_BASE_URL", "http://127.0.0.1:8080")
 # 本机做真实模型验收时置 AF_E2E_REAL_LLM=1；CI 未注入密钥时仍走离线测试桩。
 REAL_LLM = os.environ.get("AF_E2E_REAL_LLM", "") == "1"
 REAL_LLM_MODEL = os.environ.get("AF_LLM_MODEL", "deepseek-flash")
-# 引擎内部端点（/internal/**）不经网关：探针类断言直接打 8000，带内部令牌
+# 引擎内部端点（/internal/**）不经网关：探针类断言直接打 8000，带内部令牌。
+# 令牌只从环境注入（start-dev / CI 均已设置）；仓库内不再内置可复用的默认凭据。
 ENGINE_URL = os.environ.get("AF_E2E_ENGINE_URL", "http://127.0.0.1:8000")
-INTERNAL_TOKEN = os.environ.get("AF_INTERNAL_TOKEN", "dev-internal-token") # noqa: S105
-
+INTERNAL_TOKEN = os.environ.get("AF_INTERNAL_TOKEN", "")
+if not INTERNAL_TOKEN:
+    raise RuntimeError(
+        "e2e 需要 AF_INTERNAL_TOKEN 环境变量（scripts/start-dev.* 与 CI 已注入）；"
+        "conftest 不再回退到仓库内置的 dev 令牌"
+    )
 
 ADMIN_EMAIL = "admin@agentflow.dev"
 EDITOR_EMAIL = "editor@agentflow.dev"
 VIEWER_EMAIL = "viewer@agentflow.dev"
 BETA_EMAIL = "beta@agentflow.dev"
-PASSWORD = "agentflow123"
+# 演示口令与种子同源：start-dev 生成随机口令后经 AF_DEMO_PASSWORD 注入；
+# 直接注入静态 seed-demo.sql 的场景仍是 agentflow123。
+PASSWORD = os.environ.get("AF_DEMO_PASSWORD", "agentflow123")
 
 SPACE_A = "t-space-a"
 SPACE_B = "t-space-beta"

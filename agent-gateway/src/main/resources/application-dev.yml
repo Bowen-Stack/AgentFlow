@@ -1,0 +1,37 @@
+# 本地开发默认值；只有默认 dev profile 会加载本文件。
+# 路由必须整条定义（id+uri+predicates）：Spring Boot 列表按源整体替换，
+# base 写 predicates、profile 只写 uri 会让 predicates 丢失（Predicate must not be null）。
+spring:
+  cloud:
+    gateway:
+      mvc:
+        routes:
+          - id: internal-dsl
+            uri: ${AF_WORKFLOW_SERVICE:http://127.0.0.1:8084}
+            predicates:
+              - Path=/internal/workflows/**,/internal/knowledge/**
+          - id: connector-service
+            uri: ${AF_CONNECTOR_SERVICE:http://127.0.0.1:8085}
+            predicates:
+              - Path=/api/v1/connectors/**,/internal/connectors/**
+          - id: audit-service
+            uri: ${AF_AUDIT_SERVICE:http://127.0.0.1:8086}
+            predicates:
+              - Path=/api/v1/admin/audit/**
+          - id: workflow-service
+            uri: ${AF_WORKFLOW_SERVICE:http://127.0.0.1:8084}
+            predicates:
+              - Path=/api/v1/workflows/**,/api/v1/executions/**,/api/v1/auth/**,/api/v1/gates/**,/api/v1/notifications/**,/api/v1/evals/**,/api/v1/llm/**,/api/v1/knowledge/**,/api/v1/triggers/**,/api/v1/hooks/**,/api/v1/usage/**,/api/v1/admin/usage/**,/api/v1/admin/canary/**,/api/v1/admin/audit-outbox/**,/api/v1/admin/executions/**
+  data:
+    redis:
+      url: redis://${AF_REDIS_HOST:127.0.0.1}:${AF_REDIS_PORT:6379}/0
+
+agentflow:
+  cors:
+    allowed-origins: ${AF_CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
+  engine:
+    base-url: ${AF_ENGINE_SERVICE:http://127.0.0.1:8000}
+    internal-token: ${AF_ENGINE_INTERNAL_TOKEN:${AF_INTERNAL_TOKEN:dev-internal-token}}
+  jwt:
+    secret: ${AF_JWT_SECRET:dev-only-secret-key-0123456789abcdef}
+  internal-token: ${AF_INTERNAL_TOKEN:dev-internal-token}

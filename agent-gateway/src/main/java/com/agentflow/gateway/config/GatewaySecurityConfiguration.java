@@ -1,5 +1,6 @@
 package com.agentflow.gateway.config;
 
+import com.agentflow.common.security.AccessTokenBlacklist;
 import com.agentflow.common.security.JwtService;
 import com.agentflow.common.web.PublicPaths;
 import com.agentflow.gateway.security.CurrentUserAttributeFilter;
@@ -13,6 +14,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -116,7 +118,13 @@ public class GatewaySecurityConfiguration {
      * {@code JwtService.verify} 的 {@code requireIssuer/requireAudience} 一一对应。
      */
     @Bean
-    public JwtDecoder gatewayJwtDecoder(@Value("${agentflow.jwt.secret}") String secret) {
+    public AccessTokenBlacklist accessTokenBlacklist(StringRedisTemplate redis) {
+        return new AccessTokenBlacklist(redis);
+    }
+
+    @Bean
+    public JwtDecoder gatewayJwtDecoder(@Value("${agentflow.jwt.secret}") String secret,
+                                        AccessTokenBlacklist blacklist) {
         SecretKeySpec key = new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8),
                 "HmacSHA256");
         NimbusJwtDecoder decoder = NimbusJwtDecoder.withSecretKey(key)
@@ -130,8 +138,12 @@ public class GatewaySecurityConfiguration {
             return OAuth2TokenValidatorResult.failure(new OAuth2Error(
                     "invalid_token", "missing required audience", null));
         };
+        OAuth2TokenValidator<Jwt> revocation = jwt -> blacklist.isRevoked(jwt.getId())
+                ? OAuth2TokenValidatorResult.failure(new OAuth2Error(
+                        "invalid_token", "token revoked", null))
+                : OAuth2TokenValidatorResult.success();
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
-                JwtValidators.createDefaultWithIssuer(JwtService.ISSUER), audience));
+                JwtValidators.createDefaultWithIssuer(JwtService.ISSUER), audience, revocation));
         return decoder;
     }
 

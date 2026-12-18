@@ -4,49 +4,33 @@ server:
 spring:
   application:
     name: agent-gateway
+  profiles:
+    default: dev
   servlet:
     multipart:
       enabled: false
-  cloud:
-    gateway:
-      mvc:
-        routes:
-          - id: internal-dsl
-            uri: ${AF_WORKFLOW_SERVICE:http://127.0.0.1:8084}
-            predicates:
-              - Path=/internal/workflows/**,/internal/knowledge/**
-          - id: connector-service
-            uri: ${AF_CONNECTOR_SERVICE:http://127.0.0.1:8085}
-            predicates:
-              - Path=/api/v1/connectors/**,/internal/connectors/**
-          - id: audit-service
-            uri: ${AF_AUDIT_SERVICE:http://127.0.0.1:8086}
-            predicates:
-              - Path=/api/v1/admin/audit/**
-          - id: workflow-service
-            uri: ${AF_WORKFLOW_SERVICE:http://127.0.0.1:8084}
-            predicates:
-              - Path=/api/v1/workflows/**,/api/v1/executions/**,/api/v1/auth/**,/api/v1/gates/**,/api/v1/notifications/**,/api/v1/evals/**,/api/v1/llm/**,/api/v1/knowledge/**,/api/v1/triggers/**,/api/v1/hooks/**,/api/v1/usage/**,/api/v1/admin/usage/**,/api/v1/admin/canary/**,/api/v1/admin/audit-outbox/**,/api/v1/admin/executions/**
+  # 路由列表整体定义在 application-dev/prod.yml：Spring Boot 对列表按源整体绑定，
+  # base 只写 predicates、profile 只写 uri 会让 predicates 丢失（Predicate must not be null）。
   data:
     redis:
-      url: redis://${AF_REDIS_HOST:127.0.0.1}:${AF_REDIS_PORT:6379}/0
+      url: redis://${AF_REDIS_HOST}:${AF_REDIS_PORT}/0
 
 agentflow:
   cors:
     # 浏览器直连网关时的允许来源；多个用逗号分隔，生产必须显式配置为前端域名。
-    allowed-origins: ${AF_CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
+    allowed-origins: ${AF_CORS_ALLOWED_ORIGINS}
   engine:
-    base-url: ${AF_ENGINE_SERVICE:http://127.0.0.1:8000}
+    base-url: ${AF_ENGINE_SERVICE}
     # 网关→引擎的独立凭据，由服务端注入、客户端头一律剥离。
-    # 未显式配置时回退控制面令牌（兼容本地 dev / 现有部署）；生产必须设为不同的强值。
-    internal-token: ${AF_ENGINE_INTERNAL_TOKEN:${AF_INTERNAL_TOKEN:dev-internal-token}}
+    # dev 的回退值只在 application-dev.yml；生产必须设为不同的强值。
+    internal-token: ${AF_ENGINE_INTERNAL_TOKEN}
     circuit-breaker:
       # /engine 上游熔断：连续失败达阈值即 OPEN，冷却后 HALF_OPEN 探测放行
       failure-threshold: ${AF_ENGINE_CB_FAILURE_THRESHOLD:5}
       cooldown-ms: ${AF_ENGINE_CB_COOLDOWN_MS:30000}
   jwt:
-    secret: ${AF_JWT_SECRET:dev-only-secret-key-0123456789abcdef}
-  internal-token: ${AF_INTERNAL_TOKEN:dev-internal-token}
+    secret: ${AF_JWT_SECRET}
+  internal-token: ${AF_INTERNAL_TOKEN}
   kill-switch:
     redis-key: af:kill-switch
     cache-ttl-ms: 30000
@@ -57,7 +41,20 @@ agentflow:
     trigger-max: ${AF_RATE_LIMIT_TRIGGER_MAX:20}
     login-window-seconds: 60
     login-max: ${AF_RATE_LIMIT_LOGIN_MAX:10}
+    # 仅可信反代部署开启：按 XFF 首跳计数；直连时开启等于允许伪造来源绕过限流。
+    trust-forwarded-for: ${AF_RATE_LIMIT_TRUST_FORWARDED_FOR:false}
 
 logging:
   pattern:
     console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %5p %logger{24} traceId=%mdc{traceId} %msg%n"
+
+# 观测端点：只暴露 health/info/prometheus，其余端点默认不对外开放。
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true

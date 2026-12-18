@@ -66,6 +66,32 @@ async def test_happy_path_topological_order_and_tokens(settings, fake_redis, mem
     assert io["out"] is None or io["out"]["payload"]  # OUT 经事件溢出才写；IN 必有
 
 
+async def test_start_defaults_are_visible_to_downstream_nodes(settings, fake_redis, mem_store):
+    dsl = {
+        "dslVersion": "1.0",
+        "variables": {
+            "region": {"type": "string", "required": False, "default": "cn-test"},
+        },
+        "defaults": {"timeoutMs": 5000, "maxParallelism": 1},
+        "nodes": [
+            {"key": "start", "type": "start", "config": {}},
+            {
+                "key": "end",
+                "type": "end",
+                "config": {"resultMapping": {"region": "{{ vars.region }}"}},
+            },
+        ],
+        "edges": [{"from": "start", "to": "end"}],
+    }
+    dispatcher, _, _ = make_stack(settings, fake_redis, mem_store)
+    req = ExecuteRequest.model_validate(make_execute_request(dsl, initialVariables={}))
+    await dispatcher.submit(req)
+    assert await wait_terminal(mem_store, req.execution_id) == "SUCCEEDED"
+    events = await mem_store.read_all(req.execution_id)
+    terminal = next(e for e in events if str(e.event_type) == "ExecutionCompleted")
+    assert terminal.payload["result"] == {"region": "cn-test"}
+
+
 async def test_budget_hard_stop(settings, fake_redis, mem_store, demo_dsl):
     dispatcher, _, budget = make_stack(settings, fake_redis, mem_store)
     req = ExecuteRequest.model_validate(

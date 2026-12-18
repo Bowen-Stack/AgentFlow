@@ -147,9 +147,13 @@ class Dispatcher:
                         "traceId": req.trace_id,
                         "executionSeed": state.seed,
                     },
+                    fencing_token=lease.fencing_token,
                     apply=state.apply,
                 )
                 resumed = False
+            state.fencing_token = lease.fencing_token
+            if events:
+                await self._repair_resolved_gates(req.execution_id, events, state)
         except Exception:
             # 准备阶段失败，立即释放租约让其他 worker 接管
             await lease.release()
@@ -158,6 +162,51 @@ class Dispatcher:
         task = asyncio.create_task(self._run(req, dsl, state, lease))
         self._tasks[req.execution_id] = task
         return {"executionId": str(req.execution_id), "status": state.status, "resumed": resumed}
+
+    async def _repair_resolved_gates(
+        self, execution_id: uuid.UUID, events: list[Any], state: ExecutionState
+    ) -> None:
+        """补齐「GateResolved 已落、NodeCompleted 前崩溃」的半截裁决。
+
+        裁决已经持久化就不能再要求用户点击一次；在接管租约的保护下按原裁决
+        重建同一个完成事件，后续正常调度即可从分支边继续。
+        """
+        for node_key, runtime in state.nodes.items():
+            if runtime.status != "SUSPENDED":
+                continue
+            gate = _gate_for(events, node_key)
+            if gate is None or not gate["resolved"]:
+                continue
+            resolved = next(
+                e
+                for e in reversed(events)
+                if e.node_key == node_key and e.event_type == EventType.GATE_RESOLVED
+            )
+            decision = str(resolved.payload.get("decision", ""))
+            branch = _branch_of(decision, gate["payload"])
+            output: dict[str, Any] = {
+                "branch": branch,
+                "decision": branch,
+                "resolution": decision,
+                "resolvedBy": resolved.payload.get("resolvedBy"),
+            }
+            if resolved.payload.get("comment"):
+                output["comment"] = resolved.payload["comment"]
+            await self._event_log.append(
+                execution_id,
+                EventType.NODE_COMPLETED,
+                {
+                    "attempt": runtime.attempt or 1,
+                    "output": output,
+                    "outputDigest": digest_of(output),
+                    "tokenUsed": 0,
+                    "latencyMs": 0,
+                    "recovered": True,
+                },
+                node_key=node_key,
+                fencing_token=state.fencing_token,
+                apply=state.apply,
+            )
 
     async def wait(self, execution_id: uuid.UUID, timeout_s: float) -> bool:
         """等一个执行跑到当前这一轮结束（试跑用；返回是否在超时前收口）。
@@ -213,6 +262,12 @@ class Dispatcher:
                 span.set_attribute("steps_used", state.steps_used)
             if status != "LEASE_LOST":
                 EXECUTION_TOTAL.labels(status=status.lower()).inc()
+        except asyncio.CancelledError:
+            if not state.lease_lost and not self._stopping:
+                raise
+            # 续约循环/关停主动硬取消属于正常收口，不让任务以 CancelledError
+            # 泄漏给恢复扫描或调用方；事件库保持 OPEN 由接管者续跑。
+            logger.info("execution %s interrupted after lease loss/shutdown", req.execution_id)
         except Exception:
             # 不吞异常也不落事件：事件库保持 OPEN，恢复扫描会接管
             logger.exception("execution %s worker crashed", req.execution_id)
@@ -248,17 +303,16 @@ class Dispatcher:
                 logger.error("lease %s renew failed; treating as lease lost: %s", lease.key, exc)
                 renewed = False
             if not renewed:
-                logger.error("lease %s lost; executor stops writing events", lease.key)
-                state.lease_lost = True  # 调度器在节点边界检查
-                # 租约与预算共用 Redis：租约续不上通常意味着账本也一起丢了。
-                # 趁 state 还在手里按事件流重建，别等 60s 后的恢复扫描 —— 那段
-                # 窗口里下一个节点会按 0 基预算重新拿到全额。
-                try:
-                    await self._budget.reconcile(
-                        state.execution_id, state.token_used, reset_inflight=True
-                    )
-                except Exception as exc:
-                    logger.warning("budget rebuild on lease loss failed: %s", exc)
+                logger.error("lease %s lost; interrupting in-flight execution", lease.key)
+                state.lease_lost = True
+                # 只在边界置标志不够：正在等待的模型/连接器调用可能几分钟后才返回，
+                # 那时新 worker 已接管。硬取消让旧 writer 不再落到完成事件写入点；
+                # 事件库 fencing 仍作为跨进程的最后防线。
+                task = self._tasks.get(state.execution_id)
+                if task is not None and not task.done():
+                    task.cancel()
+                # 不在这里 reset_inflight：在途调用取消后的 settle 还会结算一次，
+                # 提前清零再覆盖 used 会把预算键算成负值。接管 submit 时统一重建。
                 return
             try:
                 cancelled = await self._redis.get(f"af:cancel:{state.execution_id}")
@@ -302,10 +356,12 @@ class Dispatcher:
         if await lease.acquire():
             try:
                 state = await rebuild_state_hydrated(execution_id, events, self._store)
+                state.fencing_token = lease.fencing_token
                 await self._event_log.append(
                     execution_id,
                     EventType.EXECUTION_CANCELLED,
                     {"requestedBy": "control-plane"},
+                    fencing_token=state.fencing_token,
                     apply=state.apply,
                 )
             finally:
@@ -342,11 +398,26 @@ class Dispatcher:
         try:
             events = await self._store.read_all(execution_id)
             if not events or events[-1].event_type not in TERMINAL_EVENTS:
-                await self._event_log.append(
-                    execution_id,
-                    EventType.EXECUTION_CANCELLED,
-                    {"requestedBy": "preview-finalizer", "reason": "preview scope closed"},
+                # 终态补偿也是一次 writer 接管，必须拿新 epoch；否则旧执行已经
+                # 写过 fencing_token>0 时，无 token 的系统事件会被正确拒绝。
+                lease = Lease(
+                    self._redis,
+                    f"af:lease:{execution_id}",
+                    self._settings.lease_ttl_ms,
+                    f"{self._worker_id}:preview:{uuid.uuid4().hex[:8]}",
                 )
+                if not await lease.acquire():
+                    logger.warning("preview %s is leased elsewhere; will retry", execution_id)
+                    return
+                try:
+                    await self._event_log.append(
+                        execution_id,
+                        EventType.EXECUTION_CANCELLED,
+                        {"requestedBy": "preview-finalizer", "reason": "preview scope closed"},
+                        fencing_token=lease.fencing_token,
+                    )
+                finally:
+                    await lease.release()
         except Exception:
             logger.exception("failed to force terminal state for preview %s", execution_id)
             return  # 保留 spec：让下一轮恢复扫描重新收口，绝不留下无标记的 OPEN
@@ -410,10 +481,19 @@ class Dispatcher:
         if gate is None:
             return {"ok": False, "status": "NOT_SUSPENDED"}
         if gate["resolved"]:
+            # 半截裁决恢复也走统一 submit 修复路径，避免重复点击只得到
+            # ALREADY_RESOLVED 而执行仍停在 SUSPENDED。
+            spec = await self._store.get_spec(execution_id)
+            resumed = False
+            if spec is not None and state.nodes.get(node_key) is not None:
+                if state.nodes[node_key].status == "SUSPENDED":
+                    await self.submit(ExecuteRequest.model_validate(spec))
+                    resumed = True
             return {
                 "ok": True,
                 "status": "ALREADY_RESOLVED",
                 "branch": gate["payload"].get("branch"),
+                "resumed": resumed,
             }
 
         lease = Lease(
@@ -428,6 +508,7 @@ class Dispatcher:
             # 租约到手后重新折叠：可能与上面读到的事件不同（并发裁决 / 超时扫描）
             events = await self._store.read_all(execution_id)
             state = await rebuild_state_hydrated(execution_id, events, self._store)
+            state.fencing_token = lease.fencing_token
             gate = _gate_for(events, node_key)
             if gate is None:
                 return {"ok": False, "status": "NOT_SUSPENDED"}
@@ -449,6 +530,7 @@ class Dispatcher:
                 EventType.GATE_RESOLVED,
                 {"decision": decision, "resolvedBy": resolved_by, "comment": comment},
                 node_key=node_key,
+                fencing_token=state.fencing_token,
                 apply=state.apply,
             )
             await self._event_log.append(
@@ -462,6 +544,7 @@ class Dispatcher:
                     "latencyMs": 0,
                 },
                 node_key=node_key,
+                fencing_token=state.fencing_token,
                 apply=state.apply,
             )
         finally:

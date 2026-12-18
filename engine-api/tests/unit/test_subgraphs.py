@@ -7,9 +7,12 @@
 
 from __future__ import annotations
 
-from app.engine.requests import ExecuteRequest
+import asyncio
 
-from .conftest import make_execute_request, make_stack
+from app.engine.requests import ExecuteRequest
+from app.events.types import EventType
+
+from .conftest import InMemoryEventStore, make_execute_request, make_stack
 from .test_scheduler import wait_terminal
 
 
@@ -350,3 +353,70 @@ async def test_parallel_first_success_cancels_remaining(settings, fake_redis, me
         for e in events
     )
     assert await fake_redis.get("af:fakecount:test.echo:sleep") is None
+
+
+class _CrashBeforeSecondLayer(InMemoryEventStore):
+    """子图 transform 已完成、下一层外呼刚开始时模拟硬杀。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._fired = False
+
+    async def append(self, *args, **kwargs):
+        event = await super().append(*args, **kwargs)
+        if (
+            not self._fired
+            and event.event_type == EventType.NODE_STARTED
+            and event.node_key == "loop#0#nap"
+        ):
+            self._fired = True
+            raise _HardCrash("crash after transform, before subgraph end")
+        return event
+
+
+class _HardCrash(BaseException):
+    pass
+
+
+async def test_subgraph_resume_restores_completed_transform_variables(settings, fake_redis):
+    store = _CrashBeforeSecondLayer()
+    dsl = _loop_dsl(items=1)
+    dsl.pop("_items_hint")
+    body = dsl["nodes"][1]["config"]["body"]
+    body["nodes"][0]["config"]["mappings"] = [
+        {"target": "vars.upper", "template": "{{ vars.tag }}-done"}
+    ]
+    body["nodes"].insert(
+        1,
+        {
+            "key": "nap",
+            "type": "tool",
+            "config": {
+                "connectorId": "test.echo",
+                "operation": "sleep",
+                "paramsMapping": {"sleepMs": "1"},
+            },
+        },
+    )
+    body["edges"] = [
+        {"from": "body", "to": "nap"},
+        {"from": "nap", "to": "end"},
+    ]
+    body["nodes"][-1]["config"]["resultMapping"] = {"value": "{{ vars.upper }}"}
+    req = ExecuteRequest.model_validate(make_execute_request(dsl, initialVariables={"tags": ["a"]}))
+
+    first, _, _ = make_stack(settings, fake_redis, store)
+    await first.submit(req)
+    outcome = await asyncio.gather(first._tasks[req.execution_id], return_exceptions=True)
+    assert isinstance(outcome[0], _HardCrash)
+
+    recovered, _, _ = make_stack(settings, fake_redis, store)
+    await recovered.submit(req)
+    assert await wait_terminal(store, req.execution_id) == "SUCCEEDED"
+    events = await store.read_all(req.execution_id)
+    completed = next(e for e in events if e.event_type == EventType.EXECUTION_COMPLETED)
+    assert completed.payload["result"] == {"n": "1"}
+    loop_done = next(
+        e for e in events if e.event_type == EventType.NODE_COMPLETED and e.node_key == "loop"
+    )
+    assert loop_done.payload["output"]["collected"] == ["a-done"]

@@ -46,6 +46,7 @@ class EventStore:
         *,
         node_key: str | None = None,
         node_io_spill: dict[str, Any] | None = None,
+        fencing_token: int | None = None,
     ) -> Event:
         etype = EventType(event_type)
         raw = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
@@ -73,26 +74,52 @@ class EventStore:
                         "SELECT status FROM execution_tracker WHERE execution_id = $1",
                         execution_id,
                     )
-                    if tracker is not None and tracker["status"] == "TERMINAL" and not terminal:
+                    if tracker is not None and tracker["status"] == "TERMINAL":
+                        # 终态只能出现一次：第二个终态同样是旧 writer / 重复收口，
+                        # 静默接受会让成功被失败覆盖，必须与非终态一样拒绝。
                         raise EventTerminalError(
                             f"execution {execution_id} already terminal; rejecting {etype}"
                         )
                     row = await conn.fetchrow(
-                        "SELECT COALESCE(MAX(aggregate_version), 0) + 1 AS v "
+                        "SELECT COALESCE(MAX(aggregate_version), 0) + 1 AS v, "
+                        "COALESCE(MAX(fencing_token), 0) AS current_fencing_token "
                         "FROM execution_event WHERE execution_id = $1",
                         execution_id,
                     )
+                    current_token = int(row["current_fencing_token"])
+                    writer_token = fencing_token or 0
+                    if writer_token < current_token:
+                        # 同一 worker 的所有事件共享 epoch；只有更小的 epoch 才是
+                        # 已失去租约的旧 writer，不能要求每条事件都递增 token。
+                        raise EventConcurrencyError(
+                            f"stale fencing token {writer_token} < {current_token} "
+                            f"for execution {execution_id}"
+                        )
                     version: int = row["v"]
                     rec = await conn.fetchrow(
                         "INSERT INTO execution_event"
-                        " (execution_id, event_type, node_key, payload, aggregate_version)"
-                        " VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING seq, created_at",
+                        " (execution_id, event_type, node_key, payload, aggregate_version,"
+                        " fencing_token)"
+                        " VALUES ($1, $2, $3, $4::jsonb, $5, $6) RETURNING seq, created_at",
                         execution_id,
                         str(etype),
                         node_key,
                         raw.decode("utf-8"),
                         version,
+                        writer_token,
                     )
+                    if etype == EventType.SIDE_EFFECT_INTENDED:
+                        # 持久账本与事件同事务：同一操作身份只登记首次意图；
+                        # 重试可能重复写 INTENDED，冲突时保留首次登记而不重放副作用。
+                        await conn.execute(
+                            "INSERT INTO side_effect_ledger"
+                            " (operation_id, fingerprint, execution_id, first_event_seq)"
+                            " VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+                            payload.get("operationId"),
+                            payload.get("fingerprint"),
+                            execution_id,
+                            rec["seq"],
+                        )
                     if node_io_spill is not None and node_key is not None:
                         await self._upsert_node_io(
                             conn, execution_id, node_key, "OUT", node_io_spill
@@ -117,6 +144,7 @@ class EventStore:
                         payload=payload,
                         aggregate_version=version,
                         created_at=rec["created_at"],
+                        fencing_token=writer_token,
                     )
             except asyncpg.UniqueViolationError:
                 continue  # 并发追加冲突：重读版本号重试
@@ -127,7 +155,7 @@ class EventStore:
         async with pool.acquire() as conn:
             rows = await conn.fetch(
                 "SELECT seq, execution_id, event_type, node_key, payload, aggregate_version,"
-                " created_at"
+                " fencing_token, created_at"
                 " FROM execution_event WHERE execution_id = $1 ORDER BY aggregate_version",
                 execution_id,
             )
@@ -146,14 +174,14 @@ class EventStore:
         if space_id is None:
             sql = (
                 "SELECT seq, execution_id, event_type, node_key, payload,"
-                " aggregate_version, created_at"
+                " aggregate_version, fencing_token, created_at"
                 " FROM execution_event WHERE seq > $1 ORDER BY seq LIMIT $2"
             )
             args: tuple = (after_seq, limit)
         else:
             sql = (
                 "SELECT e.seq, e.execution_id, e.event_type, e.node_key, e.payload,"
-                " e.aggregate_version, e.created_at"
+                " e.aggregate_version, e.fencing_token, e.created_at"
                 " FROM execution_event e"
                 " WHERE e.seq > $1"
                 " AND EXISTS (SELECT 1 FROM execution_spec s"
@@ -173,7 +201,7 @@ class EventStore:
         async with pool.acquire() as conn:
             rows = await conn.fetch(
                 "SELECT seq, execution_id, event_type, node_key, payload,"
-                " aggregate_version, created_at"
+                " aggregate_version, fencing_token, created_at"
                 " FROM execution_event WHERE execution_id = $1 AND seq > $2"
                 " ORDER BY seq LIMIT $3",
                 execution_id,
@@ -325,4 +353,5 @@ class EventStore:
             payload=json.loads(r["payload"]),
             aggregate_version=r["aggregate_version"],
             created_at=r["created_at"],
+            fencing_token=r["fencing_token"] if "fencing_token" in r.keys() else None,
         )

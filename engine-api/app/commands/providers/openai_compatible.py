@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import httpx
+import jsonschema
 
 from ...governance.tokenmeter import estimate_tokens
 from ..base import CommandResult
@@ -32,7 +33,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _CHAT_COMPLETIONS_PATH = "/chat/completions"
-_MAX_LOG_DETAIL = 200
+_MAX_LOG_DETAIL = 200  # 本地生成的安全诊断仍限长；上游响应正文一律不记录
 _JSON_SYSTEM_HINT = "Return a valid JSON object only, with no markdown fences or extra text."
 _MODELS_TIMEOUT_S = 15.0
 _MAX_MODEL_ENTRIES = 200
@@ -370,6 +371,7 @@ class OpenAICompatibleProvider:
                 prompt=prompt,
                 system=system,
                 output_mode=output_mode,
+                output_schema=output_schema,
                 resolved_model=resolved_model,
                 on_delta=on_delta,
             )
@@ -414,6 +416,21 @@ class OpenAICompatibleProvider:
                 parsed = json.loads(text)
             except ValueError as exc:
                 return self._failure("LLM-RESPONSE-001", False, started, f"invalid json: {exc}")
+            if output_schema is not None:
+                try:
+                    jsonschema.Draft202012Validator.check_schema(output_schema)
+                    jsonschema.Draft202012Validator(output_schema).validate(parsed)
+                except jsonschema.SchemaError:
+                    # schema 自身非法是配置错误，不能误算成可重试的上游响应。
+                    return self._failure(
+                        "LLM-RESPONSE-001", False, started, "invalid output JSON Schema"
+                    )
+                except jsonschema.ValidationError as exc:
+                    # 只暴露 schema 路径，不把模型正文或上游值写进日志/错误详情。
+                    path = "/".join(str(part) for part in exc.absolute_path) or "$"
+                    return self._failure(
+                        "LLM-SCHEMA-001", True, started, f"response does not match schema at {path}"
+                    )
 
         usage_raw = body.get("usage") if isinstance(body.get("usage"), dict) else {}
         fallback_prompt_tokens = estimate_tokens(prompt + (system or ""))
@@ -582,6 +599,7 @@ class OpenAICompatibleProvider:
         prompt: str,
         system: str | None,
         output_mode: str,
+        output_schema: dict[str, Any] | None,
         resolved_model: str,
         on_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> CommandResult:
@@ -670,6 +688,21 @@ class OpenAICompatibleProvider:
                 parsed = json.loads(text)
             except ValueError as exc:
                 return self._failure("LLM-RESPONSE-001", False, started, f"invalid json: {exc}")
+            if output_schema is not None:
+                try:
+                    jsonschema.Draft202012Validator.check_schema(output_schema)
+                    jsonschema.Draft202012Validator(output_schema).validate(parsed)
+                except jsonschema.SchemaError:
+                    # schema 自身非法是配置错误，不能误算成可重试的上游响应。
+                    return self._failure(
+                        "LLM-RESPONSE-001", False, started, "invalid output JSON Schema"
+                    )
+                except jsonschema.ValidationError as exc:
+                    # 只暴露 schema 路径，不把模型正文或上游值写进日志/错误详情。
+                    path = "/".join(str(part) for part in exc.absolute_path) or "$"
+                    return self._failure(
+                        "LLM-SCHEMA-001", True, started, f"response does not match schema at {path}"
+                    )
 
         fallback_prompt_tokens = estimate_tokens(prompt + (system or ""))
         # 优先用上游 SSE 末帧的 usage（与非流式 _complete 同口径），无则回退估算。
@@ -726,12 +759,8 @@ class OpenAICompatibleProvider:
 
     @staticmethod
     def _response_detail(resp: httpx.Response) -> str:
-        """仅保留状态码与截断的上游提示，绝不回传完整响应体。"""
-        try:
-            raw = resp.text[:_MAX_LOG_DETAIL]
-        except UnicodeDecodeError:
-            raw = ""
-        return f"status={resp.status_code} body={raw}"
+        """上游正文可能含提示词回显或用户数据，诊断只保留状态码。"""
+        return f"status={resp.status_code}"
 
     @staticmethod
     def _extract_text(body: dict[str, Any]) -> str:

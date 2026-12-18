@@ -27,6 +27,7 @@ TRANSIENT_CODES: frozenset[str] = frozenset(
         "LLM-TIMEOUT-001",
         "LLM-RATE_LIMIT-001",
         "LLM-UPSTREAM-001",
+        "LLM-SCHEMA-001",
         "LLM-TRANSIENT",
         # 向量化 / 检索 / 重排
         "EMBED-TIMEOUT-001",

@@ -12,6 +12,7 @@ import fakeredis.aioredis
 import pytest
 
 from app.config import Settings
+from app.errors import EventConcurrencyError, EventTerminalError
 from app.events.types import TERMINAL_EVENTS, Event, EventType
 
 
@@ -29,8 +30,31 @@ class InMemoryEventStore:
         self.specs: dict[uuid.UUID, dict] = {}
         self._seq = 0
         self.max_bytes = max_bytes
+        self._side_effect_intents: set[tuple[str, str]] = set()
 
-    async def append(self, execution_id, event_type, payload, *, node_key=None, node_io_spill=None):
+    async def append(
+        self,
+        execution_id,
+        event_type,
+        payload,
+        *,
+        node_key=None,
+        node_io_spill=None,
+        fencing_token=None,
+    ):
+        previous = await self.read_all(execution_id)
+        etype = EventType(event_type)
+        if previous and previous[-1].event_type in TERMINAL_EVENTS:
+            # 与 PG 一致：终态之后任何事件（包括第二个终态）都拒绝。
+            raise EventTerminalError(f"execution {execution_id} already terminal")
+        current_token = max((e.fencing_token or 0 for e in previous), default=0)
+        writer_token = fencing_token or 0
+        if writer_token < current_token:
+            raise EventConcurrencyError(f"stale fencing token for {execution_id}")
+        if etype == EventType.SIDE_EFFECT_INTENDED:
+            identity = (str(payload.get("operationId")), str(payload.get("fingerprint")))
+            # 与 PG 的 ON CONFLICT DO NOTHING 一致：重试保留首次账本登记。
+            self._side_effect_intents.add(identity)
         self._seq += 1
         version = (
             max(
@@ -53,11 +77,12 @@ class InMemoryEventStore:
         ev = Event(
             seq=self._seq,
             execution_id=execution_id,
-            event_type=EventType(event_type),
+            event_type=etype,
             node_key=node_key,
             payload=stored,
             aggregate_version=version,
             created_at=datetime.now(UTC),
+            fencing_token=writer_token,
         )
         self.events.append(ev)
         if spill is not None and node_key is not None:

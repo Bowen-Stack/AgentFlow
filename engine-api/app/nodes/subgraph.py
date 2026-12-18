@@ -95,6 +95,18 @@ class SubgraphRunner:
         # 子图节点以原始 key 互相引用（模板里的 nodes.draft 等），需剥离前缀的视图。
         local_outputs: dict[str, dict[str, Any]] = {}
         prefix = f"{key_prefix}#"
+        # 崩溃可能发生在子图两层之间。此时 transform/subworkflow 不会重跑，
+        # 但它们对局部变量的写回只存在已完成事件的 output 里，必须先按拓扑序
+        # 补回 local_vars，否则下游会拿初始变量渲染出另一份结果。
+        for layer in dag.layers:
+            for key in layer:
+                nr = self._state.nodes.get(key)
+                if nr is None or nr.status != "SUCCEEDED" or nr.output is None:
+                    continue
+                original = key[len(prefix) :] if key.startswith(prefix) else key
+                local_outputs[original] = nr.output
+                if dag.nodes[key].type in ("transform", "subworkflow"):
+                    local_vars.update(nr.output)
         for layer in dag.layers:
             ready: list[AnyNode] = []
             for key in layer:
@@ -160,8 +172,14 @@ class SubgraphRunner:
                 if nr is not None and nr.status == "SUCCEEDED" and nr.output is not None:
                     original = key[len(prefix) :] if key.startswith(prefix) else key
                     local_outputs[original] = nr.output
-            # 子图内 transform 对局部变量的写回，同步进 local_vars 供后续层引用
-            local_vars.update({k: v for k, v in local_outputs.items() if k in local_vars})
+            # 子图内 transform/subworkflow 对局部变量的写回，同步进 local_vars
+            # 供后续层引用；新增变量也要合并，不能要求初始变量里已有同名键。
+            for key in layer:
+                if dag.nodes[key].type not in ("transform", "subworkflow"):
+                    continue
+                nr = self._state.nodes.get(key)
+                if nr is not None and nr.status == "SUCCEEDED" and nr.output is not None:
+                    local_vars.update(nr.output)
 
         # 只收成功的 end：子图内也可能有多个 end（分支各自收口），
         # 取第一个定义会把没跑到的那个当成结果。

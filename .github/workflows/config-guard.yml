@@ -190,6 +190,7 @@ jobs:
               ('scripts/gen-seed.py', '-proot'), # 注释里的用法示例
               ('.github/workflows/e2e.yml', '-proot'), # CI 临时容器，跑完即毁
               ('e2e/conftest.py', 'agentflow123'), # 演示账号口令，README 公开
+              ('workflow-service/src/main/java/com/agentflow/workflow/auth/AuthController.java', 'agentflow123'), # 本地演示默认口令，与 seed 同源；生产由 AF_DEMO_PASSWORD 注入
               ('scripts/check_migrations_idempotent.py', 'afidem'),# 一次性临时测试库口令
               ('.github/workflows/config-guard.yml', '-proot'), # 本豁免清单自身的字面量
           ]

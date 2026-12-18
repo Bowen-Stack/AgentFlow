@@ -48,6 +48,16 @@ async def test_release_deletes_own_lease(fake_redis) -> None:
     assert await fake_redis.get("af:lease:e4") is None
 
 
+async def test_fencing_epoch_increases_across_owners(fake_redis) -> None:
+    old = Lease(fake_redis, "af:lease:epoch", ttl_ms=1000, owner="worker-a")
+    assert await old.acquire()
+    await old.release()
+    new = Lease(fake_redis, "af:lease:epoch", ttl_ms=1000, owner="worker-b")
+    assert await new.acquire()
+    assert new.fencing_token > old.fencing_token
+    assert await fake_redis.ttl("af:lease:epoch:epoch") == -1
+
+
 class _HangingRedis:
     """模拟 Redis TCP 半开：调用既不返回也不抛（故障形态）。"""
 

@@ -42,6 +42,21 @@ wait_container_success agentflow-flyway
 wait_container_success agentflow-grants
 
 echo '==> [2.6/5] 应用种子数据（幂等）'
+# 演示口令：未显式设置时生成随机口令（启动结束打印）；种子按当前口令重新生成。
+# 全容器模式允许宿主机没有 Python/bcrypt：回退静态种子的默认演示口令并提示。
+SEED_PY="$ROOT/engine-api/.venv/Scripts/python.exe"
+[ -x "$SEED_PY" ] || SEED_PY="$ROOT/engine-api/.venv/bin/python"
+[ -x "$SEED_PY" ] || SEED_PY=python3
+if "$SEED_PY" -c 'import bcrypt' >/dev/null 2>&1; then
+  export AF_DEMO_PASSWORD="${AF_DEMO_PASSWORD:-$("$SEED_PY" -c 'import secrets; print(secrets.token_hex(8))')}"
+  AF_DEMO_PASSWORD="$AF_DEMO_PASSWORD" "$SEED_PY" "$ROOT/scripts/gen-seed.py"
+elif [ -n "${AF_DEMO_PASSWORD:-}" ]; then
+  echo '已设置 AF_DEMO_PASSWORD 但宿主机缺少 Python/bcrypt，无法生成匹配的种子' >&2
+  exit 1
+else
+  export AF_DEMO_PASSWORD='agentflow123'
+  echo '    （宿主机无 Python/bcrypt：使用静态种子默认演示口令 agentflow123，仅限本地）'
+fi
 # 从 MySQL 容器自身读取 Compose 注入的 root 口令，不在宿主命令行暴露真实密码。
 docker exec -i agentflow-mysql sh -c \
   'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --default-character-set=utf8mb4 -uroot agentflow' \
@@ -54,6 +69,7 @@ if [ "${AF_CONTAINERS:-0}" != "1" ]; then
   (cd "$ROOT" && mvn -q -DskipTests -Dcheckstyle.skip package)
 fi
 
+export AF_ENV="${AF_ENV:-dev}"
 export AF_INTERNAL_TOKEN="${AF_INTERNAL_TOKEN:-dev-internal-token}"
 export AF_JWT_SECRET="${AF_JWT_SECRET:-dev-only-secret-key-0123456789abcdef}"
 # 本地走明文 HTTP，refresh Cookie 不能带 Secure，否则浏览器不回传
@@ -176,4 +192,5 @@ echo '==> 等待全部服务就绪'
 wait_all_services 'http://127.0.0.1:5174'
 
 echo ''
-echo 'AgentFlow 已启动：http://127.0.0.1:5174  (admin@agentflow.dev / agentflow123)'
+echo "AgentFlow 已启动：http://127.0.0.1:5174  (admin@agentflow.dev / $AF_DEMO_PASSWORD)"
+echo '演示口令为本次启动生成/注入的 AF_DEMO_PASSWORD；e2e 需携带同一环境变量。'

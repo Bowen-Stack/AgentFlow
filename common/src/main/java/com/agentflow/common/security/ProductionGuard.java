@@ -1,18 +1,21 @@
 package com.agentflow.common.security;
 
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
  * 生产环境配置守护（fail-fast）。
  *
- * <p>本地开发与单元测试无需任何设置，保证演示与测试可运行；但「未显式声明」不等于
- * 「可以裸奔」。以下任一信号出现即进入守护模式：
+ * <p>默认按生产对待：本地开发与单元测试必须显式设置 {@code AF_ENV=dev}（或
+ * local/test/development）才能使用仓库内演示配置。「没有声明环境」不再等价于
+ * 「可以裸奔」。判定优先级（强信号优先）：
  * <ol>
- * <li>{@code AF_PRODUCTION=true} 环境变量；</li>
- * <li>{@code -Dagentflow.production=true} JVM 参数；</li>
- * <li>{@code AF_ENV} 为 {@code production} / {@code prod} / {@code staging}；</li>
- * <li>{@code SPRING_PROFILES_ACTIVE} 含 {@code prod}（Spring 部署的通行约定）。</li>
+ * <li>{@code AF_PRODUCTION=true} 或 {@code -Dagentflow.production=true} 强制守护，
+ *     即使 {@code AF_ENV=dev} 也不豁免——生产环境里残留的 dev 标记不能关掉守护；</li>
+ * <li>{@code AF_ENV=dev/local/test/development} 显式豁免；</li>
+ * <li>{@code AF_ENV=production/prod/staging} 或 active profiles 含 prod；</li>
+ * <li>以上均未配置时仍开启守护（fail-closed）。</li>
  * </ol>
  *
  * <p>进入守护后，任何仍在使用仓库内 dev 默认值的敏感配置都会在启动期直接拒绝启动，
@@ -32,7 +35,8 @@ public final class ProductionGuard {
             "dev-only-secret-key-0123456789abcdef",
             "ZGV2LW9ubHktY3JlZC1tYXN0ZXIta2V5LTMyYnl0ZXM=");
 
-    /** 明确表示非生产的取值：出现时即使其他信号命中也不守护（便于本地以 prod profile 调试）。 */
+    /** 明确表示非生产的取值：出现时豁免弱信号（便于本地以 prod profile 调试）；
+     *  但显式 AF_PRODUCTION=true 是更强的生产声明，不被 dev 标记覆盖。 */
     private static final Set<String> DEV_MARKERS = Set.of("dev", "local", "test", "development");
 
     private ProductionGuard() {
@@ -40,17 +44,23 @@ public final class ProductionGuard {
 
     /** 是否处于生产守护模式。 */
     public static boolean productionEnabled() {
-        String envName = System.getenv(ENV_NAME);
-        if (envName != null && DEV_MARKERS.contains(envName.trim().toLowerCase(Locale.ROOT))) {
-            return false;
-        }
+        return productionEnabled(System.getenv(), System.getProperty(SYS_FLAG));
+    }
 
-        String flag = System.getenv(ENV_FLAG);
+    /** 可测试的纯判定入口；生产代码只通过上面的环境变量入口调用。 */
+    static boolean productionEnabled(Map<String, String> env, String systemFlag) {
+        // 显式生产声明最先判定：AF_ENV=dev 残留在生产环境里也不能关掉守护。
+        String flag = env.get(ENV_FLAG);
         if (flag == null || flag.isBlank()) {
-            flag = System.getProperty(SYS_FLAG);
+            flag = systemFlag;
         }
         if (Boolean.parseBoolean(flag)) {
             return true;
+        }
+
+        String envName = env.get(ENV_NAME);
+        if (envName != null && DEV_MARKERS.contains(envName.trim().toLowerCase(Locale.ROOT))) {
+            return false;
         }
 
         if (envName != null) {
@@ -61,7 +71,7 @@ public final class ProductionGuard {
             }
         }
 
-        String profiles = System.getenv("SPRING_PROFILES_ACTIVE");
+        String profiles = env.get("SPRING_PROFILES_ACTIVE");
         if (profiles != null) {
             for (String profile : profiles.split(",")) {
                 if (profile.trim().toLowerCase(Locale.ROOT).startsWith("prod")) {
@@ -69,7 +79,8 @@ public final class ProductionGuard {
                 }
             }
         }
-        return false;
+        // 未声明环境时按生产处理；只有上面的 DEV_MARKERS 是显式豁免。
+        return true;
     }
 
     /** 生产环境下拒绝 dev 默认值 / 空值；非生产环境直接放行。 */

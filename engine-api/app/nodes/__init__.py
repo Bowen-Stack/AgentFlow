@@ -42,6 +42,7 @@ def build_executors(
     rerank_timeout_s: float = 5.0,
     rerank_candidate_factor: int = 3,
     inline_embed_limit: int = 32,
+    agent_schema_fail_open: bool = False,
 ) -> dict[str, NodeExecutor]:
     """connector_gateway=(gateway_base, internal_token) 时启用真实连接器与模型连接；
     knowledge_gateway 同源，启用文档检索节点。两者缺省时对应节点给出明确错误而非静默回落。
@@ -85,6 +86,7 @@ def build_executors(
             connector_llms,
             connectors,
             memory=RedisConversationMemory(redis),
+            schema_fail_open=agent_schema_fail_open,
         ),
         "condition": ConditionExecutor(),
         "transform": TransformExecutor(),

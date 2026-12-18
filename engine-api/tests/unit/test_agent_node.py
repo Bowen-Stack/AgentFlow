@@ -485,6 +485,32 @@ async def test_agent_same_tool_called_twice_gets_distinct_operation_ids() -> Non
 
 
 @pytest.mark.asyncio
+async def test_agent_same_args_at_different_indexes_have_distinct_stable_keys() -> None:
+    provider = _ScriptedProvider(
+        [
+            (
+                "",
+                [
+                    _tool_call("get_weather", {"city": "北京"}, "c1"),
+                    _tool_call("get_weather", {"city": "北京"}, "c2"),
+                ],
+            ),
+            ("两次独立查询", []),
+        ]
+    )
+    connector = _FakeConnector("conn-weather")
+    emitted: list[tuple[str, dict[str, Any]]] = []
+    await _executor(provider, connector).execute(_make_node(memory_key=None), _ctx(emitted))
+
+    intended = _events(emitted, "SideEffectIntended")
+    assert len(intended) == 2
+    assert intended[0]["operationId"] != intended[1]["operationId"]
+    assert intended[0]["idempotencyKey"] != intended[1]["idempotencyKey"]
+    assert intended[0]["fingerprint"] == intended[1]["fingerprint"]
+    assert len(connector.invocations) == 2
+
+
+@pytest.mark.asyncio
 async def test_agent_memory_is_isolated_per_space() -> None:
     memory = InMemoryConversationMemory()
     provider = _ScriptedProvider([("回答 A", []), ("回答 B", [])])
@@ -583,8 +609,11 @@ def test_compiled_validator_ignores_invalid_and_non_object_schemas() -> None:
 def test_schema_error_handles_empty_uncompilable_and_unserialisable_schemas() -> None:
     assert _schema_error(None, {}) is None
     assert _schema_error({}, {}) is None
-    assert _schema_error({"type": "string"}, {}) is None
-    assert _schema_error({1: "a", "b": 2, "type": "object"}, {}) is None
+    # 非法 schema 默认 fail-closed；仅迁移开关显式打开时才保留旧 fail-open 行为。
+    assert _schema_error({"type": "string"}, {}) == "invalid parametersSchema"
+    assert _schema_error({1: "a", "b": 2, "type": "object"}, {}) == "invalid parametersSchema"
+    assert _schema_error({"type": "string"}, {}, fail_open=True) is None
+    assert _schema_error({1: "a", "b": 2}, {}, fail_open=True) is None
     assert _schema_error({"type": "object", "required": ["city"]}, {"city": "上海"}) is None
     assert (
         _schema_error({"type": "object", "required": ["city"]}, {})

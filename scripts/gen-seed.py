@@ -2,15 +2,27 @@
 
 演示 DSL 的 canonical 串与 checksum 必须与服务端落库时一致（sha256 of 排序紧凑 JSON），
 否则发布校验与重放会判“版本被篡改”。JSON 里的反斜杠、单引号在这里统一转义，避免手写 SQL 出错。
+
+演示口令：读 AF_DEMO_PASSWORD（start-dev 未显式设置时生成随机口令并打印）。
+未设置时回退 agentflow123，仅用于直接注入静态 seed-demo.sql 的本地演示场景。
 """
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+
+import bcrypt
 
 ROOT = Path(__file__).resolve().parent.parent
 BS = chr(92) # 反斜杠
 SQ = chr(39) # 单引号
+
+DEMO_PASSWORD = os.environ.get("AF_DEMO_PASSWORD", "").strip() or "agentflow123"
+# 与 Java BCryptPasswordEncoder 兼容的 $2b$ 前缀、cost 12；每次生成新盐。
+DEMO_HASH = bcrypt.hashpw(
+    DEMO_PASSWORD.encode("utf-8"), bcrypt.gensalt(rounds=12, prefix=b"2b")
+).decode("ascii")
 
 
 def sql_literal(meta: dict) -> tuple[str, str]:
@@ -35,9 +47,13 @@ DEMOS = [
     ),
 ]
 
-header = """-- 演示种子（P0 验收）：1 Org + 2 Space + 4 用户（密码统一 agentflow123，仅本地演示）
--- 通过 scripts/start-dev.* 或 docker exec -i agentflow-mysql mysql --default-character-set=utf8mb4 -uroot -proot agentflow < seed-demo.sql 注入
--- 幂等：可重复执行。
+header = f"""-- 演示种子（P0 验收）：1 Org + 2 Space + 4 用户（演示口令见 AF_DEMO_PASSWORD，仅本地演示）
+-- 通过 scripts/start-dev.* 注入，或：docker exec -i agentflow-mysql mysql \\
+-- --default-character-set=utf8mb4 -u"$AF_MYSQL_ROOT_USER" -p"$AF_MYSQL_ROOT_PASSWORD" agentflow < seed-demo.sql
+-- 注意：上例中的 root 账号/密码由环境变量注入，仓库内不含可被直接利用的明文 root 口令。
+-- 演示口令默认 agentflow123 仅用于本地验收；start-dev 会生成随机口令并打印，
+-- 生产环境由 AF_DEMO_ACCOUNTS=false（默认）关闭演示账号。
+-- 幂等：可重复执行；重复执行会把演示口令刷新为本次生成值（保证打印的口令可登录）。
 
 INSERT IGNORE INTO tenant (id, name, type, parent_id) VALUES
   ('t-org-demo', 'Demo Org', 'ORG', NULL),
@@ -49,13 +65,14 @@ INSERT IGNORE INTO tenant (id, name, type, parent_id) VALUES
 UPDATE tenant SET parent_id = 't-team-core'
   WHERE id = 't-space-a' AND parent_id = 't-org-demo';
 
--- bcrypt("agentflow123", cost 12)
-INSERT IGNORE INTO app_user (id, email, password_hash, display_name, platform_role) VALUES
-  ('u-admin', 'admin@agentflow.dev', '$2b$12$L/O9.uhIGyula1GE4bDm1.d94fbkK6ALxdCVE2VGmTNKSMAZLrFOG', 'Demo Admin', 'ADMIN'),
-  ('u-editor', 'editor@agentflow.dev', '$2b$12$L/O9.uhIGyula1GE4bDm1.d94fbkK6ALxdCVE2VGmTNKSMAZLrFOG', 'Demo Editor', 'USER'),
-  ('u-viewer', 'viewer@agentflow.dev', '$2b$12$L/O9.uhIGyula1GE4bDm1.d94fbkK6ALxdCVE2VGmTNKSMAZLrFOG', 'Demo Viewer', 'USER'),
-  ('u-beta', 'beta@agentflow.dev', '$2b$12$L/O9.uhIGyula1GE4bDm1.d94fbkK6ALxdCVE2VGmTNKSMAZLrFOG', 'Beta Editor', 'USER'),
-  ('u-orgadm', 'orgadmin@agentflow.dev', '$2b$12$L/O9.uhIGyula1GE4bDm1.d94fbkK6ALxdCVE2VGmTNKSMAZLrFOG', 'Org Admin', 'USER');
+-- bcrypt(AF_DEMO_PASSWORD 或 agentflow123, cost 12)
+INSERT INTO app_user (id, email, password_hash, display_name, platform_role) VALUES
+  ('u-admin', 'admin@agentflow.dev', '{DEMO_HASH}', 'Demo Admin', 'ADMIN'),
+  ('u-editor', 'editor@agentflow.dev', '{DEMO_HASH}', 'Demo Editor', 'USER'),
+  ('u-viewer', 'viewer@agentflow.dev', '{DEMO_HASH}', 'Demo Viewer', 'USER'),
+  ('u-beta', 'beta@agentflow.dev', '{DEMO_HASH}', 'Beta Editor', 'USER'),
+  ('u-orgadm', 'orgadmin@agentflow.dev', '{DEMO_HASH}', 'Org Admin', 'USER')
+ON DUPLICATE KEY UPDATE password_hash = VALUES(password_hash);
 
 -- 三级继承验证：u-orgadm 只在 ORG 上是 ADMIN，可继承进入 Core Team 与 Space Alpha/Beta
 INSERT IGNORE INTO tenant_member (tenant_id, user_id, role, inherited) VALUES

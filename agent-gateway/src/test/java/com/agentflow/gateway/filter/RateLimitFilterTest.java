@@ -115,4 +115,65 @@ class RateLimitFilterTest {
         assertEquals(200, response.getStatus());
         assertNull(response.getHeader("Retry-After"));
     }
+
+    // ---- X-Forwarded-For 首跳（可信反代开关）----
+
+    /** 按 key 独立计数：验证不同来源各自拥有额度，而不是共享一个全局计数。 */
+    private java.util.Map<String, AtomicLong> stubPerKeyCounters() {
+        var counters = new java.util.concurrent.ConcurrentHashMap<String, AtomicLong>();
+        when(redis.execute(any(), anyList(), any())).thenAnswer(inv -> {
+            java.util.List<String> keys = inv.getArgument(1);
+            return counters.computeIfAbsent(keys.get(0), k -> new AtomicLong())
+                    .incrementAndGet();
+        });
+        return counters;
+    }
+
+    private static MockHttpServletResponse runWithXff(RateLimitFilter filter, String xff)
+            throws Exception {
+        var request = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+        request.setRemoteAddr("10.0.0.7"); // 反代地址
+        if (xff != null) {
+            request.addHeader("X-Forwarded-For", xff);
+        }
+        var response = new MockHttpServletResponse();
+        filter.doFilter(request, response,
+                (req, res) -> ((MockHttpServletResponse) res).setStatus(200));
+        return response;
+    }
+
+    @Test
+    void trustedProxyUsesFirstXffHopAsLoginSubject() throws Exception {
+        var counters = stubPerKeyCounters();
+        var filter = new RateLimitFilter(redis, 20, 1);
+        org.springframework.test.util.ReflectionTestUtils
+                .setField(filter, "trustForwardedFor", true);
+
+        assertEquals(200, runWithXff(filter, "203.0.113.9, 10.0.0.7").getStatus());
+        // 首跳用尽额度后，同首跳拒绝；另一客户端（另一首跳）不受牵连。
+        assertEquals(429, runWithXff(filter, "203.0.113.9, 10.0.0.7").getStatus());
+        assertEquals(200, runWithXff(filter, "203.0.113.10, 10.0.0.7").getStatus());
+        assertTrue(counters.keySet().stream().anyMatch(k -> k.contains("ip:203.0.113.9")));
+        assertTrue(counters.keySet().stream().noneMatch(k -> k.contains("ip:10.0.0.7")));
+    }
+
+    @Test
+    void withoutTrustToggleXffIsIgnored() throws Exception {
+        var counters = stubPerKeyCounters();
+        var filter = new RateLimitFilter(redis, 20, 1);
+
+        // 默认关闭：伪造的 XFF 不改变计数主体，仍是 TCP 对端地址。
+        assertEquals(200, runWithXff(filter, "203.0.113.9").getStatus());
+        assertEquals(429, runWithXff(filter, "203.0.113.10").getStatus());
+        assertTrue(counters.keySet().stream().allMatch(k -> k.contains("ip:10.0.0.7")));
+    }
+
+    @Test
+    void blankXffFallsBackToRemoteAddr() throws Exception {
+        stubPerKeyCounters();
+        var filter = new RateLimitFilter(redis, 20, 1);
+        org.springframework.test.util.ReflectionTestUtils
+                .setField(filter, "trustForwardedFor", true);
+        assertEquals(200, runWithXff(filter, " , ").getStatus());
+    }
 }

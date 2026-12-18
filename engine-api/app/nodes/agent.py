@@ -29,12 +29,11 @@ from ..commands.base import (
     CommandResult,
     IdempotencyCapability,
     digest_of,
-    idempotency_key,
     make_call_id,
     make_fingerprint,
     make_operation_id,
 )
-from ..commands.idempotency import recovery_decision
+from ..commands.idempotency import idempotency_key_from_op, recovery_decision
 from ..commands.providers.model_capabilities import (
     REASONING_MIN_OUTPUT_TOKENS,
     is_reasoning_model,
@@ -83,18 +82,20 @@ def _compiled_validator(schema_json: str) -> jsonschema.Draft202012Validator | N
     return jsonschema.Draft202012Validator(schema)
 
 
-def _schema_error(schema: dict[str, Any] | None, args: dict[str, Any]) -> str | None:
-    """Validate model-produced tool arguments against the DSL-declared parametersSchema."""
+def _schema_error(
+    schema: dict[str, Any] | None, args: dict[str, Any], *, fail_open: bool = False
+) -> str | None:
+    """校验模型工具参数；schema 非法默认拒绝，避免把声明错误 silently 当成无约束。"""
 
     if not schema:
         return None
     try:
         key = json.dumps(schema, sort_keys=True, ensure_ascii=False, default=str)
     except (TypeError, ValueError):
-        return None
+        return "invalid parametersSchema" if not fail_open else None
     validator = _compiled_validator(key)
     if validator is None:
-        return None
+        return "invalid parametersSchema" if not fail_open else None
     error = next(iter(validator.iter_errors(args)), None)
     if error is None:
         return None
@@ -111,11 +112,13 @@ class AgentExecutor:
         connector_llms: Any | None = None,
         connectors: ConnectorRegistry | None = None,
         memory: ConversationMemory | None = None,
+        schema_fail_open: bool = False,
     ) -> None:
         self._providers = providers
         self._connector_llms = connector_llms
         self._connectors = connectors
         self._memory = memory
+        self._schema_fail_open = schema_fail_open
 
     def _provider_for(self, cfg: Any, authorized: frozenset[str]) -> Any:
         if cfg.connection_id:
@@ -491,7 +494,7 @@ class AgentExecutor:
                     ensure_ascii=False,
                 ),
             )
-        schema_error = _schema_error(spec.parameters_schema, args)
+        schema_error = _schema_error(spec.parameters_schema, args, fail_open=self._schema_fail_open)
         if schema_error is not None:
             # 参数不符合 DSL 声明的 parametersSchema：作为工具错误回灌，不发起外部调用。
             return (
@@ -510,11 +513,13 @@ class AgentExecutor:
             ctx.execution_id, f"{ctx.node_key}:agent:{spec.name}:s{step}:t{index}"
         )
         fingerprint = make_fingerprint(spec.connector_id, spec.operation, args)
-        stable_key = idempotency_key(ctx.execution_id, ctx.node_key, fingerprint)
+        # stableKey 必须与 operationId 同粒度：同一步里同参的两次独立调用
+        # 仍是两个逻辑操作，不能退化成「节点+参数」级去重。
+        stable_key = idempotency_key_from_op(operation_id, fingerprint)
         stage_call_id = (
             f"{make_call_id(ctx.execution_id, ctx.node_key, ctx.attempt)}/s{step}/t{index}"
         )
-        capability = IdempotencyCapability.KEY_BASED
+        capability = IdempotencyCapability(spec.idempotency)
         ledger = ctx.idempotency_ledger
         if ledger is not None:
             ledger.check_no_conflict(operation_id, fingerprint)
