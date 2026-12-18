@@ -1,6 +1,7 @@
 package com.agentflow.workflow.auth;
 
 import com.agentflow.common.api.ApiResponse;
+import com.agentflow.common.security.AccessTokenBlacklist;
 import com.agentflow.common.security.JwtService;
 import com.agentflow.common.security.ProductionGuard;
 import com.agentflow.workflow.security.JwtAuthFilter;
@@ -37,16 +38,24 @@ public class AuthController {
     private final boolean cookieSecure;
     private final long refreshTtlDays;
     private final boolean demoEnabled;
+    private final JwtService jwtService;
+    private final AccessTokenBlacklist blacklist;
 
-    /** 与 db/mysql/init 中的种子账号一致；生产环境不会下发。 */
-    private static final List<DemoAccount> DEMO_ACCOUNTS = List.of(
-            new DemoAccount("admin@agentflow.dev", "agentflow123", "平台管理员", "ADMIN"),
-            new DemoAccount("editor@agentflow.dev", "agentflow123", "空间编辑者", "EDITOR"),
-            new DemoAccount("viewer@agentflow.dev", "agentflow123", "只读成员", "VIEWER"));
+    /** 与 db/mysql/init 中的种子账号一致；生产环境不会下发。口令与种子同源（AF_DEMO_PASSWORD）。 */
+    private static List<DemoAccount> demoAccounts() {
+        String password = System.getenv("AF_DEMO_PASSWORD");
+        if (password == null || password.isBlank()) {
+            password = "agentflow123"; // 直接注入静态 seed-demo.sql 的本地演示默认
+        }
+        return List.of(
+                new DemoAccount("admin@agentflow.dev", password, "平台管理员", "ADMIN"),
+                new DemoAccount("editor@agentflow.dev", password, "空间编辑者", "EDITOR"),
+                new DemoAccount("viewer@agentflow.dev", password, "只读成员", "VIEWER"));
+    }
 
     public AuthController(AuthService authService, RefreshTokenService refreshTokenService,
                           UserMapper userMapper, TenantMapper tenantMapper,
-                          JwtService jwtService,
+                          JwtService jwtService, AccessTokenBlacklist blacklist,
                           @org.springframework.beans.factory.annotation.Value(
                                   "${agentflow.jwt.cookie-secure:true}") boolean cookieSecure,
                           @org.springframework.beans.factory.annotation.Value(
@@ -60,6 +69,8 @@ public class AuthController {
         this.cookieSecure = cookieSecure;
         this.refreshTtlDays = refreshTtlDays;
         this.demoEnabled = demoEnabled;
+        this.jwtService = jwtService;
+        this.blacklist = blacklist;
     }
 
     public record LoginRequest(@NotBlank @Size(max = 255) String email,
@@ -93,7 +104,7 @@ public class AuthController {
         if (ProductionGuard.productionEnabled() || !demoEnabled) {
             return ApiResponse.ok(new BootstrapData(false, List.of()));
         }
-        return ApiResponse.ok(new BootstrapData(true, DEMO_ACCOUNTS));
+        return ApiResponse.ok(new BootstrapData(true, demoAccounts()));
     }
 
     @PostMapping("/login")
@@ -132,6 +143,16 @@ public class AuthController {
 
     @PostMapping("/logout")
     public ResponseEntity<Void> logout(HttpServletRequest request) {
+        String authorization = request.getHeader(HttpHeaders.AUTHORIZATION);
+        if (authorization != null && authorization.startsWith("Bearer ")) {
+            try {
+                // refresh 与 access 是两条独立账本：只删 Cookie 并不能阻止泄露的
+                // access token 在剩余 TTL 内继续调用 API。
+                blacklist.revoke(jwtService.verifyClaims(authorization.substring(7)));
+            } catch (io.jsonwebtoken.JwtException | IllegalArgumentException ignored) {
+                // 已经无效/过期的 access token 不影响 logout 的幂等收口。
+            }
+        }
         String raw = readRefreshCookie(request);
         if (raw != null) {
             refreshTokenService.revoke(raw); // 静默：已失效也不报错

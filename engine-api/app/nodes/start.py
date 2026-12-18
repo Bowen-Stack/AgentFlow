@@ -47,6 +47,9 @@ class StartExecutor:
         # 未声明的入参按不可信数据透传（模板中可见但引用检查已在编译期保证一致性）
         for name, value in ctx.variables.items():
             merged.setdefault(name, value)
+        # 校验后的默认值同样属于本次执行的变量真相；只放进节点输出会让
+        # 后续节点仍看到缺失值，崩溃恢复后更会得到不同的模板渲染结果。
+        ctx.variables.update(merged)
         return NodeResult(
             output={"variables": merged},
             input_snapshot={"variables": ctx.variables},

@@ -22,6 +22,10 @@ import org.springframework.stereotype.Component;
  *
  * <p>DEAD 是人工介入的入口，不是终态放弃：运维修好库或解析问题后调
  * {@code POST /api/v1/admin/audit-outbox/dead/{id}/replay} 即可重新投递。
+ *
+ * <p><b>双投窗口</b>：投递成功与 markSent 之间崩溃的行会被租约回收后重投，
+ * 语义是 at-least-once 而非 exactly-once；消费端按事件 id 幂等。默认部署
+ * （MQ 关闭、sink=auto）primary 即直写 audit_event，MQ 开启后才改走 RocketMQ。
  */
 @Component
 public class AuditOutboxRelay {

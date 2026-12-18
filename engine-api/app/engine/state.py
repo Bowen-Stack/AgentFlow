@@ -34,6 +34,8 @@ class ExecutionState:
     error_code: str | None = None
     events_since_checkpoint: int = 0
     lease_lost: bool = False  # 租约丢失标记：置位后禁止再写事件
+    # 仅本轮 writer 的运行时字段，不从历史事件折叠；每次取得租约后重新赋值。
+    fencing_token: int | None = None
     # ExecutionCreated 的落库时间。deadline 必须按「执行创建」而非「本次 worker 启动」
     # 计算，否则崩溃恢复会把总超时窗口重置，长跑流程可被无限续命。
     created_at: datetime | None = None
@@ -65,6 +67,11 @@ class ExecutionState:
             if isinstance(snapshot, dict) and snapshot is not self.variables:
                 self.variables.clear()
                 self.variables.update(snapshot)
+            # 步数与变量同属恢复进度：只复原变量会把 maxSteps 的已用额度清零，
+            # 每次崩溃接管都能重新获得一整份步数预算。
+            steps = event.payload.get("stepsUsed")
+            if isinstance(steps, int) and not isinstance(steps, bool):
+                self.steps_used = steps
         else:
             self.events_since_checkpoint += 1
 

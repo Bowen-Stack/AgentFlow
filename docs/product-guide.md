@@ -8,7 +8,7 @@
 [![release](https://img.shields.io/github/v/release/Bowen-Stack/AgentFlow)](https://github.com/Bowen-Stack/AgentFlow/releases)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-可视化 Agent 工作流编排：画布拖拽编排 DAG（LLM / 工具 / 检索 / 条件 / 循环 / 人工审批），事件溯源执行引擎（崩溃可恢复、按稳定键 `(operationId, fingerprint)` 去重并按能力谱系处理未知结果的外部副作用），全链路治理（租户隔离、预算硬停止、PII 双层脱敏、审计只追加）。定位是**持久执行的工作流引擎，不是自主 Agent 循环框架**。
+可视化 Agent 工作流编排：画布拖拽编排 DAG（LLM / 工具 / 检索 / 条件 / 循环 / 人工审批），事件溯源执行引擎（崩溃可恢复、按稳定键 `(operationId, fingerprint)` 去重并按能力谱系处理未知结果的外部副作用），全链路治理（租户隔离、预算硬停止、PII 双层脱敏、审计只追加）。定位是**持久执行的工作流引擎**：DAG 拓扑由人静态编排，模型不能动态规划节点；`agent` 节点内部则支持有步数上限的模型自主选工具循环。
 
 > ## ⚠️ 关于「检索」节点的真实状态（必读）
 >

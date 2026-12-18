@@ -4,6 +4,9 @@ server:
 spring:
   application:
     name: workflow-service
+  profiles:
+    # 本地默认值只存在于 application-dev.yml；prod 缺任何必填 env 都在解析期失败。
+    default: dev
   servlet:
     multipart:
       # 文档导入（PDF/Office 上传）需要 multipart；只在本服务开启。
@@ -12,21 +15,21 @@ spring:
       max-request-size: 60MB
   datasource:
     # 生产设置 AF_PRODUCTION=true 时必须同时置 AF_MYSQL_USE_TLS=true 并移除 allowPublicKeyRetrieval
-    url: jdbc:mysql://${AF_MYSQL_HOST:127.0.0.1}:${AF_MYSQL_PORT:3307}/agentflow?useSSL=${AF_MYSQL_USE_TLS:false}&requireSSL=${AF_MYSQL_USE_TLS:false}&serverTimezone=UTC&allowPublicKeyRetrieval=${AF_MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL:true}&characterEncoding=UTF-8
-    username: ${AF_MYSQL_USER:root}
-    password: ${AF_MYSQL_PASSWORD:root}
+    url: jdbc:mysql://${AF_MYSQL_HOST}:${AF_MYSQL_PORT}/agentflow?useSSL=${AF_MYSQL_USE_TLS}&requireSSL=${AF_MYSQL_USE_TLS}&serverTimezone=UTC&allowPublicKeyRetrieval=${AF_MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL}&characterEncoding=UTF-8
+    username: ${AF_MYSQL_USER}
+    password: ${AF_MYSQL_PASSWORD}
   flyway:
     enabled: true
     locations: classpath:db/migration
   data:
     redis:
-      url: redis://${AF_REDIS_HOST:127.0.0.1}:${AF_REDIS_PORT:6379}/0
+      url: redis://${AF_REDIS_HOST}:${AF_REDIS_PORT}/0
   jackson:
     default-property-inclusion: non_null
 
 agentflow:
   jwt:
-    secret: ${AF_JWT_SECRET:dev-only-secret-key-0123456789abcdef}
+    secret: ${AF_JWT_SECRET}
     ttl-seconds: ${AF_JWT_TTL_SECONDS:900}
     refresh-ttl-days: ${AF_REFRESH_TTL_DAYS:14}
     bcrypt-strength: ${AF_BCRYPT_STRENGTH:12}
@@ -34,8 +37,8 @@ agentflow:
     # 本地 HTTP 演示由 scripts/start-dev.* 显式设为 false，避免 login 后 Cookie 不回传。
     cookie-secure: ${AF_COOKIE_SECURE:true}
   gateway:
-    base-url: ${AF_GATEWAY_BASE:http://127.0.0.1:8080}
-    internal-token: ${AF_INTERNAL_TOKEN:dev-internal-token}
+    base-url: ${AF_GATEWAY_BASE}
+    internal-token: ${AF_INTERNAL_TOKEN}
   engine:
     # 默认不预置任何 connectorId：真实连接器由 connector-service 目录按空间发现后并入授权集合。
     authorized-connectors: ${AF_AUTHORIZED_CONNECTORS:}
@@ -90,11 +93,24 @@ agentflow:
     report-initial-delay-ms: ${AF_AUDIT_REPORT_INITIAL_DELAY_MS:60000}
     purge-cron: "${AF_AUDIT_PURGE_CRON:0 30 4 * * *}"
   rocketmq:
+    # 默认关闭：审计走 outbox + relay 直写 audit_event（sink=auto 时 MQ 关即直写）。
+    # 开启后 relay 改投 RocketMQ，由 audit-service 消费落库；两条路径都经 outbox，不丢事件。
     enabled: ${AF_MQ_ENABLED:false}
-    namesrv: ${AF_ROCKETMQ_NAMESRV:127.0.0.1:9876}
+    namesrv: ${AF_ROCKETMQ_NAMESRV}
     topic: af-audit-event
     producer-group: af-workflow-producer
 
 logging:
   pattern:
     console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %5p %logger{24} traceId=%mdc{traceId} %msg%n"
+
+# 观测端点：只暴露 health/info/prometheus，其余端点默认不对外开放。
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true

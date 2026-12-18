@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.agentflow.common.security.AccessTokenBlacklist;
 import com.agentflow.common.security.AuthenticatedUser;
 import com.agentflow.common.security.JwtService;
 import com.agentflow.gateway.security.CurrentUserAttributeFilter;
@@ -18,6 +19,7 @@ import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -31,7 +33,9 @@ import org.springframework.web.bind.annotation.RestController;
         classes = GatewaySecurityIntegrationTest.SecurityTestApplication.class,
         properties = {
                 "agentflow.jwt.secret=gateway-test-secret-0123456789abcdef",
-                "agentflow.internal-token=internal-tok"
+                "agentflow.internal-token=internal-tok",
+                // 测试环境无 Redis：关掉其健康指示器，避免 /actuator/health 因依赖 DOWN 返回 503
+                "management.health.redis.enabled=false"
         })
 @AutoConfigureMockMvc
 class GatewaySecurityIntegrationTest {
@@ -67,6 +71,10 @@ class GatewaySecurityIntegrationTest {
 
     @Autowired
     private MockMvc mockMvc;
+
+    /** 吊销账本用替身：集成测试聚焦 Nimbus 校验链接线，Redis 语义由 AccessTokenBlacklistTest 覆盖。 */
+    @MockitoBean
+    private AccessTokenBlacklist blacklist;
 
     private final JwtService jwt = new JwtService(SECRET, 900_000);
 
@@ -127,7 +135,11 @@ class GatewaySecurityIntegrationTest {
 
     @Test
     void nonApiPathIsNotBlocked() throws Exception {
+        // actuator 健康端点走非 API 链放行（引入 actuator 前此路径是 404，
+        // 断言意图不变：安全链不拦非 API 路径）；未知路径仍自然 404。
         mockMvc.perform(get("/actuator/health"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/no-such-non-api-path"))
                 .andExpect(status().isNotFound());
     }
 
@@ -136,5 +148,16 @@ class GatewaySecurityIntegrationTest {
         mockMvc.perform(post("/internal/test/echo"))
                 .andExpect(status().isOk())
                 .andExpect(content().string("internal-ok"));
+    }
+
+    @Test
+    void revokedAccessTokenIsRejectedByNimbusValidatorChain() throws Exception {
+        String token = jwt.issue("user-1", List.of("USER"));
+        String jti = jwt.verifyClaims(token).getId();
+        org.mockito.Mockito.when(blacklist.isRevoked(jti)).thenReturn(true);
+
+        mockMvc.perform(get("/api/v1/test/ping").header("Authorization", "Bearer " + token))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("USR-TOKEN-001"));
     }
 }

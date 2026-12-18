@@ -155,6 +155,25 @@ async def test_json_mode_sends_response_format_and_parses():
     assert '"answer"' in body["messages"][0]["content"]
 
 
+async def test_json_schema_mismatch_is_retryable_and_does_not_expose_response(caplog):
+    provider = _provider(_static(200, _ok_body('{"answer": "not-an-integer"}')))
+    with caplog.at_level(logging.WARNING, logger="app.commands.providers.openai_compatible"):
+        result = await _complete(
+            provider,
+            output_mode="json",
+            output_schema={
+                "type": "object",
+                "properties": {"answer": {"type": "integer"}},
+                "required": ["answer"],
+            },
+        )
+    await provider.aclose()
+    assert result.ok is False
+    assert result.error_code == "LLM-SCHEMA-001"
+    assert result.transient is True
+    assert "not-an-integer" not in caplog.text
+
+
 async def test_json_mode_invalid_json_is_permanent():
     provider = _provider(_static(200, _ok_body("not-json")))
     result = await _complete(provider, output_mode="json")
@@ -270,7 +289,8 @@ async def test_api_key_is_never_logged(caplog):
         await provider.aclose()
     assert result.error_code == "LLM-UPSTREAM-001"
     assert KEY not in caplog.text
-    assert "***" in caplog.text
+    assert "upstream echoed secret" not in caplog.text
+    assert "detail=status=500" in caplog.text
 
 
 def test_production_guard_rejects_plain_http_endpoint(monkeypatch):

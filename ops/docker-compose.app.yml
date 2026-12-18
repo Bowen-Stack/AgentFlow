@@ -47,15 +47,17 @@ x-java-secrets: &java-secrets
   AF_MONTHLY_CALL_LIMIT: ${AF_MONTHLY_CALL_LIMIT:-10000}
   AF_LANGFUSE_BASE_URL: ${AF_LANGFUSE_BASE_URL:-}
   AF_AUDIT_SINK: ${AF_AUDIT_SINK:-}
-  AF_ENV: ${AF_ENV:-}
+  AF_ENV: ${AF_ENV:-dev}
   AF_PRODUCTION: ${AF_PRODUCTION:-}
+  # 演示口令透传给 workflow-service 的登录页 bootstrap；缺省与静态种子一致。
+  AF_DEMO_PASSWORD: ${AF_DEMO_PASSWORD:-}
 
 x-engine-secrets: &engine-secrets
   # 布尔变量不能注入空串：Pydantic 的 bool 解析不接受 ''，会覆盖 config.py 的默认值
   # 直接让 Settings() 校验失败（engine-api 启动即崩）。默认值与 config.py 保持一致。
   AF_LLM_STREAM: ${AF_LLM_STREAM:-false}
   AF_LLM_ALLOW_INSECURE_HTTP: ${AF_LLM_ALLOW_INSECURE_HTTP:-false}
-  AF_ENV: ${AF_ENV:-}
+  AF_ENV: ${AF_ENV:-dev}
   AF_PRODUCTION: ${AF_PRODUCTION:-}
 
 services:

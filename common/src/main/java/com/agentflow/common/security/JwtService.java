@@ -44,15 +44,23 @@ public class JwtService {
     }
 
     /** 验签 + iss/aud/过期校验；失败抛 io.jsonwebtoken.JwtException。 */
-    @SuppressWarnings("unchecked")
     public AuthenticatedUser verify(String token) {
-        Claims claims = Jwts.parser()
+        return authenticatedUser(verifyClaims(token));
+    }
+
+    /** 需要 jti/exp 做吊销或审计时使用同一套验签路径，避免两条校验口径漂移。 */
+    public Claims verifyClaims(String token) {
+        return Jwts.parser()
                 .verifyWith(key)
                 .requireIssuer(ISSUER)
                 .requireAudience(AUDIENCE)
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();
+    }
+
+    @SuppressWarnings("unchecked")
+    public AuthenticatedUser authenticatedUser(Claims claims) {
         Object roles = claims.get("roles");
         List<String> roleList = roles instanceof List<?> list
                 ? list.stream().map(String::valueOf).toList()

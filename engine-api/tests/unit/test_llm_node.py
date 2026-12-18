@@ -8,16 +8,23 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
 from app import errors as app_errors
-from app.commands.base import CommandResult
+from app.commands.base import (
+    CommandResult,
+    idempotency_key,
+    make_fingerprint,
+    make_operation_id,
+)
+from app.commands.idempotency import IdempotencyLedger
 from app.commands.providers.model_capabilities import REASONING_MIN_OUTPUT_TOKENS
 from app.dsl.models import LlmConfig, LlmNode
 from app.errors import PermanentNodeError
-from app.events.types import EventType
+from app.events.types import Event, EventType
 from app.nodes.base import NodeContext, Policy
 from app.nodes.llm import LlmExecutor
 
@@ -208,6 +215,54 @@ async def test_reasoning_raise_is_included_in_budget_reservation() -> None:
     assert budget.requested is not None
     assert budget.requested >= REASONING_MIN_OUTPUT_TOKENS
     assert provider.max_tokens == REASONING_MIN_OUTPUT_TOKENS
+
+
+async def test_reused_llm_result_settles_reserved_budget_without_provider_call() -> None:
+    node = _node("deepseek-chat")
+    eid = uuid.uuid4()
+    op = make_operation_id(eid, "draft")
+    fp = make_fingerprint(
+        "llm",
+        node.config.model,
+        {
+            "prompt": "什么是事件溯源",
+            "system": None,
+            "temperature": node.config.temperature,
+            "outputMode": node.config.output_mode,
+        },
+    )
+    key = idempotency_key(eid, "draft", fp)
+    cached = {"text": "cached", "parsed": None, "tokenUsed": 3}
+    meta = {"operationId": op, "fingerprint": fp, "idempotencyKey": key}
+    ledger = IdempotencyLedger()
+    for etype, payload in (
+        (EventType.SIDE_EFFECT_INTENDED, meta),
+        (EventType.SIDE_EFFECT_COMPLETED, {**meta, "result": cached}),
+    ):
+        ledger.apply(
+            Event(
+                seq=1,
+                execution_id=eid,
+                event_type=etype,
+                node_key="draft",
+                payload=payload,
+                aggregate_version=1,
+                created_at=datetime.now(UTC),
+            )
+        )
+
+    provider = _CapturingProvider("deepseek-chat")
+    budget = _RecordingBudget()
+    ctx = _ctx([])
+    ctx.execution_id = eid
+    ctx.policy = Policy(token_budget=10_000)
+    ctx.budget = budget  # type: ignore[assignment]
+    ctx.idempotency_ledger = ledger
+    result = await LlmExecutor({"openai-compatible": provider}).execute(node, ctx)
+
+    assert result.output["text"] == "cached"
+    assert provider.max_tokens is None
+    assert budget.settled == [(budget.requested, 0)]
 
 
 class _RaisingProvider:

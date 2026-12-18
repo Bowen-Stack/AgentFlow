@@ -15,6 +15,11 @@ import org.apache.ibatis.annotations.Update;
  * <p>业务线程只做一次本地 INSERT，投递交给 {@link AuditOutboxRelay}。失败不改变 status
  * （仍是 PENDING），只推后 next_attempt_at；连续失败到阈值后迁入 DEAD 隔离区，
  * 原始载荷完整保留，管理端可重放——不存在「放弃投递」，只是换成人工介入。
+ *
+ * <p><b>双投窗口（at-least-once）</b>：{@code deliver()} 成功与 {@code markSent()} 落库
+ * 之间崩溃时，行仍停在 PROCESSING，租约到期后被 {@code reclaimExpired} 退回 PENDING
+ * 并再次投递——同一事件可能被消费端收到两次。这是刻意取舍：先投递后标记保证「不丢」，
+ * 代价是极小窗口的重复；消费端（audit-service）按事件 id 幂等去重兜底。
  */
 @Mapper
 public interface AuditOutboxMapper {

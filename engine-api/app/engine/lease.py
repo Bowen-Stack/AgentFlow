@@ -29,9 +29,16 @@ class Lease:
         self.key = key
         self.ttl_ms = ttl_ms
         self.owner = owner
+        self.fencing_token: int | None = None
 
     async def acquire(self) -> bool:
-        return bool(await self._r.set(self.key, self.owner, px=self.ttl_ms, nx=True))
+        acquired = bool(await self._r.set(self.key, self.owner, px=self.ttl_ms, nx=True))
+        if not acquired:
+            return False
+        # epoch 键不过期：事件库可能远比 Redis 租约长寿，若 epoch 过期后从 1
+        # 重来，新接管者反而会被事件库当成旧 writer 永久拒绝。
+        self.fencing_token = int(await self._r.incr(f"{self.key}:epoch"))
+        return True
 
     async def renew(self) -> bool:
         """仅当租约仍属于我时续期；owner 被改或冲突耗尽都返回 False。"""

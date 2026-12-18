@@ -20,6 +20,15 @@
             <artifactId>common</artifactId>
             <version>0.6.2</version>
         </dependency>
+        <!-- 观测端点（health/info/prometheus）；版本由 Boot BOM 管理，不显式写版本号 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
         <!-- OpenAPI 生成物由 scripts/dump-openapi-java.py 抓取并入库，CI 比对漂移 -->
         <dependency>
             <groupId>org.springdoc</groupId>

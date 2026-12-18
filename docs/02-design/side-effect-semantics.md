@@ -26,9 +26,11 @@ attemptId / callId   = attempt 级诊断标识，绝不再用于去重
 只有落库成功才允许发出调用。保证「已发生的外部调用都有稳定意图记录」。
 
 **③ 持久化幂等状态机**：`INTENDED → IN_PROGRESS → COMPLETED(resultRef) / UNKNOWN`。
-`COMPLETED` 有结果直接复用，不重放；`UNKNOWN` 禁止盲目重放——优先走连接器结果查询，
-不支持则 `NEEDS_RECONCILIATION` 转人工。DB 唯一约束 `(operation_id, fingerprint)` 是最终去重闸门，
-Redis 只做加速与并发互斥；Redis 全丢时退化为「DB 唯一约束 + UNKNOWN 保守处理」，绝不静默放行。
+`COMPLETED` 有结果直接复用，不重放；`UNKNOWN` 禁止盲目重放——按能力声明选择稳定键重放、
+查询或 `NEEDS_RECONCILIATION` 转人工。PG `side_effect_ledger` 的唯一约束
+`(operation_id, fingerprint)` 登记首次意图，MySQL connector 账本继续承担调用侧去重；
+Redis 只做加速与并发互斥。需要特别注意：**当前 QUERY_FIRST 没有独立 resultQuery 协议**，
+只完成重放前账本检查并沿用稳定键调用，不能宣称「先远端查询、未命中绝不执行」。
 
 **④ 能力声明分流恢复策略**，`tool.idempotency ∈ {IDEMPOTENT, KEY_BASED, QUERYABLE, NONE}`：
 
@@ -36,7 +38,7 @@ Redis 只做加速与并发互斥；Redis 全丢时退化为「DB 唯一约束 +
 |---|---|---|
 | `IDEMPOTENT`（纯读/天然幂等） | 可安全重放 | 限定范围内效果只发生一次 |
 | `KEY_BASED`（幂等键/唯一约束） | 用稳定键重放 | 限定范围内效果只发生一次 |
-| `QUERYABLE`（可按键查结果） | 先查询再决定 | 误判窗口可收敛，可对账 |
+| `QUERYABLE`（可按键查结果） | 当前先检查事件账本，再以稳定键调用；命中时返回首次结果 | 稳定键命中可对账；**独立 resultQuery 尚未实现，未命中仍可能执行** |
 | `NONE`（非幂等且不可查不可补偿） | `UNKNOWN` 即 `HALT` | **诚实保留结果未知，不承诺任何保证** |
 
 **⑤ 投影一致性**：完成事件落库与投影更新之间崩溃，靠事件折叠重建状态，不触发外部重调用。

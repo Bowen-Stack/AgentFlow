@@ -24,7 +24,7 @@ from ..errors import (
 )
 from ..events.log import EventLog
 from ..events.store import EventStore
-from ..events.types import EventType
+from ..events.types import TERMINAL_EVENTS, EventType
 from ..nodes.base import Policy
 from ..nodes.registry import NodeExecutor
 from ..observability.metrics import BUDGET_STOP_TOTAL, NODE_FAILED_TOTAL
@@ -98,13 +98,22 @@ class Scheduler:
         payload: dict[str, Any],
     ):
         ev = await self._event_log.append(
-            execution_id, event_type, payload, node_key=node_key, apply=state.apply
+            execution_id,
+            event_type,
+            payload,
+            node_key=node_key,
+            fencing_token=state.fencing_token,
+            apply=state.apply,
         )
-        if state.events_since_checkpoint >= self._settings.checkpoint_interval:
+        if (
+            EventType(event_type) not in TERMINAL_EVENTS
+            and state.events_since_checkpoint >= self._settings.checkpoint_interval
+        ):
             await self._event_log.append(
                 execution_id,
                 EventType.CHECKPOINT_CREATED,
                 checkpoint_payload(state),
+                fencing_token=state.fencing_token,
                 apply=state.apply,
             )
             await self._budget.reconcile(execution_id, state.token_used)
@@ -200,6 +209,7 @@ class Scheduler:
         space_id: str = "",
     ) -> str:
         dag = compile_dag(dsl)
+        state.fencing_token = getattr(lease, "fencing_token", None)
         started_mono = time.monotonic()
         # 恢复扫描可能捞到「仍在等审批」的执行：有 SUSPENDED 节点就不要再跑，
         # 否则会重复落 GateSuspended（裁决回调才是唯一续跑入口）。

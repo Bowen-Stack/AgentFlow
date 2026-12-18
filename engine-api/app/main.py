@@ -103,6 +103,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             reranker=OpenAIRerankProvider.from_settings(settings),
             rerank_timeout_s=settings.rerank_timeout_ms / 1000.0,
             rerank_candidate_factor=settings.rerank_candidate_factor,
+            agent_schema_fail_open=settings.agent_schema_fail_open,
         )
         dispatcher = Dispatcher(settings, store, event_log, redis, executors, budget)
         app.state.settings = settings

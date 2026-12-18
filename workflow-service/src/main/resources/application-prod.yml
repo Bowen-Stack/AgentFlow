@@ -1,0 +1,22 @@
+# 生产必填项一律不写默认值；缺失时由 Spring 占位解析直接拒绝启动。
+spring:
+  datasource:
+    url: jdbc:mysql://${AF_MYSQL_HOST}:${AF_MYSQL_PORT}/agentflow?useSSL=${AF_MYSQL_USE_TLS}&requireSSL=${AF_MYSQL_USE_TLS}&serverTimezone=UTC&allowPublicKeyRetrieval=${AF_MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL}&characterEncoding=UTF-8
+    username: ${AF_MYSQL_USER}
+    password: ${AF_MYSQL_PASSWORD}
+  data:
+    redis:
+      url: redis://${AF_REDIS_HOST}:${AF_REDIS_PORT}/0
+
+agentflow:
+  jwt:
+    secret: ${AF_JWT_SECRET}
+    cookie-secure: true
+  gateway:
+    base-url: ${AF_GATEWAY_BASE}
+    internal-token: ${AF_INTERNAL_TOKEN}
+  demo:
+    enabled: false
+  rocketmq:
+    enabled: ${AF_MQ_ENABLED}
+    namesrv: ${AF_ROCKETMQ_NAMESRV}

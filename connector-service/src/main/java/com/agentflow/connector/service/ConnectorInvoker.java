@@ -83,6 +83,8 @@ public class ConnectorInvoker {
     private final TenantHierarchyResolver resolver;
     /** DB 持久化幂等账本。Redis 只做加速；本账本才是最终去重闸门。 */
     private final SideEffectLedger ledger;
+    /** 出网响应体读取器：专用有界池，避免阻塞读饿死 commonPool。 */
+    private final BoundedBodyReader bodyReader;
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(CONNECT_TIMEOUT)
             .followRedirects(HttpClient.Redirect.NEVER) // 重定向可绕过白名单，一律不跟
@@ -95,16 +97,25 @@ public class ConnectorInvoker {
         this(repo, cipher, redis, sandbox, treePort, new NoOpSideEffectLedger());
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
+    /** 兼容旧装配：未注入读取器时用共享专用池（仍不是 commonPool）。 */
     public ConnectorInvoker(ConnectorRepository repo, CredentialCipher cipher,
                             StringRedisTemplate redis, SandboxPolicy sandbox,
                             TenantTreePort treePort, SideEffectLedger ledger) {
+        this(repo, cipher, redis, sandbox, treePort, ledger, BoundedBodyReader.shared());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ConnectorInvoker(ConnectorRepository repo, CredentialCipher cipher,
+                            StringRedisTemplate redis, SandboxPolicy sandbox,
+                            TenantTreePort treePort, SideEffectLedger ledger,
+                            BoundedBodyReader bodyReader) {
         this.repo = repo;
         this.cipher = cipher;
         this.redis = redis;
         this.sandbox = sandbox;
         this.resolver = new TenantHierarchyResolver(treePort);
         this.ledger = ledger == null ? new NoOpSideEffectLedger() : ledger;
+        this.bodyReader = bodyReader;
     }
 
     public record InvokeCommand(String tenantId, String connectorId, String callId,
@@ -210,7 +221,7 @@ public class ConnectorInvoker {
                     return ProbeResult.failure(response.statusCode() >= 500
                             || response.statusCode() == 429 ? "CONN-HTTP-5XX" : "CONN-HTTP-4XX");
                 }
-                byte[] body = BoundedBodyReader.read(stream, MAX_RESPONSE_BYTES,
+                byte[] body = bodyReader.readBody(stream, MAX_RESPONSE_BYTES,
                         Duration.ofMillis(Math.max(timeoutMs, 1_000)));
                 if (body == null) {
                     return ProbeResult.failure("CONN-RESPONSE-TOO_LARGE");
@@ -628,7 +639,7 @@ public class ConnectorInvoker {
                             Duration.ofMillis(remainingMs), effective);
                 }
             } else {
-                byte[] bytes = BoundedBodyReader.read(stream, MAX_RESPONSE_BYTES,
+                byte[] bytes = bodyReader.readBody(stream, MAX_RESPONSE_BYTES,
                         Duration.ofMillis(remainingMs));
                 if (bytes == null) {
                     throw new McpProtocol.McpException("CONN-RESPONSE-TOO_LARGE", false);
@@ -903,7 +914,7 @@ public class ConnectorInvoker {
                             transientError ? "CONN-HTTP-5XX" : "CONN-HTTP-4XX",
                             transientError, latency);
                 }
-                byte[] body = BoundedBodyReader.read(stream, MAX_RESPONSE_BYTES,
+                byte[] body = bodyReader.readBody(stream, MAX_RESPONSE_BYTES,
                         Duration.ofMillis(Math.max(cmd.timeoutMs(), 1_000)));
                 if (body == null) {
                     return InvokeResult.failure("CONN-RESPONSE-TOO_LARGE", false, latency);
@@ -1103,7 +1114,7 @@ public class ConnectorInvoker {
                     HttpResponse.BodyHandlers.ofInputStream());
             byte[] payload;
             try (InputStream stream = response.body()) {
-                payload = BoundedBodyReader.read(stream, MAX_RESPONSE_BYTES, Duration.ofSeconds(10));
+                payload = bodyReader.readBody(stream, MAX_RESPONSE_BYTES, Duration.ofSeconds(10));
             }
             if (payload == null || response.statusCode() >= 400) {
                 throw new CredentialException("CONN-CREDENTIAL-EXPIRED", "oauth refresh failed");

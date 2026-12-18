@@ -1,0 +1,15 @@
+spring:
+  datasource:
+    url: jdbc:mysql://${AF_MYSQL_HOST}:${AF_MYSQL_PORT}/agentflow?useSSL=${AF_MYSQL_USE_TLS}&requireSSL=${AF_MYSQL_USE_TLS}&serverTimezone=UTC&allowPublicKeyRetrieval=${AF_MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL}&characterEncoding=UTF-8
+    username: ${AF_AUDIT_MYSQL_USER}
+    password: ${AF_AUDIT_MYSQL_PASSWORD}
+  data:
+    redis:
+      url: redis://${AF_REDIS_HOST}:${AF_REDIS_PORT}/0
+
+agentflow:
+  jwt:
+    secret: ${AF_JWT_SECRET}
+  rocketmq:
+    enabled: ${AF_MQ_ENABLED}
+    namesrv: ${AF_ROCKETMQ_NAMESRV}

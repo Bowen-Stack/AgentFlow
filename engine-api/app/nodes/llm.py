@@ -199,6 +199,10 @@ class LlmExecutor:
                 if cached is None or cached.result is None:
                     # 账本与决策不自洽：宁可硬失败，也不要把「无结果」当成成功返回
                     raise RuntimeError("REUSE_RESULT without a cached result")
+                if grant is not None and ctx.budget is not None:
+                    # 复用发生在 provider 调用之前，已预占的额度必须立即结算；
+                    # 否则每次恢复都会留下一个永不清零的 inflight。
+                    await ctx.budget.settle(ctx.execution_id, grant, 0)
                 await ctx.emit(
                     EventType.SIDE_EFFECT_COMPLETED,
                     {

@@ -207,6 +207,42 @@ async def test_resolve_is_idempotent(settings, fake_redis, mem_store):
     assert len([e for e in events if str(e.event_type) == "GateResolved"]) == 1
 
 
+async def test_recovery_completes_gate_when_crashed_between_resolution_and_completion(
+    settings, fake_redis, mem_store
+):
+    dispatcher, event_log, _ = make_stack(settings, fake_redis, mem_store)
+    req, eid = await _submit(dispatcher, _gate_dsl())
+    await _wait_gate(mem_store, eid)
+    task = dispatcher._tasks.get(eid)
+    if task is not None:
+        await asyncio.wait_for(asyncio.shield(task), timeout=2)
+    # 精确构造崩溃窗口：第二次写 NodeCompleted 之前进程消失。
+    await event_log.append(
+        eid,
+        "GateResolved",
+        {"decision": "APPROVED", "resolvedBy": "u-admin", "comment": None},
+        node_key="gate",
+        fencing_token=1,
+    )
+    assert not any(
+        e.node_key == "gate" and str(e.event_type) == "NodeCompleted"
+        for e in await mem_store.read_all(eid)
+    )
+
+    recovered, _, _ = make_stack(settings, fake_redis, mem_store)
+    result = await recovered.submit(req)
+    assert result["resumed"] is True
+    assert await wait_terminal(mem_store, eid) == "SUCCEEDED"
+    events = await mem_store.read_all(eid)
+    gate_done = next(
+        e for e in events if e.node_key == "gate" and str(e.event_type) == "NodeCompleted"
+    )
+    assert gate_done.payload["output"]["branch"] == "approved"
+    assert gate_done.payload["recovered"] is True
+    terminal = next(e for e in events if str(e.event_type) == "ExecutionCompleted")
+    assert terminal.payload["result"] == {"answer": "approved:q-mid"}
+
+
 async def test_resolve_rejects_unknown_gate(settings, fake_redis, mem_store):
     dispatcher, _, _ = make_stack(settings, fake_redis, mem_store)
     _, eid = await _submit(dispatcher, _gate_dsl())

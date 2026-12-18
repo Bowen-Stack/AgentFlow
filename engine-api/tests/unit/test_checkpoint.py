@@ -66,6 +66,13 @@ def test_checkpoint_snapshot_is_deep_copied():
     assert payload["variablesSnapshot"]["meta"]["tags"] == ["a"]
 
 
+def test_checkpoint_restores_steps_used():
+    state = _state()
+    state.steps_used = 0
+    state.apply(_checkpoint_event({"variablesSnapshot": {}, "stepsUsed": 7}, version=11))
+    assert state.steps_used == 7
+
+
 def test_empty_snapshot_clears_variables():
     """显式空快照表示「确实没有变量」，不能被当成缺省而跳过。"""
     state = _state()

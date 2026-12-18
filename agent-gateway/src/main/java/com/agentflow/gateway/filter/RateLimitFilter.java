@@ -23,9 +23,10 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * 粗粒度限流（Redis 固定窗口）：触发执行 20 次/60s/用户；登录 10 次/60s/IP。
  * 超限 429 AGT-RATE_LIMIT-001 并带 {@code Retry-After}。
  *
- * <p>计数主体：登录按来源地址，触发按已认证用户。当前部署不假设存在反向代理
- * （未启用 forward-headers 策略），因此直接取 {@code getRemoteAddr()}；若日后置于
- * 代理之后，需先启用 forward-headers 再改此处，否则所有用户会共享代理地址的额度。
+ * <p>计数主体：登录按来源地址，触发按已认证用户。默认不信任转发头（直连部署时
+ * XFF 可被客户端伪造，取首跳等于让攻击者自带无限额度）；只有显式开启
+ * {@code agentflow.rate-limit.trust-forwarded-for}（部署在可信反向代理之后）
+ * 才按 X-Forwarded-For 首跳计数，否则所有用户会共享代理地址的额度。
  */
 @Component
 @Order(20)
@@ -53,6 +54,9 @@ public class RateLimitFilter extends OncePerRequestFilter {
     private long triggerWindowSeconds = 60;
     @Value("${agentflow.rate-limit.login-window-seconds:60}")
     private long loginWindowSeconds = 60;
+    /** 仅可信反代部署开启：直连时 XFF 首跳可被伪造，不能用作限流主体。 */
+    @Value("${agentflow.rate-limit.trust-forwarded-for:false}")
+    private boolean trustForwardedFor = false;
 
     public RateLimitFilter(
             StringRedisTemplate redis,
@@ -80,7 +84,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
         boolean isLogin = LOGIN_PATH.equals(normalise(request.getRequestURI()));
         String bucket = isLogin ? "login" : "trigger";
         String subject = isLogin
-                ? "ip:" + request.getRemoteAddr()
+                ? "ip:" + clientIp(request)
                 : "user:" + userKey(request);
         int max = isLogin ? loginMax : triggerMax;
         long windowSeconds = isLogin ? loginWindowSeconds : triggerWindowSeconds;
@@ -127,10 +131,24 @@ public class RateLimitFilter extends OncePerRequestFilter {
         return uri.substring(0, end);
     }
 
-    private static String userKey(HttpServletRequest request) {
+    private String userKey(HttpServletRequest request) {
         var user = request.getAttribute(CurrentUserAttributeFilter.ATTR_USER);
         if (user instanceof AuthenticatedUser u) {
             return u.userId();
+        }
+        return clientIp(request);
+    }
+
+    /** 限流主体地址：可信代理后取 XFF 首跳（最初客户端），否则取 TCP 对端地址。 */
+    private String clientIp(HttpServletRequest request) {
+        if (trustForwardedFor) {
+            String xff = request.getHeader("X-Forwarded-For");
+            if (xff != null && !xff.isBlank()) {
+                String first = xff.split(",")[0].trim();
+                if (!first.isEmpty()) {
+                    return first;
+                }
+            }
         }
         return request.getRemoteAddr();
     }

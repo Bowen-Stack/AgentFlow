@@ -1,6 +1,7 @@
 package com.agentflow.workflow.security;
 
 import com.agentflow.common.error.ErrorCode;
+import com.agentflow.common.security.AccessTokenBlacklist;
 import com.agentflow.common.security.AuthenticatedUser;
 import com.agentflow.common.security.JwtService;
 import com.agentflow.common.web.FilterExceptionWriter;
@@ -25,9 +26,11 @@ public class JwtAuthFilter extends OncePerRequestFilter {
     public static final String ATTR_USER = "af.user";
 
     private final JwtService jwtService;
+    private final AccessTokenBlacklist blacklist;
 
-    public JwtAuthFilter(JwtService jwtService) {
+    public JwtAuthFilter(JwtService jwtService, AccessTokenBlacklist blacklist) {
         this.jwtService = jwtService;
+        this.blacklist = blacklist;
     }
 
     @Override
@@ -48,7 +51,12 @@ public class JwtAuthFilter extends OncePerRequestFilter {
         }
         AuthenticatedUser user;
         try {
-            user = jwtService.verify(header.substring(7));
+            var claims = jwtService.verifyClaims(header.substring(7));
+            if (blacklist.isRevoked(claims.getId())) {
+                FilterExceptionWriter.write(response, ErrorCode.USR_TOKEN_001, "token revoked");
+                return;
+            }
+            user = jwtService.authenticatedUser(claims);
         } catch (JwtException | IllegalArgumentException e) {
             FilterExceptionWriter.write(
                     response, ErrorCode.USR_TOKEN_001, "token invalid or expired");

@@ -102,6 +102,8 @@ class Settings(BaseSettings):
     llm_send_seed: bool = False  # 部分厂商支持 seed，用于重放确定性；不支持时须关闭
     llm_allow_insecure_http: bool = False  # 生产默认禁止明文 http 外送密钥
     llm_stream: bool = False  # LLM 节点逐 token 流式（OutputDelta 展示事件）；opt-in，默认关闭
+    # agent 工具参数 schema 非法时默认拒绝；仅在迁移旧 DSL 时允许临时 fail-open。
+    agent_schema_fail_open: bool = False
 
     # 模型网关（opt-in）：主模型瞬时失败时按顺序降级到 fallback 模型；
     # 连续失败达阈值熔断冷却，冷却后半开探测。留空 = 不启用路由，行为不变。
@@ -134,9 +136,12 @@ def _is_true(value: str) -> bool:
 
 
 def production_enabled() -> bool:
-    """生产守护判定，与 Java 侧 ProductionGuard 保持一致的四路信号。
+    """生产守护判定（引擎侧 opt-in）。
 
     显式声明 dev/local/test 时一律不守护（便于本地以生产档位调试其余行为）。
+    注意与 Java ProductionGuard 的刻意差异：Java 侧未声明环境时默认守护
+    （fail-closed），引擎的 dev 默认令牌只在显式生产信号出现时才被拒绝；
+    引擎不持有 DB/凭据主密钥等高危默认值，且 AF_ENV 由 start-dev/compose 统一注入。
     """
     env_name = os.getenv("AF_ENV", "").strip().lower()
     if env_name in _DEV_MARKERS:

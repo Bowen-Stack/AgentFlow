@@ -127,13 +127,19 @@ class NodeRunner:
 
         async def emit(event_type: str, payload: dict[str, Any], *, node_key: str | None = None):
             ev = await self._event_log.append(
-                execution_id, event_type, payload, node_key=node_key or node.key, apply=state.apply
+                execution_id,
+                event_type,
+                payload,
+                node_key=node_key or node.key,
+                fencing_token=state.fencing_token,
+                apply=state.apply,
             )
             if state.events_since_checkpoint >= self._checkpoint_interval:
                 await self._event_log.append(
                     execution_id,
                     EventType.CHECKPOINT_CREATED,
                     checkpoint_payload(state),
+                    fencing_token=state.fencing_token,
                     apply=state.apply,
                 )
                 # checkpoint 顺带对账 Redis 预占，避免长执行累计泄漏
@@ -206,6 +212,7 @@ class NodeRunner:
                         execution_id,
                         EventType.CHECKPOINT_CREATED,
                         checkpoint_payload(state),
+                        fencing_token=state.fencing_token,
                         apply=state.apply,
                     )
                     await budget.reconcile(execution_id, state.token_used)

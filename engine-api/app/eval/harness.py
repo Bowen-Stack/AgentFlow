@@ -73,9 +73,23 @@ class _InterruptStore(InMemoryEventStore):
         self._node_key = node_key
         self.reached = asyncio.Event()
 
-    async def append(self, execution_id, event_type, payload, *, node_key=None, node_io_spill=None):
+    async def append(
+        self,
+        execution_id,
+        event_type,
+        payload,
+        *,
+        node_key=None,
+        node_io_spill=None,
+        fencing_token=None,
+    ):
         ev = await super().append(
-            execution_id, event_type, payload, node_key=node_key, node_io_spill=node_io_spill
+            execution_id,
+            event_type,
+            payload,
+            node_key=node_key,
+            node_io_spill=node_io_spill,
+            fencing_token=fencing_token,
         )
         if str(event_type) == EventType.NODE_STARTED.value and node_key == self._node_key:
             self.reached.set()

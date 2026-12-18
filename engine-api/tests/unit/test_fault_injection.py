@@ -65,7 +65,7 @@ async def _await_task(dispatcher, execution_id, timeout_s: float = 5.0) -> None:
 
 @pytest.mark.asyncio
 async def test_lease_lost_stops_writing_events(settings, fake_redis, mem_store):
-    """租约被抢占后，执行器必须在节点边界静默停止，不再写任何事件。"""
+    """租约被抢占后，在途外呼必须取消，不得再写任何完成/终态事件。"""
     dsl = _dsl(
         [
             _sleep_node("slow", 400),
@@ -73,6 +73,7 @@ async def test_lease_lost_stops_writing_events(settings, fake_redis, mem_store):
         ],
         [{"from": "slow", "to": "end"}],
     )
+    settings.lease_renew_ms = 20  # 让续约循环在 400ms 外呼期间观察到租约丢失
     dispatcher, _, _ = make_stack(settings, fake_redis, mem_store)
     req = _req(dsl, initialVariables={})
     await dispatcher.submit(req)
@@ -83,12 +84,11 @@ async def test_lease_lost_stops_writing_events(settings, fake_redis, mem_store):
 
     events = await mem_store.read_all(req.execution_id)
     types = _types(events)
-    # 租约在节点边界丢失：进行中的 slow 节点允许落 NodeCompleted，但下游一律不再调度
+    # 租约丢失会硬取消在途外呼：slow 不得再落 NodeCompleted，下游也不调度。
     assert "ExecutionCompleted" not in types
     assert "ExecutionFailed" not in types  # 不写失败事件，等接管方续跑
     assert all(e.node_key != "end" for e in events)
-    assert events[-1].event_type == EventType.NODE_COMPLETED
-    assert events[-1].node_key == "slow"
+    assert not any(e.node_key == "slow" and e.event_type == EventType.NODE_COMPLETED for e in events)
 
 
 @pytest.mark.asyncio
@@ -251,7 +251,16 @@ class _ConflictOnceStore(InMemoryEventStore):
         self._conflict_node = conflict_node_key
         self._fired = False
 
-    async def append(self, execution_id, event_type, payload, *, node_key=None, node_io_spill=None):
+    async def append(
+        self,
+        execution_id,
+        event_type,
+        payload,
+        *,
+        node_key=None,
+        node_io_spill=None,
+        fencing_token=None,
+    ):
         if (
             not self._fired
             and node_key == self._conflict_node
@@ -260,7 +269,12 @@ class _ConflictOnceStore(InMemoryEventStore):
             self._fired = True
             raise EventConcurrencyError("simulated append conflict")
         return await super().append(
-            execution_id, event_type, payload, node_key=node_key, node_io_spill=node_io_spill
+            execution_id,
+            event_type,
+            payload,
+            node_key=node_key,
+            node_io_spill=node_io_spill,
+            fencing_token=fencing_token,
         )
 
 
@@ -588,7 +602,7 @@ class _ScriptedConn:
         if "SELECT status FROM execution_tracker" in sql:
             return {"status": self.tracker_status} if self.tracker_status else None
         if "COALESCE(MAX(aggregate_version)" in sql:
-            return {"v": len(self.appended) + 1}
+            return {"v": len(self.appended) + 1, "current_fencing_token": 0}
         if "INSERT INTO execution_event" in sql:
             self.seq += 1
             self.appended.append(args)
@@ -621,8 +635,56 @@ async def test_terminal_tracker_is_irreversible():
     # 终态后迟到的非终态事件必须被拒绝：tracker 不回写、事件不落库
     with pytest.raises(EventTerminalError):
         await store.append(eid, "NodeStarted", {"i": 9}, node_key="n1")
-    assert conn.tracker_status == "TERMINAL"
+    # 第二个终态也不能覆盖第一次终态。
+    with pytest.raises(EventTerminalError):
+        await store.append(eid, "ExecutionFailed", {"errorCode": "LATE"})
     assert len(conn.appended) == 2
+
+
+@pytest.mark.asyncio
+async def test_terminal_event_never_triggers_post_terminal_checkpoint(
+    settings, fake_redis, mem_store
+):
+    """checkpoint_interval=1 时，成功终态也必须是事件流最后一笔。"""
+    settings.checkpoint_interval = 1
+    dispatcher, _, _ = make_stack(settings, fake_redis, mem_store)
+    req = _req(
+        _dsl(
+            [
+                {"key": "start", "type": "start", "config": {}},
+                {"key": "end", "type": "end", "config": {"resultMapping": {"ok": "yes"}}},
+            ],
+            [{"from": "start", "to": "end"}],
+        )
+    )
+    await dispatcher.submit(req)
+    await _await_task(dispatcher, req.execution_id)
+
+    events = await mem_store.read_all(req.execution_id)
+    assert events[-1].event_type == EventType.EXECUTION_COMPLETED
+    assert not any(e.event_type == EventType.EXECUTION_FAILED for e in events)
+
+
+@pytest.mark.asyncio
+async def test_stale_fencing_token_cannot_write_after_new_writer(mem_store):
+    eid = uuid.uuid4()
+    await mem_store.append(eid, EventType.EXECUTION_CREATED, {}, fencing_token=2)
+    with pytest.raises(EventConcurrencyError, match="stale fencing token"):
+        await mem_store.append(eid, EventType.NODE_STARTED, {}, fencing_token=1)
+    # 同一 writer 可以连续写多条同 epoch 事件，token 不是事件序号。
+    await mem_store.append(eid, EventType.NODE_STARTED, {}, fencing_token=2)
+    await mem_store.append(eid, EventType.NODE_COMPLETED, {}, fencing_token=2)
+
+
+@pytest.mark.asyncio
+async def test_lease_loss_does_not_reset_inflight_before_settle(settings, fake_redis, mem_store):
+    dispatcher, _, budget = make_stack(settings, fake_redis, mem_store)
+    state = ExecutionState(execution_id=uuid.uuid4(), seed="s")
+    grant = await budget.reserve(state.execution_id, 100, 50)
+    await dispatcher._renew_loop(_ExplodingLease(), asyncio.Event(), state)
+    assert grant == 50
+    assert await budget.used(state.execution_id) == 50
+    assert int(await fake_redis.get(f"af:budget:{state.execution_id}:inflight")) == 1
 
 
 # ---- liveness / readiness 探针----

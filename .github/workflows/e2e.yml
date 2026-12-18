@@ -111,6 +111,8 @@ jobs:
 
       - name: 启动引擎与四个服务
         env:
+          # ProductionGuard 默认守护：CI 用 dev 默认密钥起栈必须显式声明非生产。
+          AF_ENV: test
           AF_INTERNAL_TOKEN: dev-internal-token
           AF_JWT_SECRET: dev-only-secret-key-0123456789abcdef
           AF_COOKIE_SECURE: "false"
@@ -173,6 +175,8 @@ jobs:
       - name: e2e（全栈验收）
         env:
           AF_E2E_BASE_URL: http://127.0.0.1:8080
+          # e2e 直连引擎 /internal/** 的凭据由环境注入，conftest 不再内置默认值。
+          AF_INTERNAL_TOKEN: dev-internal-token
         run: pytest -q e2e
 
       # 四个 Java 服务的 spec 由 springdoc 在运行时生成；这条流水线已经把服务起好了，

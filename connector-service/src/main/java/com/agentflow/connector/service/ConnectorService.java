@@ -64,11 +64,21 @@ public class ConnectorService {
     private final ConnectorAudit audit;
     private final ConnectorInvoker invoker;
     private final StringRedisTemplate redis;
+    private final BoundedBodyReader bodyReader;
 
     public ConnectorService(ConnectorRepository repo, CredentialCipher cipher,
                             com.agentflow.connector.tenant.JdbcTenantTreePort treePort,
                             SandboxPolicy sandbox, ConnectorAudit audit,
                             ConnectorInvoker invoker, StringRedisTemplate redis) {
+        this(repo, cipher, treePort, sandbox, audit, invoker, redis, BoundedBodyReader.shared());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ConnectorService(ConnectorRepository repo, CredentialCipher cipher,
+                            com.agentflow.connector.tenant.JdbcTenantTreePort treePort,
+                            SandboxPolicy sandbox, ConnectorAudit audit,
+                            ConnectorInvoker invoker, StringRedisTemplate redis,
+                            BoundedBodyReader bodyReader) {
         this.repo = repo;
         this.cipher = cipher;
         this.resolver = new TenantHierarchyResolver(treePort);
@@ -76,6 +86,7 @@ public class ConnectorService {
         this.audit = audit;
         this.invoker = invoker;
         this.redis = redis;
+        this.bodyReader = bodyReader;
     }
 
     public List<ConnectorView> list(TenantInfo tenant) {
@@ -219,7 +230,7 @@ public class ConnectorService {
                     HttpResponse.BodyHandlers.ofInputStream());
             byte[] payload;
             try (InputStream stream = response.body()) {
-                payload = BoundedBodyReader.read(stream, MAX_TOKEN_RESPONSE_BYTES, TOKEN_TIMEOUT);
+                payload = bodyReader.readBody(stream, MAX_TOKEN_RESPONSE_BYTES, TOKEN_TIMEOUT);
             }
             if (payload == null) {
                 throw new BusinessException(ErrorCode.AGT_UPSTREAM_001,

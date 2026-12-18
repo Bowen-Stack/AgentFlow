@@ -4,28 +4,31 @@ server:
 spring:
   application:
     name: audit-service
+  profiles:
+    default: dev
   servlet:
     multipart:
       enabled: false
   datasource:
     # 生产设置 AF_PRODUCTION=true 时必须同时置 AF_MYSQL_USE_TLS=true 并移除 allowPublicKeyRetrieval
-    url: jdbc:mysql://${AF_MYSQL_HOST:127.0.0.1}:${AF_MYSQL_PORT:3307}/agentflow?useSSL=${AF_MYSQL_USE_TLS:false}&requireSSL=${AF_MYSQL_USE_TLS:false}&serverTimezone=UTC&allowPublicKeyRetrieval=${AF_MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL:true}&characterEncoding=UTF-8
-    username: ${AF_AUDIT_MYSQL_USER:root}
-    password: ${AF_AUDIT_MYSQL_PASSWORD:root}
+    url: jdbc:mysql://${AF_MYSQL_HOST}:${AF_MYSQL_PORT}/agentflow?useSSL=${AF_MYSQL_USE_TLS}&requireSSL=${AF_MYSQL_USE_TLS}&serverTimezone=UTC&allowPublicKeyRetrieval=${AF_MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL}&characterEncoding=UTF-8
+    username: ${AF_AUDIT_MYSQL_USER}
+    password: ${AF_AUDIT_MYSQL_PASSWORD}
   flyway:
     enabled: false
   data:
     redis:
-      url: redis://${AF_REDIS_HOST:127.0.0.1}:${AF_REDIS_PORT:6379}/0
+      url: redis://${AF_REDIS_HOST}:${AF_REDIS_PORT}/0
   jackson:
     default-property-inclusion: non_null
 
 agentflow:
   jwt:
-    secret: ${AF_JWT_SECRET:dev-only-secret-key-0123456789abcdef}
+    secret: ${AF_JWT_SECRET}
   rocketmq:
+    # 默认关闭：workflow-service 直写 audit_event，本服务只做查询；开启后才消费 MQ。
     enabled: ${AF_MQ_ENABLED:false}
-    namesrv: ${AF_ROCKETMQ_NAMESRV:127.0.0.1:9876}
+    namesrv: ${AF_ROCKETMQ_NAMESRV}
     topic: af-audit-event
     consumer-group: af-audit-service
   audit:
@@ -34,3 +37,14 @@ agentflow:
 logging:
   pattern:
     console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %5p %logger{24} traceId=%mdc{traceId} %msg%n"
+
+# 观测端点：只暴露 health/info/prometheus，其余端点默认不对外开放。
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
