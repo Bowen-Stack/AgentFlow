@@ -44,7 +44,7 @@ npm run test                                                       # 346 passed�
 npx playwright test                                                # 3 passed，约 10s
 ```
 
-Compose 全栈：`AF_IMAGE_TAG=0.6.0 docker compose -f ops/docker-compose.infra.yml -f ops/docker-compose.app.yml up -d`，
+Compose 全栈：`AF_IMAGE_TAG=0.6.3 docker compose -f ops/docker-compose.infra.yml -f ops/docker-compose.app.yml up -d`，
 随后 `http://127.0.0.1:8081/` 返回 200；网关 `http://127.0.0.1:8080/api/v1/auth/me` 返回 401（受保护路由，预期）。
 
 ## 4. 常见故障排查

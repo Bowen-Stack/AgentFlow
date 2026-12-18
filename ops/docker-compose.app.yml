@@ -88,7 +88,7 @@ services:
         done
 
   engine-api:
-    image: ghcr.io/bowen-stack/agentflow-engine-api:${AF_IMAGE_TAG:-0.6.2}
+    image: ghcr.io/bowen-stack/agentflow-engine-api:${AF_IMAGE_TAG:-0.6.3}
     build:
       context: ..
       dockerfile: Dockerfile
@@ -118,7 +118,7 @@ services:
         condition: service_completed_successfully
 
   workflow-service:
-    image: ghcr.io/bowen-stack/agentflow-workflow-service:${AF_IMAGE_TAG:-0.6.2}
+    image: ghcr.io/bowen-stack/agentflow-workflow-service:${AF_IMAGE_TAG:-0.6.3}
     build:
       context: ..
       dockerfile: Dockerfile
@@ -147,7 +147,7 @@ services:
         condition: service_completed_successfully
 
   connector-service:
-    image: ghcr.io/bowen-stack/agentflow-connector-service:${AF_IMAGE_TAG:-0.6.2}
+    image: ghcr.io/bowen-stack/agentflow-connector-service:${AF_IMAGE_TAG:-0.6.3}
     build:
       context: ..
       dockerfile: Dockerfile
@@ -173,7 +173,7 @@ services:
         condition: service_completed_successfully
 
   audit-service:
-    image: ghcr.io/bowen-stack/agentflow-audit-service:${AF_IMAGE_TAG:-0.6.2}
+    image: ghcr.io/bowen-stack/agentflow-audit-service:${AF_IMAGE_TAG:-0.6.3}
     build:
       context: ..
       dockerfile: Dockerfile
@@ -201,7 +201,7 @@ services:
         condition: service_completed_successfully
 
   agent-gateway:
-    image: ghcr.io/bowen-stack/agentflow-agent-gateway:${AF_IMAGE_TAG:-0.6.2}
+    image: ghcr.io/bowen-stack/agentflow-agent-gateway:${AF_IMAGE_TAG:-0.6.3}
     build:
       context: ..
       dockerfile: Dockerfile
@@ -229,7 +229,7 @@ services:
         condition: service_healthy
 
   frontend:
-    image: ghcr.io/bowen-stack/agentflow-frontend:${AF_IMAGE_TAG:-0.6.2}
+    image: ghcr.io/bowen-stack/agentflow-frontend:${AF_IMAGE_TAG:-0.6.3}
     build:
       context: ..
       dockerfile: Dockerfile
