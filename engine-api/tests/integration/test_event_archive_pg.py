@@ -1,4 +1,5 @@
-"""V005 归档表 + archive_executions 真 PG 集成测试（）。
+# ruff: noqa: S608 -- SQL 中的表名来自本测试内固定元组，非外部输入
+"""V005 归档表 + archive_executions 真 PG 集成测试。
 
 覆盖真实 PG 语义（fake pool 单测覆盖不到的）：
 - V005 迁移建出 5 张 *_archive 表且可重复执行；
@@ -109,13 +110,13 @@ async def test_archive_moves_all_tables_for_old_terminal_execution(store: EventS
         ):
             # table 来自本测试内的固定元组，非外部输入
             old_left = await conn.fetchval(
-                f"SELECT count(*) FROM {table} WHERE execution_id = $1", old_eid  # noqa: S608
+                f"SELECT count(*) FROM {table} WHERE execution_id = $1", old_eid
             )
             recent_left = await conn.fetchval(
-                f"SELECT count(*) FROM {table} WHERE execution_id = $1", recent_eid  # noqa: S608
+                f"SELECT count(*) FROM {table} WHERE execution_id = $1", recent_eid
             )
             archived = await conn.fetchval(
-                f"SELECT count(*) FROM {table}_archive WHERE execution_id = $1", old_eid  # noqa: S608
+                f"SELECT count(*) FROM {table}_archive WHERE execution_id = $1", old_eid
             )
             assert old_left == 0, f"{table} 应已迁空"
             assert archived > 0, f"{table}_archive 应有旧执行数据"
