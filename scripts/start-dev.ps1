@@ -102,15 +102,25 @@ function Test-Ready([string] $url) {
     return $false
   }
 }
-function Wait-AllServices([string] $frontendUrl) {
-  $pending = @(
-    @{ Name = 'workflow-service';  Url = 'http://127.0.0.1:8084/health' },
-    @{ Name = 'agent-gateway';     Url = 'http://127.0.0.1:8080/health' },
-    @{ Name = 'audit-service';     Url = 'http://127.0.0.1:8086/health' },
-    @{ Name = 'connector-service'; Url = 'http://127.0.0.1:8085/health' },
-    @{ Name = 'engine-api';        Url = 'http://127.0.0.1:8000/internal/health/ready' },
-    @{ Name = 'frontend';          Url = $frontendUrl }
-  )
+function Wait-AllServices([string] $frontendUrl, [switch] $ContainersMode) {
+  if ($ContainersMode) {
+    # 全容器模式只有 gateway 与 frontend 映射宿主机端口；其余内部服务
+    # （workflow/connector/audit/engine）仅走 docker 内网，就绪由 gateway 的
+    # depends_on: service_healthy 保证，因此这里只探测 gateway + frontend。
+    $pending = @(
+      @{ Name = 'agent-gateway'; Url = 'http://127.0.0.1:8080/health' },
+      @{ Name = 'frontend';      Url = $frontendUrl }
+    )
+  } else {
+    $pending = @(
+      @{ Name = 'workflow-service';  Url = 'http://127.0.0.1:8084/health' },
+      @{ Name = 'agent-gateway';     Url = 'http://127.0.0.1:8080/health' },
+      @{ Name = 'audit-service';     Url = 'http://127.0.0.1:8086/health' },
+      @{ Name = 'connector-service'; Url = 'http://127.0.0.1:8085/health' },
+      @{ Name = 'engine-api';        Url = 'http://127.0.0.1:8000/internal/health/ready' },
+      @{ Name = 'frontend';          Url = $frontendUrl }
+    )
+  }
   $timer = [Diagnostics.Stopwatch]::StartNew()
   $limit = (Get-Date).AddSeconds(120)
   while ($pending.Count -gt 0 -and (Get-Date) -lt $limit) {
@@ -150,7 +160,7 @@ if ($Containers) {
   docker compose -f (Join-Path $root 'ops/docker-compose.infra.yml') `
                  -f (Join-Path $root 'ops/docker-compose.app.yml') up -d
   if ($LASTEXITCODE -ne 0) { throw 'docker compose up (app) failed' }
-  Wait-AllServices 'http://127.0.0.1:8081'
+  Wait-AllServices 'http://127.0.0.1:8081' -ContainersMode
   Write-Host '==> 网关 http://127.0.0.1:8080 / 前端 http://127.0.0.1:8081'
   return
 }
