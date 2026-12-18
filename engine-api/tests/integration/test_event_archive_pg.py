@@ -1,0 +1,143 @@
+"""V005 归档表 + archive_executions 真 PG 集成测试（）。
+
+覆盖真实 PG 语义（fake pool 单测覆盖不到的）：
+- V005 迁移建出 5 张 *_archive 表且可重复执行；
+- 批事务把超期终态执行的 events / side_effect_ledger / node_io / spec / tracker
+  一起迁入归档表（含 side_effect_ledger 外键不被旧事件阻塞）；
+- 未超期或非终态执行不被搬动；
+- 归档后主表读不到、归档表可读、执行不再出现在候选里（幂等）。
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import uuid
+
+import pytest
+
+from app.config import Settings
+from app.db.archive import archive_executions
+from app.db.migrate import run_migrations
+from app.events.store import EventStore
+
+
+def _docker_available() -> bool:
+    if not shutil.which("docker"):
+        return False
+    try:
+        subprocess.run(  # noqa: S603 —— 固定命令探测本机 docker，非外部输入
+            [shutil.which("docker") or "docker", "info"],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+    except Exception:
+        return False
+    return True
+
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(not _docker_available(), reason="docker unavailable"),
+]
+
+
+@pytest.fixture(scope="module")
+def pg_dsn():
+    from testcontainers.community.postgres import PostgresContainer
+
+    with PostgresContainer("pgvector/pgvector:pg16") as pg:
+        url = pg.get_connection_url()
+        yield url.replace("postgresql+psycopg2://", "postgresql://")
+
+
+@pytest.fixture
+async def store(pg_dsn):
+    s = EventStore(pg_dsn)
+    await s.connect()
+    await run_migrations(s.pool, Settings().pg_migrations_path)
+    async with s.pool.acquire() as conn:
+        await conn.execute(
+            "TRUNCATE execution_event, execution_tracker, execution_spec, node_io,"
+            " side_effect_ledger, execution_event_archive, side_effect_ledger_archive,"
+            " node_io_archive, execution_spec_archive, execution_tracker_archive"
+        )
+    yield s
+    await s.close()
+
+
+async def _seed_terminal_execution(store: EventStore, *, weeks_ago: int) -> uuid.UUID:
+    eid = uuid.uuid4()
+    await store.append(eid, "ExecutionCreated", {"traceId": "t"})
+    await store.append(
+        eid,
+        "SideEffectIntended",
+        {"operationId": f"{eid}/charge", "fingerprint": "fp-1"},
+        node_key="charge",
+    )
+    await store.append(eid, "NodeStarted", {"i": 1}, node_key="n1")
+    await store.put_node_io(eid, "n1", "IN", {"v": 1})
+    await store.put_node_io(eid, "n1", "OUT", {"r": 2})
+    await store.put_spec(eid, {"nodes": []})
+    await store.append(eid, "ExecutionCompleted", {"result": {}})
+    async with store.pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE execution_tracker SET updated_at = now() - make_interval(weeks => $2)"
+            " WHERE execution_id = $1",
+            eid,
+            weeks_ago,
+        )
+    return eid
+
+
+async def test_archive_moves_all_tables_for_old_terminal_execution(store: EventStore):
+    old_eid = await _seed_terminal_execution(store, weeks_ago=40)
+    recent_eid = await _seed_terminal_execution(store, weeks_ago=1)
+
+    report = await archive_executions(store.pool, older_than_months=6, batch_size=50, apply=True)
+
+    assert report["executions"] == 1
+    assert report["batches"] == 1
+    async with store.pool.acquire() as conn:
+        for table in (
+            "execution_event",
+            "side_effect_ledger",
+            "node_io",
+            "execution_spec",
+            "execution_tracker",
+        ):
+            # table 来自本测试内的固定元组，非外部输入
+            old_left = await conn.fetchval(
+                f"SELECT count(*) FROM {table} WHERE execution_id = $1", old_eid  # noqa: S608
+            )
+            recent_left = await conn.fetchval(
+                f"SELECT count(*) FROM {table} WHERE execution_id = $1", recent_eid  # noqa: S608
+            )
+            archived = await conn.fetchval(
+                f"SELECT count(*) FROM {table}_archive WHERE execution_id = $1", old_eid  # noqa: S608
+            )
+            assert old_left == 0, f"{table} 应已迁空"
+            assert archived > 0, f"{table}_archive 应有旧执行数据"
+            assert recent_left > 0, f"{table} 不应搬动未超期执行"
+    # 主表读不到旧执行的事件，历史从归档表可查
+    assert await store.read_all(old_eid) == []
+    async with store.pool.acquire() as conn:
+        archived_events = await conn.fetchval(
+            "SELECT count(*) FROM execution_event_archive WHERE execution_id = $1", old_eid
+        )
+    assert archived_events == 4  # Created + SideEffectIntended + NodeStarted + Completed
+    # 已归档执行不再出现在候选里（幂等）
+    again = await archive_executions(store.pool, older_than_months=6, batch_size=50, apply=True)
+    assert again["executions"] == 0
+
+
+async def test_dry_run_reports_without_moving(store: EventStore):
+    old_eid = await _seed_terminal_execution(store, weeks_ago=40)
+
+    report = await archive_executions(store.pool, older_than_months=6, batch_size=50, apply=False)
+
+    assert report["executions"] == 1
+    assert report["events"] == 4
+    assert report["nodeIo"] == 2  # n1 的 IN/OUT 两行
+    assert len(await store.read_all(old_eid)) == 4

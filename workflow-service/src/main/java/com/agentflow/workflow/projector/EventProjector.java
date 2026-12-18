@@ -3,10 +3,18 @@ package com.agentflow.workflow.projector;
 import com.agentflow.common.trace.TraceIdContext;
 import com.agentflow.workflow.engine.EngineGatewayClient;
 import com.agentflow.workflow.lease.LeaderLease;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -40,16 +48,48 @@ public class EventProjector {
     private final int pageSize;
     /** 非空时把投影范围下推到指定 space；空（默认）为系统级全局投影。 */
     private final String spaceId;
+    /** 投影可观测性：事件积压延迟（秒）与是否疑似仍有积压（整页命中）。 */
+    private final AtomicLong lagSeconds = new AtomicLong(0);
+    private final AtomicLong backlogSuspected = new AtomicLong(0);
+    private final AtomicLong lastSuccessEpochSeconds = new AtomicLong(0);
+    private final Counter projectedEvents;
+    private final Counter pollErrors;
+    private final Counter leaderSkips;
 
+    @Autowired
     public EventProjector(EngineGatewayClient engine, ProjectorWriter writer,
                           LeaderLease lease,
                           @Value("${agentflow.engine.poll-interval-ms:500}") int pollIntervalMs,
-                          @Value("${agentflow.projector.space-id:}") String spaceId) {
+                          @Value("${agentflow.projector.space-id:}") String spaceId,
+                          MeterRegistry meters) {
         this.engine = engine;
         this.writer = writer;
         this.lease = lease;
         this.pageSize = 500;
         this.spaceId = spaceId;
+        String tag = spaceId == null || spaceId.isBlank() ? "global" : spaceId;
+        this.projectedEvents = Counter.builder("af_projector_projected_events_total")
+                .tag("space", tag).register(meters);
+        this.pollErrors = Counter.builder("af_projector_poll_errors_total")
+                .tag("space", tag).register(meters);
+        this.leaderSkips = Counter.builder("af_projector_leader_skips_total")
+                .tag("space", tag).register(meters);
+        Gauge.builder("af_projector_lag_seconds", lagSeconds, AtomicLong::get)
+                .description("Age of the latest event processed by the projector")
+                .tag("space", tag).register(meters);
+        Gauge.builder("af_projector_backlog_suspected", backlogSuspected, AtomicLong::get)
+                .description("1 when the last poll read a full page (more events likely pending)")
+                .tag("space", tag).register(meters);
+        Gauge.builder("af_projector_last_success_timestamp_seconds",
+                        lastSuccessEpochSeconds, AtomicLong::get)
+                .description("Epoch seconds of the last successful projector poll")
+                .tag("space", tag).register(meters);
+    }
+
+    /** 兼容既有单测：无外部注册表时使用进程私有 SimpleMeterRegistry。 */
+    EventProjector(EngineGatewayClient engine, ProjectorWriter writer, LeaderLease lease,
+                   int pollIntervalMs, String spaceId) {
+        this(engine, writer, lease, pollIntervalMs, spaceId, new SimpleMeterRegistry());
     }
 
     @Scheduled(fixedDelayString = "${agentflow.engine.poll-interval-ms:500}",
@@ -74,6 +114,7 @@ public class EventProjector {
 
     private void pollOnce() {
         if (!lease.hold(LEASE_KEY, LEASE_TTL)) {
+            leaderSkips.increment();
             log.debug("projector lease held by another replica; skip this round");
             return;
         }
@@ -84,10 +125,15 @@ public class EventProjector {
                 try {
                     page = engine.tailEvents(cursor, pageSize, spaceId);
                 } catch (Exception e) {
+                    pollErrors.increment();
                     log.debug("engine tail unavailable: {}", e.getMessage());
                     return; // 下一轮再试；游标不动
                 }
                 if (page == null || page.events() == null || page.events().isEmpty()) {
+                    // 追平：积压延迟归零，不存在“疑似有更多积压”
+                    lagSeconds.set(0);
+                    backlogSuspected.set(0);
+                    lastSuccessEpochSeconds.set(Instant.now().getEpochSecond());
                     return;
                 }
                 long next = writer.writeBatch(page.events());
@@ -96,6 +142,10 @@ public class EventProjector {
                     log.warn("projector cursor did not advance at seq={}, stop this round", cursor);
                     return;
                 }
+                projectedEvents.increment(page.events().size());
+                backlogSuspected.set(page.events().size() >= pageSize ? 1 : 0);
+                updateLag(page.events());
+                lastSuccessEpochSeconds.set(Instant.now().getEpochSecond());
                 log.info("projected events={} cursor={}->{}", page.events().size(), cursor, next);
                 cursor = next;
                 if (page.events().size() < pageSize) {
@@ -103,7 +153,23 @@ public class EventProjector {
                 }
             }
         } catch (Exception e) {
+            pollErrors.increment();
             log.error("projector poll failed", e);
+        }
+    }
+
+    /** 最新已处理事件的时间与当前时间的差（秒）；解析失败时保持上一次值。 */
+    private void updateLag(java.util.List<EngineGatewayClient.EngineEvent> events) {
+        String createdAt = events.get(events.size() - 1).createdAt();
+        if (createdAt == null || createdAt.isBlank()) {
+            return;
+        }
+        try {
+            long age = Duration.between(OffsetDateTime.parse(createdAt).toInstant(), Instant.now())
+                    .toSeconds();
+            lagSeconds.set(Math.max(0, age));
+        } catch (RuntimeException ignored) {
+            // 时间格式异常不阻断投影；下一次成功轮询会刷新该指标
         }
     }
 }

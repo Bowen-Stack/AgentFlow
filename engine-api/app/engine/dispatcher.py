@@ -104,7 +104,7 @@ class Dispatcher:
             self._settings.lease_ttl_ms,
             f"{self._worker_id}:{uuid.uuid4().hex[:8]}",
         )
-        if not await lease.acquire():
+        if not await lease.acquire(floor=await self._durable_fencing_floor(req.execution_id)):
             LEASE_CONTENTION_TOTAL.inc()
             return {
                 "executionId": str(req.execution_id),
@@ -353,7 +353,7 @@ class Dispatcher:
         lease = Lease(
             self._redis, f"af:lease:{execution_id}", self._settings.lease_ttl_ms, self._worker_id
         )
-        if await lease.acquire():
+        if await lease.acquire(floor=await self._durable_fencing_floor(execution_id)):
             try:
                 state = await rebuild_state_hydrated(execution_id, events, self._store)
                 state.fencing_token = lease.fencing_token
@@ -406,7 +406,7 @@ class Dispatcher:
                     self._settings.lease_ttl_ms,
                     f"{self._worker_id}:preview:{uuid.uuid4().hex[:8]}",
                 )
-                if not await lease.acquire():
+                if not await lease.acquire(floor=await self._durable_fencing_floor(execution_id)):
                     logger.warning("preview %s is leased elsewhere; will retry", execution_id)
                     return
                 try:
@@ -502,7 +502,9 @@ class Dispatcher:
             self._settings.lease_ttl_ms,
             f"{self._worker_id}:gate:{uuid.uuid4().hex[:8]}",
         )
-        if not await self._acquire_with_retry(lease):
+        if not await self._acquire_with_retry(
+            lease, floor=await self._durable_fencing_floor(execution_id)
+        ):
             return {"ok": False, "status": "BUSY"}
         try:
             # 租约到手后重新折叠：可能与上面读到的事件不同（并发裁决 / 超时扫描）
@@ -558,14 +560,30 @@ class Dispatcher:
         return {"ok": True, "status": "RESOLVED", "branch": branch, "resumed": True}
 
     async def _acquire_with_retry(
-        self, lease: Lease, attempts: int = 4, delay_s: float = 0.25
+        self, lease: Lease, floor: int = 0, attempts: int = 4, delay_s: float = 0.25
     ) -> bool:
+        # 兼容旧测试替身：`_acquire_with_retry(lease)` 无需 floor 时按 0 处理。
         for i in range(attempts):
-            if await lease.acquire():
+            if await lease.acquire(floor=floor):
                 return True
             if i < attempts - 1:
                 await asyncio.sleep(delay_s)  # 上一轮执行器可能刚释放租约
         return False
+
+    async def _durable_fencing_floor(self, execution_id: uuid.UUID) -> int:
+        """终态事件库里的 fencing 水位；Redis 丢数据后据此抬升 epoch。
+
+        事件库是 fencing 的唯一持久真相。测试替身未实现该方法时返回 0，
+        行为与改动前一致（仍依赖 Redis 单调 epoch）。
+        """
+        getter = getattr(self._store, "max_fencing_token", None)
+        if getter is None:
+            return 0
+        try:
+            return int(await getter(execution_id))
+        except Exception:  # 读水位失败不阻塞租约，单调性仍由 Redis epoch 保证
+            logger.warning("durable fencing floor unavailable for %s", execution_id)
+            return 0
 
     async def sweep_gates(self) -> int:
         """超时扫描：按事件流里的 timeoutAt 自动裁决（TIMEOUT）。"""

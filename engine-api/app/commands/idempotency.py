@@ -23,20 +23,17 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
+from ..errors import SideEffectConflictError
 from ..events.types import Event, EventType
 from .base import IdempotencyCapability
 
 
-class SideEffectConflict(Exception):
-    """同键异参：同一操作身份出现不同参数摘要，禁止复用结果。"""
+class SideEffectConflict(SideEffectConflictError):
+    """向后兼容别名：现在继承 EngineError（独立错误码 SIDE-EFFECT-CONFLICT-001）。
 
-    def __init__(self, operation_id: str, expected: str, actual: str) -> None:
-        super().__init__(
-            f"idempotency conflict on {operation_id}: fingerprint {expected} != {actual}"
-        )
-        self.operation_id = operation_id
-        self.expected = expected
-        self.actual = actual
+    旧实现是普通 Exception，会被 NodeRunner 泛化为 NODE-INTERNAL-001 并吞掉语义；
+    改为 PermanentNodeError 后，节点失败事件会保留冲突错误码与 operation 信息。
+    """
 
 
 @dataclass
@@ -77,7 +74,9 @@ class IdempotencyLedger:
             known = self._operation_fingerprints.setdefault(op, fp)
             if known != fp:
                 # 同键异参：记录冲突但以首次为准，绝不覆盖已存在的结果。
-                existing = self._records.get(idempotency_key_from_op(op, fp))
+                # 必须用「首次登记的 fingerprint」定位旧记录；
+                # 用新 fp 查永远查不到，needs_reconciliation 会变成死分支。
+                existing = self._records.get(idempotency_key_from_op(op, known))
                 if existing is not None:
                     existing.needs_reconciliation = True
                 return
@@ -139,6 +138,18 @@ class IdempotencyLedger:
         known = self._operation_fingerprints.get(operation_id)
         if known is not None and known != fingerprint:
             raise SideEffectConflict(operation_id, known, fingerprint)
+
+    def fingerprint_conflict(self, operation_id: str, fingerprint: str) -> str | None:
+        """返回该 operationId 首次登记的 fingerprint（若无冲突返回 None）。
+
+        agent 节点在重试时可能让模型在同一个 step/index 重新规划出不同参数；
+        调用方据此区分「同一操作的恢复」与「新的逻辑操作」，而不是让冲突直接
+        冒泡成内部错误。
+        """
+        known = self._operation_fingerprints.get(operation_id)
+        if known is not None and known != fingerprint:
+            return known
+        return None
 
 
 def idempotency_key_from_op(operation_id: str, fingerprint: str) -> str:

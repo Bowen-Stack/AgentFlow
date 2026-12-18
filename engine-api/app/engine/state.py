@@ -39,6 +39,24 @@ class ExecutionState:
     # ExecutionCreated 的落库时间。deadline 必须按「执行创建」而非「本次 worker 启动」
     # 计算，否则崩溃恢复会把总超时窗口重置，长跑流程可被无限续命。
     created_at: datetime | None = None
+    # 步数账本的进程内预定/已计数节点集合。steps_used 由 NODE_STARTED
+    # 事件折叠（每节点只计一次），不再依赖 checkpoint 快照；预定集合仅用于在
+    # NodeStarted 落库前同步扣减，避免并行节点同时通过 maxSteps 检查。
+    _step_reserved_nodes: set[str] = field(default_factory=set)
+    _step_counted_nodes: set[str] = field(default_factory=set)
+
+    def reserve_step(self, node_key: str, limit: int) -> bool:
+        """NodeStarted 之前原子预占一步；重入/恢复已计数的节点不重复占用。
+
+        调用方不得在检查与登记之间 await（单事件循环下即原子）。
+        """
+        if node_key in self._step_counted_nodes or node_key in self._step_reserved_nodes:
+            return True
+        if self.steps_used >= limit:
+            return False
+        self.steps_used += 1
+        self._step_reserved_nodes.add(node_key)
+        return True
 
     def node(self, key: str) -> NodeRuntime:
         return self.nodes.setdefault(key, NodeRuntime())
@@ -67,11 +85,9 @@ class ExecutionState:
             if isinstance(snapshot, dict) and snapshot is not self.variables:
                 self.variables.clear()
                 self.variables.update(snapshot)
-            # 步数与变量同属恢复进度：只复原变量会把 maxSteps 的已用额度清零，
-            # 每次崩溃接管都能重新获得一整份步数预算。
-            steps = event.payload.get("stepsUsed")
-            if isinstance(steps, int) and not isinstance(steps, bool):
-                self.steps_used = steps
+            # steps_used 不再从 checkpoint 快照覆盖（旧实现崩溃在
+            # 预占与 checkpoint 之间会丢计数，落在「已预占未完成」时又会重复计数）。
+            # 它完全由 NODE_STARTED 事件折叠而来；checkpoint 里的 stepsUsed 仅作观测。
         else:
             self.events_since_checkpoint += 1
 
@@ -103,6 +119,15 @@ class ExecutionState:
             elif et == EventType.NODE_STARTED:
                 nr.status = "RUNNING"
                 nr.attempt = p.get("attempt", nr.attempt)
+                # 步数以顶层节点的 NODE_STARTED 事件为准（每节点唯一计一次）；
+                # 子图节点 key 形如 "<parent>#<idx>#<child>"（含 #）不占步数，与旧语义一致。
+                # 实时路径的 reserve_step 已同步计入时，这里只消解预定，不再加一。
+                had_reservation = event.node_key in self._step_reserved_nodes
+                self._step_reserved_nodes.discard(event.node_key)
+                if "#" not in event.node_key and event.node_key not in self._step_counted_nodes:
+                    self._step_counted_nodes.add(event.node_key)
+                    if not had_reservation:
+                        self.steps_used += 1
             elif et == EventType.NODE_COMPLETED:
                 nr.status = "SUCCEEDED"
                 nr.output = p.get("output")

@@ -149,6 +149,18 @@ GitHub Actions 全链路门禁。
 - [OpenAPI 契约基线](docs/openapi/)
 - [贡献指南](CONTRIBUTING.md) / [安全策略](SECURITY.md) / [变更日志](CHANGELOG.md)
 
+## 本地一键验证
+
+```powershell
+cd engine-api
+.venv\Scripts\python.exe -m pytest tests\unit -q --no-cov   # 预期：477 passed
+cd ..
+mvn -q -pl workflow-service -am -DskipTests compile
+mvn -q -pl workflow-service -am -Dtest=EventProjectorTraceTest -Dsurefire.failIfNoSpecifiedTests=false test
+```
+
+记录时间、环境与未执行项见 [VERIFY.md](VERIFY.md)。
+
 ## 许可证
 
 [MIT](LICENSE)

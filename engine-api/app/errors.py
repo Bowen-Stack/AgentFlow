@@ -43,6 +43,25 @@ class PiiBlockedError(PermanentNodeError):
         super().__init__("PII-BLOCKED-001", message)
 
 
+class SideEffectConflictError(PermanentNodeError):
+    """同一逻辑操作身份出现不同参数摘要（同键异参）。
+
+    不是内部错误：它是幂等治理的显式拒绝，必须携带独立错误码，方便路由/告警/
+    人工对账区分「引擎 bug」与「模型在重试中改了口径」。
+    """
+
+    def __init__(
+        self, operation_id: str, expected: str = "expected", actual: str = "actual"
+    ) -> None:
+        super().__init__(
+            "SIDE-EFFECT-CONFLICT-001",
+            f"idempotency conflict on {operation_id}: fingerprint {expected} != {actual}",
+        )
+        self.operation_id = operation_id
+        self.expected = expected
+        self.actual = actual
+
+
 class NeedsReconciliationError(PermanentNodeError):
     """副作用结果未知（UNKNOWN）且工具不可重放/不可查询。
 

@@ -54,7 +54,7 @@
       "sideEffectCount": 1,
       "skipped": [],
       "status": "SUCCEEDED",
-      "stepsUsed": 6,
+      "stepsUsed": 5,
       "tokenUsed": 33
     },
     "condition-high": {
