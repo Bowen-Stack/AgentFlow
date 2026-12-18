@@ -8,6 +8,14 @@
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-18
+
+- **修复**：恢复历史 PG 迁移文件 V001~V003 到 v0.6.0 内容，消除格式治理引入的 sha256 漂移——重建镜像对既有数据库不再因「迁移文件在应用后被修改」拒绝启动。
+- **执行可靠性**：fencing epoch 从事件存储水位抬升、side-effect 冲突独立错误码并派生新 operationId、steps_used 改由 NODE_STARTED 事件派生、新增月度事件归档表（V005）与 keyset 分页、投影器 backlog/lag 指标、leader 租约与 dispatch-unknown 处理、connector 副作用账本幂等重试、单步多 tool call 并发。
+- **安全与部署**：JWT 黑名单/登出、终态 checkpoint 翻转防护、网关统一 Spring Security 与 CORS、内部服务 CSRF 豁免收窄、compose 镜像名改小写。
+- **前端**：重设计 UI、移除废弃设计组件、新增 PRODUCT.md。
+- **依赖维护**：minimatch 升至 11.0.18、前端 glob 升 14.0.2。
+
 ## [0.6.2] - 2026-12-02
 
 - **安全**：修复 PII 邮箱本地部分正则的 ReDoS 风险，将本地部分长度约束到 RFC 5321 的 64 字符上限，并补充 65 字符不得误匹配的回归测试，Java 与 Python 规则保持一致。
