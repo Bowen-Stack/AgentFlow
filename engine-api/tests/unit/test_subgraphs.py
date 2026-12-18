@@ -378,9 +378,7 @@ class _HardCrash(BaseException):
     pass
 
 
-async def test_subgraph_resume_restores_completed_transform_variables(
-    settings, fake_redis
-):
+async def test_subgraph_resume_restores_completed_transform_variables(settings, fake_redis):
     store = _CrashBeforeSecondLayer()
     dsl = _loop_dsl(items=1)
     dsl.pop("_items_hint")
@@ -405,9 +403,7 @@ async def test_subgraph_resume_restores_completed_transform_variables(
         {"from": "nap", "to": "end"},
     ]
     body["nodes"][-1]["config"]["resultMapping"] = {"value": "{{ vars.upper }}"}
-    req = ExecuteRequest.model_validate(
-        make_execute_request(dsl, initialVariables={"tags": ["a"]})
-    )
+    req = ExecuteRequest.model_validate(make_execute_request(dsl, initialVariables={"tags": ["a"]}))
 
     first, _, _ = make_stack(settings, fake_redis, store)
     await first.submit(req)

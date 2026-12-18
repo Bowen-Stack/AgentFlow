@@ -138,9 +138,7 @@ def test_reused_completion_does_not_erase_cached_result() -> None:
                 {**meta, "result": {"txn": "T-1"}, "status": "COMPLETED"},
                 eid,
             ),
-            _side_effect_event(
-                EventType.SIDE_EFFECT_COMPLETED, {**meta, "status": "REUSED"}, eid
-            ),
+            _side_effect_event(EventType.SIDE_EFFECT_COMPLETED, {**meta, "status": "REUSED"}, eid),
         ],
     )
     assert ledger.lookup(key).result == {"txn": "T-1"}

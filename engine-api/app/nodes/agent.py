@@ -494,9 +494,7 @@ class AgentExecutor:
                     ensure_ascii=False,
                 ),
             )
-        schema_error = _schema_error(
-            spec.parameters_schema, args, fail_open=self._schema_fail_open
-        )
+        schema_error = _schema_error(spec.parameters_schema, args, fail_open=self._schema_fail_open)
         if schema_error is not None:
             # 参数不符合 DSL 声明的 parametersSchema：作为工具错误回灌，不发起外部调用。
             return (
