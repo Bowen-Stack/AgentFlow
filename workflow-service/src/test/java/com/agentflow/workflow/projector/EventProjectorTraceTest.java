@@ -13,6 +13,7 @@ import com.agentflow.common.trace.TraceIdContext;
 import com.agentflow.workflow.engine.EngineGatewayClient;
 import com.agentflow.workflow.engine.EngineGatewayClient.EventsPage;
 import com.agentflow.workflow.lease.LeaderLease;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -81,5 +82,20 @@ class EventProjectorTraceTest {
         } finally {
             MDC.remove(TraceIdContext.MDC_KEY);
         }
+    }
+
+    @Test
+    void recordsProjectorLagAndHealthMetrics() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        EventProjector metered =
+                new EventProjector(engine, writer, lease, 500, "", registry);
+        metered.poll();
+        assertNotNull(registry.find("af_projector_lag_seconds").gauge());
+        assertNotNull(registry.find("af_projector_backlog_suspected").gauge());
+        assertNotNull(registry.find("af_projector_last_success_timestamp_seconds").gauge());
+        assertNotNull(registry.find("af_projector_projected_events_total").counter());
+        assertTrue(
+                registry.find("af_projector_last_success_timestamp_seconds").gauge().value() > 0,
+                "成功轮询后必须刷新 last_success 时间戳");
     }
 }

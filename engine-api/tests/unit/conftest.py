@@ -99,6 +99,12 @@ class InMemoryEventStore:
             key=lambda e: e.aggregate_version,
         )
 
+    async def max_fencing_token(self, execution_id) -> int:
+        return max(
+            (e.fencing_token or 0 for e in self.events if e.execution_id == execution_id),
+            default=0,
+        )
+
     async def tail(self, after_seq, limit, *, space_id=None):
         events = [e for e in self.events if e.seq > after_seq]
         if space_id is not None:

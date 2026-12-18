@@ -31,14 +31,54 @@ class Lease:
         self.owner = owner
         self.fencing_token: int | None = None
 
-    async def acquire(self) -> bool:
+    async def acquire(self, floor: int = 0) -> bool:
+        """Acquire the Redis lease and allocate a monotonically increasing fencing token.
+
+        The epoch counter lives in Redis (fast path) but Redis may be flushed or
+        restarted while PostgreSQL still holds higher fencing tokens.  Callers pass
+        the durable high-water mark from the event store as ``floor``; when the
+        Redis counter restarted below it, the epoch is raised to ``floor + 1`` so
+        the new writer is never rejected by PostgreSQL as a stale writer.
+        """
         acquired = bool(await self._r.set(self.key, self.owner, px=self.ttl_ms, nx=True))
         if not acquired:
             return False
         # epoch 键不过期：事件库可能远比 Redis 租约长寿，若 epoch 过期后从 1
         # 重来，新接管者反而会被事件库当成旧 writer 永久拒绝。
-        self.fencing_token = int(await self._r.incr(f"{self.key}:epoch"))
+        epoch_key = f"{self.key}:epoch"
+        epoch = int(await self._r.incr(epoch_key))
+        if floor > 0 and epoch <= floor:
+            epoch = await self._raise_epoch(epoch_key, floor + 1)
+        self.fencing_token = epoch
         return True
+
+    async def _raise_epoch(self, epoch_key: str, target: int) -> int:
+        """Atomically raise the epoch key to at least ``target`` (post-Redis-loss recovery).
+
+        Never lowers the counter (monotonic), keeps the key without TTL, and
+        falls back to releasing the lease if concurrent writers fight too long.
+        """
+        async with self._r.pipeline() as pipe:
+            for _ in range(_RENEW_RETRIES):
+                try:
+                    await pipe.watch(epoch_key)
+                    current = int(await pipe.get(epoch_key) or 0)
+                    if current >= target:
+                        await pipe.unwatch()
+                        return current
+                    pipe.multi()
+                    pipe.set(epoch_key, target)
+                    await pipe.execute()
+                    logger.warning(
+                        "fencing epoch for %s was below durable floor; raised %s -> %s",
+                        self.key,
+                        current,
+                        target,
+                    )
+                    return target
+                except WatchError:
+                    continue
+        raise RuntimeError(f"could not raise fencing epoch for {self.key} to {target}")
 
     async def renew(self) -> bool:
         """仅当租约仍属于我时续期；owner 被改或冲突耗尽都返回 False。"""

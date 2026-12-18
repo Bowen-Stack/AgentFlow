@@ -8,6 +8,7 @@ import pytest
 
 from app.engine import lease as lease_module
 from app.engine.lease import Lease
+from app.errors import EventConcurrencyError
 
 
 async def test_renew_extends_ttl_for_owner(fake_redis) -> None:
@@ -56,6 +57,54 @@ async def test_fencing_epoch_increases_across_owners(fake_redis) -> None:
     assert await new.acquire()
     assert new.fencing_token > old.fencing_token
     assert await fake_redis.ttl("af:lease:epoch:epoch") == -1
+
+
+async def test_acquire_raises_epoch_above_durable_floor_after_redis_loss(fake_redis) -> None:
+    """Redis 丢失 epoch 键后，新租约必须以事件库水位（floor）为下限抬升。"""
+    # 模拟 Redis 丢数据：epoch 键不存在，INCR 从 1 开始
+    lease = Lease(fake_redis, "af:lease:lost", ttl_ms=1000, owner="worker-new")
+    assert await lease.acquire(floor=5) is True
+    assert lease.fencing_token == 6
+    assert await fake_redis.ttl("af:lease:lost:epoch") == -1
+
+
+async def test_acquire_never_lowers_epoch_when_redis_ahead(fake_redis) -> None:
+    lease = Lease(fake_redis, "af:lease:ahead", ttl_ms=1000, owner="worker-a")
+    assert await lease.acquire(floor=2)
+    first = lease.fencing_token
+    assert first is not None and first > 2
+    await lease.release()
+    again = Lease(fake_redis, "af:lease:ahead", ttl_ms=1000, owner="worker-b")
+    assert await again.acquire(floor=2)
+    assert again.fencing_token is not None and again.fencing_token > first
+
+
+async def test_new_writer_can_append_after_redis_data_loss(fake_redis, mem_store) -> None:
+    """端到端：已写入 token=2 的执行在 Redis 丢数据后仍可由新 writer(3) 写入。"""
+    import uuid
+
+    from app.events.types import EventType
+
+    execution_id = uuid.uuid4()
+    await mem_store.append(execution_id, EventType.EXECUTION_CREATED, {}, fencing_token=2)
+    # 模拟 Redis 丢数据：租约与 epoch 键全部消失
+    await fake_redis.flushall()
+
+    floor = await mem_store.max_fencing_token(execution_id)
+    assert floor == 2
+    lease = Lease(fake_redis, f"af:lease:{execution_id}", ttl_ms=1000, owner="worker-new")
+    assert await lease.acquire(floor=floor) is True
+    assert lease.fencing_token == 3
+    # 新 writer 写入成功（旧实现 token 从 1 重来会被事件库永久拒绝）
+    event = await mem_store.append(
+        execution_id, EventType.EXECUTION_STARTED, {}, fencing_token=lease.fencing_token
+    )
+    assert event.fencing_token == 3
+    # 旧 writer(token=2) 仍被 fencing 拒绝
+    with pytest.raises(EventConcurrencyError):
+        await mem_store.append(
+            execution_id, EventType.NODE_STARTED, {}, node_key="n1", fencing_token=2
+        )
 
 
 class _HangingRedis:

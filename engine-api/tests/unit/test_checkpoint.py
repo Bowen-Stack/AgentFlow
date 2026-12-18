@@ -9,6 +9,7 @@ ExecutionState.apply 对 CHECKPOINT_CREATED 执行 clear + update(快照)，
 
 from __future__ import annotations
 
+import dataclasses
 import uuid
 from datetime import UTC, datetime
 
@@ -66,11 +67,26 @@ def test_checkpoint_snapshot_is_deep_copied():
     assert payload["variablesSnapshot"]["meta"]["tags"] == ["a"]
 
 
-def test_checkpoint_restores_steps_used():
+def test_checkpoint_does_not_override_event_derived_steps_used():
+    """steps_used 由 NODE_STARTED 事件折叠，checkpoint 快照不再覆盖它
+    （旧实现会因快照时点造成崩溃窗口内少计/重复计数）。"""
+
     state = _state()
     state.steps_used = 0
     state.apply(_checkpoint_event({"variablesSnapshot": {}, "stepsUsed": 7}, version=11))
-    assert state.steps_used == 7
+    assert state.steps_used == 0
+
+    started = _checkpoint_event({"attempt": 1}, version=12)
+    started = dataclasses.replace(started, event_type=EventType.NODE_STARTED, node_key="n1")
+    state.apply(started)
+    assert state.steps_used == 1
+    # 同一节点重试再次 NodeStarted 不重复计步
+    state.apply(dataclasses.replace(started, aggregate_version=13))
+    assert state.steps_used == 1
+    # 子图节点（key 含 #）不占顶层步数
+    child = dataclasses.replace(started, node_key="par#0#t", aggregate_version=14)
+    state.apply(child)
+    assert state.steps_used == 1
 
 
 def test_empty_snapshot_clears_variables():

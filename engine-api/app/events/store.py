@@ -150,16 +150,54 @@ class EventStore:
                 continue  # 并发追加冲突：重读版本号重试
         raise EventConcurrencyError(f"append conflict for execution {execution_id}")
 
-    async def read_all(self, execution_id: uuid.UUID) -> list[Event]:
+    async def max_fencing_token(self, execution_id: uuid.UUID) -> int:
+        """该执行已落库事件的最大 fencing token（0 表示尚无事件）。
+
+        这是 fencing 的持久水位：Redis 丢失 epoch 键后，Dispatcher 以它为下限
+        抬升新租约的 epoch，避免旧 writer 被永久拒绝导致执行卡死。
+        """
+        pool = self._require_pool()
+        async with pool.acquire() as conn:
+            value = await conn.fetchval(
+                "SELECT COALESCE(MAX(fencing_token), 0) FROM execution_event"
+                " WHERE execution_id = $1",
+                execution_id,
+            )
+        return int(value or 0)
+
+    async def read_page(
+        self,
+        execution_id: uuid.UUID,
+        *,
+        after_version: int = 0,
+        limit: int = 1000,
+    ) -> list[Event]:
+        """读侧分页：按 aggregate_version 键集分页，避免单条 SQL 取全量事件。"""
+        if limit <= 0:
+            raise ValueError("limit must be positive")
         pool = self._require_pool()
         async with pool.acquire() as conn:
             rows = await conn.fetch(
                 "SELECT seq, execution_id, event_type, node_key, payload, aggregate_version,"
                 " fencing_token, created_at"
-                " FROM execution_event WHERE execution_id = $1 ORDER BY aggregate_version",
+                " FROM execution_event WHERE execution_id = $1 AND aggregate_version > $2"
+                " ORDER BY aggregate_version LIMIT $3",
                 execution_id,
+                after_version,
+                limit,
             )
         return [self._row_to_event(r) for r in rows]
+
+    async def read_all(self, execution_id: uuid.UUID, *, page_size: int = 1000) -> list[Event]:
+        """按页读完一个执行的全部事件（键集分页，内存与单查询规模有界）。"""
+        events: list[Event] = []
+        after_version = 0
+        while True:
+            page = await self.read_page(execution_id, after_version=after_version, limit=page_size)
+            events.extend(page)
+            if len(page) < page_size:
+                return events
+            after_version = page[-1].aggregate_version
 
     async def tail(self, after_seq: int, limit: int, *, space_id: str | None = None) -> list[Event]:
         """全局事件尾读。space_id 非空时把空间谓词下推到 SQL。

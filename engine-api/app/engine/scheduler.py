@@ -174,14 +174,12 @@ class Scheduler:
     ) -> None:
         async with sem:
             await self._check_stop_conditions(execution_id, state, deadline_at, lease)
-            # 预占步数——asyncio 单线程保证 check+increment 之间无 await，
-            # 同层并行节点不能同时通过 max_steps 检查。
-            if policy.max_steps is not None:
-                if state.steps_used >= policy.max_steps:
-                    raise PermanentNodeError(
-                        "EXEC-MAX_STEPS_EXCEEDED", f"max steps {policy.max_steps} exceeded"
-                    )
-                state.steps_used += 1  # 预占，NODE_COMPLETED 不再重复计数
+            # 预占步数（单事件循环内同步完成）：steps_used 由 NODE_STARTED 事件折叠，
+            # 这里调用 reserve_step 只做 admission 控制与「已计数节点重入不重复占用」。
+            if policy.max_steps is not None and not state.reserve_step(key, policy.max_steps):
+                raise PermanentNodeError(
+                    "EXEC-MAX_STEPS_EXCEEDED", f"max steps {policy.max_steps} exceeded"
+                )
             await self._runner.run(
                 node=dag.nodes[key],
                 dag=dag,

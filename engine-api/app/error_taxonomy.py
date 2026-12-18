@@ -94,6 +94,7 @@ PERMANENT_CODES: frozenset[str] = frozenset(
         "SUBWF-NOT-FOUND-001",
         "SUBWF-RESOLVE-001",
         "SIDE-EFFECT-NEEDS-RECONCILIATION",
+        "SIDE-EFFECT-CONFLICT-001",
         "WF-STATE-001",
         "EVT-CONCURRENCY-001",
         "EVT-TERMINAL-001",

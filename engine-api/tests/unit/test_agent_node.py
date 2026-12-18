@@ -3,17 +3,29 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import json
 import uuid
 from typing import Any
 
 import pytest
 
-from app.commands.base import CommandResult
+from app.commands.base import CommandResult, make_fingerprint, make_operation_id
+from app.commands.idempotency import (
+    IdempotencyLedger,
+    SideEffectConflict,
+    idempotency_key_from_op,
+)
 from app.config import Settings
 from app.dsl.models import AgentConfig, AgentNode, AgentToolSpec
 from app.dsl.validate import validate_dsl
-from app.errors import BudgetExhaustedError, PermanentNodeError, TransientNodeError
+from app.errors import (
+    BudgetExhaustedError,
+    PermanentNodeError,
+    SideEffectConflictError,
+    TransientNodeError,
+)
+from app.events.types import Event, EventType
 from app.memory import InMemoryConversationMemory, RedisConversationMemory
 from app.nodes.agent import AgentExecutor, _compiled_validator, _schema_error
 from app.nodes.base import NodeContext, Policy
@@ -109,15 +121,18 @@ def _ctx(
     budget: Any = None,
     ledger: Any = None,
     space_id: str = "space-test",
+    execution_id: uuid.UUID | None = None,
+    attempt: int = 0,
+    node_key: str = "researcher",
 ) -> NodeContext:
     async def emit(event_type: Any, payload: dict[str, Any], *, node_key: str | None = None):
         emitted.append((str(event_type), payload))
         return None
 
     return NodeContext(
-        execution_id=uuid.uuid4(),
-        node_key="researcher",
-        attempt=0,
+        execution_id=execution_id or uuid.uuid4(),
+        node_key=node_key,
+        attempt=attempt,
         seed="seed",
         trace_id="trace",
         variables=variables
@@ -672,3 +687,118 @@ async def test_executor_aclose_closes_providers_with_and_without_closer() -> Non
 
     await AgentExecutor({"openai-compatible": provider}, None).aclose()
     assert provider.closed == 2
+
+
+# ---- 重试同 step 换参数不再被泛化成 NODE-INTERNAL-001 ----
+
+
+def _side_effect_event(
+    execution_id: uuid.UUID, event_type: EventType, payload: dict[str, Any]
+) -> Event:
+    return Event(
+        seq=1,
+        execution_id=execution_id,
+        event_type=event_type,
+        node_key="researcher",
+        payload=payload,
+        aggregate_version=1,
+        created_at=datetime.datetime.now(datetime.UTC),
+    )
+
+
+def _ledger_with_prior_call(
+    execution_id: uuid.UUID,
+    slot_operation_id: str,
+    old_args: dict[str, Any],
+    *,
+    completed: bool,
+) -> IdempotencyLedger:
+    old_fp = make_fingerprint("conn-weather", "weather.query", old_args)
+    stable = idempotency_key_from_op(slot_operation_id, old_fp)
+    meta = {"operationId": slot_operation_id, "fingerprint": old_fp, "idempotencyKey": stable}
+    events = [
+        _side_effect_event(execution_id, EventType.SIDE_EFFECT_INTENDED, {**meta, "attempt": 1})
+    ]
+    if completed:
+        events.append(
+            _side_effect_event(
+                execution_id,
+                EventType.SIDE_EFFECT_COMPLETED,
+                {**meta, "result": {"echo": old_args}, "status": "COMPLETED"},
+            )
+        )
+    return IdempotencyLedger.from_events(execution_id, events)
+
+
+@pytest.mark.asyncio
+async def test_agent_retry_with_changed_args_uses_new_operation_not_internal_error() -> None:
+    """第一次 attempt 工具 A 已完成，第二次同槽位模型改口 B（KEY_BASED）：走新操作。"""
+    eid = uuid.uuid4()
+    old_args = {"city": "北京"}
+    slot_op = make_operation_id(eid, "researcher:agent:get_weather:s1:t0")
+    ledger = _ledger_with_prior_call(eid, slot_op, old_args, completed=True)
+
+    provider = _ScriptedProvider(
+        [
+            ("", [_tool_call("get_weather", {"city": "上海"}, "c1")]),
+            ("上海多云。", []),
+        ]
+    )
+    connector = _FakeConnector("conn-weather")
+    emitted: list[tuple[str, dict[str, Any]]] = []
+    result = await _executor(provider, connector).execute(
+        _make_node(memory_key=None),
+        _ctx(emitted, execution_id=eid, attempt=2, ledger=ledger),
+    )
+
+    assert result.output["text"] == "上海多云。"
+    assert [call["params"] for call in connector.invocations] == [{"city": "上海"}]
+    intended = _events(emitted, "SideEffectIntended")
+    assert len(intended) == 1
+    assert intended[0]["operationId"] != slot_op
+    assert intended[0]["operationId"].startswith(f"{slot_op}:fp:")
+    assert len(_events(emitted, "SideEffectCompleted")) == 1
+
+
+@pytest.mark.asyncio
+async def test_agent_retry_changed_args_non_idempotent_unresolved_conflicts() -> None:
+    """NONE 能力工具旧意图未落定 + 同槽位换参数 → 独立冲突错误码，且不调用连接器。"""
+    eid = uuid.uuid4()
+    old_args = {"city": "北京"}
+    slot_op = make_operation_id(eid, "researcher:agent:get_weather:s1:t0")
+    ledger = _ledger_with_prior_call(eid, slot_op, old_args, completed=False)
+
+    provider = _ScriptedProvider(
+        [
+            ("", [_tool_call("get_weather", {"city": "上海"}, "c1")]),
+            ("不应该走到这里", []),
+        ]
+    )
+    connector = _FakeConnector("conn-weather")
+    emitted: list[tuple[str, dict[str, Any]]] = []
+    node = _make_node(
+        memory_key=None,
+        tools=[
+            AgentToolSpec(
+                name="get_weather",
+                description="查询城市天气",
+                connector_id="conn-weather",
+                operation="weather.query",
+                parameters_schema={
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}},
+                    "required": ["city"],
+                },
+                idempotency="NONE",
+            )
+        ],
+    )
+    with pytest.raises(SideEffectConflict) as excinfo:
+        await _executor(provider, connector).execute(
+            node, _ctx(emitted, execution_id=eid, attempt=2, ledger=ledger)
+        )
+
+    assert isinstance(excinfo.value, SideEffectConflictError)
+    assert excinfo.value.code == "SIDE-EFFECT-CONFLICT-001"
+    assert connector.invocations == []
+    assert _events(emitted, "SideEffectIntended") == []

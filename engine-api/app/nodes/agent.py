@@ -33,7 +33,11 @@ from ..commands.base import (
     make_fingerprint,
     make_operation_id,
 )
-from ..commands.idempotency import idempotency_key_from_op, recovery_decision
+from ..commands.idempotency import (
+    SideEffectConflict,
+    idempotency_key_from_op,
+    recovery_decision,
+)
 from ..commands.providers.model_capabilities import (
     REASONING_MIN_OUTPUT_TOKENS,
     is_reasoning_model,
@@ -509,18 +513,42 @@ class AgentExecutor:
         # 操作身份与 stage_call_id 同粒度（step/index）：同一工具在同一步被多次调用时，
         # 若仍按「节点+工具名」折叠成一个 operationId，恢复时不同参数的第二次调用会被
         # check_no_conflict 判成同键异参，或账本里只剩第一条结果。
-        operation_id = make_operation_id(
+        slot_operation_id = make_operation_id(
             ctx.execution_id, f"{ctx.node_key}:agent:{spec.name}:s{step}:t{index}"
         )
         fingerprint = make_fingerprint(spec.connector_id, spec.operation, args)
+        capability = IdempotencyCapability(spec.idempotency)
+        ledger = ctx.idempotency_ledger
+        operation_id = slot_operation_id
+        if ledger is not None:
+            # 重试时模型是非确定性的：同一个 step/index 可能重新规划出不同参数。
+            # 若槽位首次登记的 fp 与本次不同：
+            # - 非幂等工具且旧意图结果未落定（INTENDED/IN_PROGRESS/UNKNOWN）：
+            #   旧副作用可能已发生、新参数又是另一笔操作 → 显式冲突（独立错误码）
+            #   交给人工对账，绝不静默放行或重放；
+            # - 其他情况（旧操作已 COMPLETED，或工具天然可安全重放）：
+            #   按参数派生一个确定性的新 operationId，作为一次新的逻辑操作继续，
+            #   而不是让 SideEffectConflict 冒泡成 NODE-INTERNAL-001。
+            conflict_fp = ledger.fingerprint_conflict(slot_operation_id, fingerprint)
+            if conflict_fp is not None:
+                prior = ledger.lookup(idempotency_key_from_op(slot_operation_id, conflict_fp))
+                unresolved = prior is not None and prior.status in (
+                    "INTENDED",
+                    "IN_PROGRESS",
+                    "UNKNOWN",
+                )
+                if unresolved and capability is IdempotencyCapability.NONE:
+                    raise SideEffectConflict(slot_operation_id, conflict_fp, fingerprint)
+                operation_id = make_operation_id(
+                    ctx.execution_id,
+                    f"{ctx.node_key}:agent:{spec.name}:s{step}:t{index}:fp:{fingerprint[:16]}",
+                )
         # stableKey 必须与 operationId 同粒度：同一步里同参的两次独立调用
         # 仍是两个逻辑操作，不能退化成「节点+参数」级去重。
         stable_key = idempotency_key_from_op(operation_id, fingerprint)
         stage_call_id = (
             f"{make_call_id(ctx.execution_id, ctx.node_key, ctx.attempt)}/s{step}/t{index}"
         )
-        capability = IdempotencyCapability(spec.idempotency)
-        ledger = ctx.idempotency_ledger
         if ledger is not None:
             ledger.check_no_conflict(operation_id, fingerprint)
             decision = recovery_decision(ledger.lookup(stable_key), capability)
