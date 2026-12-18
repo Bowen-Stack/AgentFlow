@@ -58,9 +58,9 @@ Wait-ContainerSuccess 'agentflow-flyway'
 Wait-ContainerSuccess 'agentflow-grants'
 
 Write-Host '==> [2.6/5] 授权复核 + 种子数据（幂等，任一失败即终止）'
-# 演示口令：未显式设置时生成随机口令（启动结束打印），避免仓库固定口令被直接复用。
-# 种子按当前口令重新生成（bcrypt 由 engine venv 提供）。全容器模式允许宿主机
-# 没有 Python/bcrypt：此时回退静态种子的默认演示口令，并明确提示。
+# 演示口令：未显式设置时固定为 agentflow123（与 local.env 默认一致），
+# 也可显式设置 AF_DEMO_PASSWORD 覆盖。种子按当前口令重新生成（bcrypt 由
+# engine venv 提供）；全容器模式允许宿主机没有 Python/bcrypt 时回退静态种子。
 $seedPy = Join-Path $root 'engine-api/.venv/Scripts/python.exe'
 if (-not (Test-Path $seedPy)) { $seedPy = 'python' }
 $canGenSeed = $false
@@ -70,8 +70,9 @@ try {
 } catch { $canGenSeed = $false }
 if ($canGenSeed) {
   if ($null -eq $env:AF_DEMO_PASSWORD -or $env:AF_DEMO_PASSWORD -eq '') {
-    $env:AF_DEMO_PASSWORD = (& $seedPy -c 'import secrets; print(secrets.token_hex(8))')
-    if ($LASTEXITCODE -ne 0) { throw '生成演示口令失败' }
+    # 未显式设置时固定为 agentflow123，避免每次启动随机口令漂移；
+    # 如需自定义，显式设置 $env:AF_DEMO_PASSWORD 即可覆盖。
+    $env:AF_DEMO_PASSWORD = 'agentflow123'
   }
   & $seedPy (Join-Path $root 'scripts/gen-seed.py')
   if ($LASTEXITCODE -ne 0) { throw 'gen-seed.py 重新生成种子失败' }
