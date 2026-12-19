@@ -98,6 +98,10 @@ Windows PowerShell 对应命令：
 .\scripts\start-dev.ps1               # 开发模式
 ```
 
+生产部署在 `infra + app` 编排之上叠加 `ops/docker-compose.prod.yml`：必填凭据/端点必须由
+环境显式传入（缺一即配置校验失败），应用镜像版本通过 `AF_IMAGE_TAG` 固定，Cookie 默认
+Secure，各服务带资源上限与日志轮转。必填变量清单见 `ops/env/prod.env.example`。
+
 > 演示账号口令不再固定：start-dev 未显式设置 `AF_DEMO_PASSWORD` 时生成随机口令，
 > 启动结束打印（admin@agentflow.dev 等；宿主机缺 Python/bcrypt 的全容器模式回退
 > 静态种子默认口令并提示）。跑 e2e 时需携带同一 `AF_DEMO_PASSWORD`
