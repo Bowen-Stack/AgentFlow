@@ -29,6 +29,12 @@ spring:
       connect-timeout: ${AF_REDIS_CONNECT_TIMEOUT:2s}
   jackson:
     default-property-inclusion: non_null
+  task:
+    scheduling:
+      # 默认调度池；审计投递与事件投影另有独立调度器（见 SchedulingConfiguration）。
+      pool:
+        size: ${AF_SCHEDULING_POOL_SIZE:8}
+      thread-name-prefix: af-sched-
 
 agentflow:
   jwt:
@@ -42,10 +48,17 @@ agentflow:
   gateway:
     base-url: ${AF_GATEWAY_BASE}
     internal-token: ${AF_INTERNAL_TOKEN}
+  scheduling:
+    # 审计 outbox relay 与事件投影各自独占线程池，避免审计投递阻塞状态写回。
+    audit-pool-size: ${AF_AUDIT_SCHEDULER_POOL_SIZE:2}
+    projector-pool-size: ${AF_PROJECTOR_SCHEDULER_POOL_SIZE:2}
   engine:
     # 默认不预置任何 connectorId：真实连接器由 connector-service 目录按空间发现后并入授权集合。
     authorized-connectors: ${AF_AUTHORIZED_CONNECTORS:}
     poll-interval-ms: ${AF_ENGINE_POLL_INTERVAL_MS:500}
+    # 单轮投影最多读取的页数与最长耗时：积压时分多轮消化，不独占调度线程。
+    projector-max-batches: ${AF_PROJECTOR_MAX_BATCHES:10}
+    projector-max-duration-ms: ${AF_PROJECTOR_MAX_DURATION_MS:5000}
   # 登录页的演示账号提示（凭据与种子数据一致）。生产守护开启时无论此值如何都不会下发。
   # 默认 false：忘配环境变量时不会把演示管理员凭据下发给匿名访客；本地开发由
   # scripts/start-dev.* 显式置 AF_DEMO_ACCOUNTS=true 开启。
@@ -86,6 +99,9 @@ agentflow:
     sink: ${AF_AUDIT_SINK:auto}
     # outbox 重投节奏与降级阈值（连续失败 N 次后改直写，避免积压成黑洞）
     relay-interval-ms: ${AF_AUDIT_RELAY_INTERVAL_MS:2000}
+    # 单轮处理上限：有限批次 + 时间预算，避免 broker 不可达时占满调度线程
+    relay-batch: ${AF_AUDIT_RELAY_BATCH:20}
+    relay-max-round-duration-ms: ${AF_AUDIT_RELAY_MAX_ROUND_MS:2000}
     relay-initial-delay-ms: ${AF_AUDIT_RELAY_INITIAL_DELAY_MS:4000}
     degrade-after-attempts: ${AF_AUDIT_DEGRADE_AFTER_ATTEMPTS:3}
     # 降级仍持续失败达到这个次数后迁入 DEAD 隔离区（保留原始载荷，可人工重放）
@@ -102,6 +118,11 @@ agentflow:
     namesrv: ${AF_ROCKETMQ_NAMESRV}
     topic: af-audit-event
     producer-group: af-workflow-producer
+    # 生产者复用与同次发送的退避重试；跨轮退避由 outbox next_attempt_at 负责
+    send-timeout-ms: ${AF_MQ_SEND_TIMEOUT_MS:3000}
+    max-send-attempts: ${AF_MQ_MAX_SEND_ATTEMPTS:2}
+    retry-backoff-ms: ${AF_MQ_RETRY_BACKOFF_MS:200}
+    max-backoff-ms: ${AF_MQ_MAX_BACKOFF_MS:5000}
 
 logging:
   pattern:
