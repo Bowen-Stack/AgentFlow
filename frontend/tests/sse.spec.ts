@@ -71,6 +71,28 @@ describe('sse client', () => {
     expect(frames).toEqual([{ id: undefined, event: 'engine-event', data: 'ok' }])
   })
 
+  it('treats a normal stream end as a disconnect so callers can reconnect', async () => {
+    sseBody(['event: engine-event\ndata: {"seq":1}\n\n'])
+    const frames: SseFrame[] = []
+    const err = await new Promise<unknown>((resolve) => {
+      openSse('/x', { headers: {} }, {
+        onFrame: (f) => frames.push(f),
+        onError: resolve,
+      })
+    })
+    expect(frames).toHaveLength(1)
+    expect(String(err)).toContain('重新连接')
+  })
+
+  it('does not report onError when the caller closed the stream itself', async () => {
+    sseBody([': ka\n\n'])
+    const onError = vi.fn()
+    const session = openSse('/x', { headers: {} }, { onFrame: () => {}, onError })
+    session.close()
+    await new Promise((r) => setTimeout(r, 30))
+    expect(onError).not.toHaveBeenCalled()
+  })
+
   it('reports http errors', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 401, body: null }))
     const err = await new Promise<unknown>((resolve) => {

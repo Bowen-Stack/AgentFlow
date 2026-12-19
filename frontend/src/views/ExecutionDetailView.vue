@@ -12,10 +12,13 @@ import IoPanel from '@/components/execution/IoPanel.vue'
 import TracePanel from '@/components/execution/TracePanel.vue'
 import ExecutionGraph from '@/components/execution/ExecutionGraph.vue'
 import type { WorkflowDsl } from '@/dsl/types'
+import { canEditRole, currentSpaceRole } from '@/utils/roles'
 
 const route = useRoute()
 const auth = useAuthStore()
 const executionId = route.params.id as string
+const role = computed(() => currentSpaceRole())
+const canCancel = computed(() => canEditRole(role.value))
 
 const detail = ref<ExecutionDetail | null>(null)
 /** 执行当时冻结的不可变版本 DSL；图视图据此还原节点与连线。 */
@@ -69,10 +72,41 @@ function statusClass(s: string): string {
   }[s] ?? ''
 }
 
+/**
+ * 快照里携带的事件序号（后端若下发 lastEventSeq/eventSeq/lastSeq 则从它开始订阅）；
+ * 旧响应没有该字段时从 0 开始，查询到的事件会先应用再推进游标。
+ */
+function snapshotEventSeq(snapshot: ExecutionDetail): number {
+  const record = snapshot as ExecutionDetail & {
+    lastEventSeq?: number
+    eventSeq?: number
+    lastSeq?: number
+  }
+  const exec = snapshot.execution as ExecutionDetail['execution'] & {
+    lastEventSeq?: number
+    eventSeq?: number
+    lastSeq?: number
+  }
+  let max = 0
+  for (const value of [
+    record.lastEventSeq,
+    record.eventSeq,
+    record.lastSeq,
+    exec.lastEventSeq,
+    exec.eventSeq,
+    exec.lastSeq,
+  ]) {
+    if (typeof value === 'number' && Number.isFinite(value) && value > max) max = value
+  }
+  return max
+}
+
 async function load(): Promise<void> {
   const snapshot = await executionApi.detail(executionId, signal)
   if (disposed) return
   detail.value = snapshot
+  // 快照已包含的事件序号作为起点；重连/刷新时只允许前进，不把游标退回去重放
+  lastSeq.value = Math.max(lastSeq.value, snapshotEventSeq(snapshot))
   // 图的 DSL 是附加信息，不能阻塞 SSE 连接：实时态必须按原来的时序建立。
   void loadDsl()
 }
@@ -106,12 +140,34 @@ async function loadDsl(): Promise<void> {
  * 取不到就退回回放（下面的状态映射仍能兜住），不让实时通道因为这次查询失败而断开。
  */
 async function catchUpSeq(): Promise<void> {
-  try {
-    const page = await executionApi.events(executionId, lastSeq.value, 500, signal)
+  // 分页追平：查到的事件必须先应用（含终态），再推进游标；重复序号由 applyLiveEvent 去重
+  for (let pageNo = 0; pageNo < 100 && !disposed; pageNo += 1) {
+    let page: Awaited<ReturnType<typeof executionApi.events>>
+    try {
+      page = await executionApi.events(executionId, lastSeq.value, 500, signal)
+    } catch {
+      // 追平失败不阻断连接
+      return
+    }
     if (disposed) return
-    if (typeof page.lastSeq === 'number') lastSeq.value = Math.max(lastSeq.value, page.lastSeq)
-  } catch {
-    // 追平失败不阻断连接
+    const events = page.events ?? []
+    const before = lastSeq.value
+    for (const e of events) {
+      if (disposed) return
+      applyLiveEvent(e)
+      if (TERMINAL.has(detail.value?.execution.status ?? '')) break
+    }
+    if (TERMINAL.has(detail.value?.execution.status ?? '')) {
+      if (typeof page.lastSeq === 'number') {
+        lastSeq.value = Math.max(lastSeq.value, page.lastSeq)
+      }
+      return
+    }
+    if (typeof page.lastSeq === 'number') {
+      lastSeq.value = Math.max(lastSeq.value, page.lastSeq)
+    }
+    if (events.length < 500) return
+    if (typeof page.lastSeq === 'number' && page.lastSeq <= before && events.length === 0) return
   }
 }
 
@@ -132,38 +188,60 @@ async function selectNode(nodeKey: string): Promise<void> {
 }
 
 async function cancel(): Promise<void> {
+  if (!canCancel.value) {
+    error.value = '当前账号没有此操作权限：只读成员不能取消执行'
+    return
+  }
   await executionApi.cancel(executionId, signal)
   if (disposed) return
   await load()
 }
 
-function handleLiveEvent(e: EngineEvent): void {
-  if (!detail.value) return
-  if (typeof e.seq === 'number') {
-    if (e.seq <= lastSeq.value) return
-    lastSeq.value = e.seq
+function stopRealtime(note?: string): void {
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer)
+    reconnectTimer = null
   }
+  sse?.close()
+  sse = null
+  if (note !== undefined) liveNote.value = note
+}
+
+function applyLiveEvent(e: EngineEvent): boolean {
+  if (!detail.value) return false
+  if (typeof e.seq === 'number' && e.seq <= lastSeq.value) return false
   const exec = detail.value.execution
+  let terminal = false
   switch (e.eventType) {
     case 'ExecutionCreated':
-      exec.status = 'PENDING'
+      if (!TERMINAL.has(exec.status)) exec.status = 'PENDING'
       break
     case 'ExecutionStarted':
       // 万一回放了历史事件，也不能把已经挂起的执行标成运行中
       if (exec.status !== 'SUSPENDED' && !TERMINAL.has(exec.status)) exec.status = 'RUNNING'
       break
     case 'GateSuspended':
-      exec.status = 'SUSPENDED'
+      if (!TERMINAL.has(exec.status)) exec.status = 'SUSPENDED'
       break
     case 'GateResolved':
-      exec.status = 'RUNNING'
+      if (!TERMINAL.has(exec.status)) exec.status = 'RUNNING'
       break
     case 'ExecutionCompleted':
+      exec.status = 'SUCCEEDED'
+      terminal = true
+      break
     case 'ExecutionFailed':
+      exec.status = 'FAILED'
+      terminal = true
+      break
     case 'ExecutionCancelled':
+      exec.status = 'CANCELLED'
+      terminal = true
+      break
     case 'ExecutionTimedOut':
-      void load() // 终态：拉全量对齐投影
-      return
+      exec.status = 'TIMED_OUT'
+      terminal = true
+      break
     case 'OutputDelta':
       // 逐 token 增量：按 nodeKey 累加，展示打字机效果。payload.text 为增量片段。
       if (e.nodeKey) {
@@ -184,8 +262,9 @@ function handleLiveEvent(e: EngineEvent): void {
     default:
       break
   }
-  // 节点事件：轻量更新树（attempt 行以 displayOrder 对齐）
-  if (e.nodeKey) {
+
+  if (!terminal && e.nodeKey) {
+    // 节点事件：轻量更新树（attempt 行以 displayOrder 对齐）
     const rows = detail.value.nodes
     // GateSuspended / NodeRetryScheduled 这类事件的 payload 里没有 attempt：按 attempt=0
     // 去找会扑空，进而给同一个节点 push 一条重复行。没有 attempt 就按 nodeKey 找最后一行。
@@ -239,11 +318,49 @@ function handleLiveEvent(e: EngineEvent): void {
       } as NodeExecutionDto)
     }
   }
+
+  // 先应用事件，再推进游标；重复序号已在入口被跳过。
+  if (typeof e.seq === 'number') {
+    lastSeq.value = Math.max(lastSeq.value, e.seq)
+  }
+  if (terminal) {
+    stopRealtime('执行已结束')
+    void load() // 终态：拉全量对齐投影
+  }
+  return true
 }
 
-/** 建立 SSE；断线时先拉 REST 追平，再按退避自动重连（终态/卸载后停止）。 */
+/** 建立 SSE；断线或服务端正常结束都先拉 REST 追平，再带游标按退避重连（终态/卸载后停止）。 */
+function scheduleReconnect(): void {
+  if (disposed || TERMINAL.has(detail.value?.execution.status ?? '')) {
+    if (!disposed && TERMINAL.has(detail.value?.execution.status ?? '')) {
+      liveNote.value = '执行已结束'
+    }
+    return
+  }
+  if (reconnectTimer !== null) return
+  const delay = reconnectDelay
+  liveNote.value = `实时通道断开，${delay / 1000}s 后重连`
+  // 断线先追平 REST，避免重连间隔内的事件缺口；随后退避重连
+  void load().catch(() => {})
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null
+    if (disposed) return
+    if (TERMINAL.has(detail.value?.execution.status ?? '')) {
+      liveNote.value = '执行已结束'
+      return
+    }
+    reconnectDelay = Math.min(reconnectDelay * 2, 15000)
+    connectSse()
+  }, delay)
+}
+
 function connectSse(): void {
   if (disposed || TERMINAL.has(detail.value?.execution.status ?? '')) return
+  if (sse) {
+    sse.close()
+    sse = null
+  }
   const headers: Record<string, string> = {}
   if (auth.accessToken) headers['Authorization'] = `Bearer ${auth.accessToken}`
   if (auth.currentSpaceId) headers['X-Space-Id'] = auth.currentSpaceId
@@ -256,7 +373,7 @@ function connectSse(): void {
       reconnectDelay = 1000
       if (frame.event === 'engine-event') {
         try {
-          handleLiveEvent(JSON.parse(frame.data) as EngineEvent)
+          applyLiveEvent(JSON.parse(frame.data) as EngineEvent)
         } catch {
           // 忽略坏帧
         }
@@ -265,15 +382,14 @@ function connectSse(): void {
     onError: () => {
       sse?.close()
       sse = null
-      if (disposed || TERMINAL.has(detail.value?.execution.status ?? '')) return
-      liveNote.value = `实时通道断开，${reconnectDelay / 1000}s 后重连`
-      // 断线先追平 REST，避免重连间隔内的事件缺口；随后退避重连
-      void load().catch(() => {})
-      reconnectTimer = setTimeout(() => {
-        reconnectTimer = null
-        reconnectDelay = Math.min(reconnectDelay * 2, 15000)
-        connectSse()
-      }, reconnectDelay)
+      if (disposed || TERMINAL.has(detail.value?.execution.status ?? '')) {
+        if (!disposed && TERMINAL.has(detail.value?.execution.status ?? '')) {
+          liveNote.value = '执行已结束'
+        }
+        return
+      }
+      // 连接正常结束与网络错误同一路径：按 lastSeq 追平、退避重连
+      scheduleReconnect()
     },
   })
   liveNote.value = '实时推送中'
@@ -294,13 +410,20 @@ onMounted(async () => {
   }
   await catchUpSeq()
   if (disposed) return
+  if (TERMINAL.has(detail.value?.execution.status ?? '')) {
+    liveNote.value = '执行已结束'
+    return
+  }
   connectSse()
 })
 
 onUnmounted(() => {
   disposed = true
   requestController.abort()
-  if (reconnectTimer !== null) clearTimeout(reconnectTimer)
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer)
+    reconnectTimer = null
+  }
   sse?.close()
   sse = null
 })
@@ -327,8 +450,9 @@ onUnmounted(() => {
       >{{ liveNote }}</span>
       <div class="af-spacer" />
       <button
-        v-if="detail && !TERMINAL.has(detail.execution.status)"
+        v-if="detail && !TERMINAL.has(detail.execution.status) && canCancel"
         class="af-btn af-btn--sm af-btn--danger"
+        :title="!canCancel ? '只读成员不能取消执行' : undefined"
         @click="cancel"
       >
         取消执行

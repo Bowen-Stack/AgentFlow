@@ -5,6 +5,7 @@ import { useRouter } from 'vue-router'
 import { errorText } from '@/api/errors'
 import { knowledgeApi, workflowApi } from '@/api'
 import type { WorkflowDsl } from '@/dsl/types'
+import { canEditRole, currentSpaceRole, isViewerRole } from '@/utils/roles'
 import type {
   KnowledgeBaseDto,
   KnowledgeDocumentDto,
@@ -14,6 +15,9 @@ import type {
 defineOptions({ name: 'KnowledgeView' })
 
 const router = useRouter()
+const role = computed(() => currentSpaceRole())
+const isViewer = computed(() => isViewerRole(role.value))
+const canEdit = computed(() => canEditRole(role.value))
 const bases = ref<KnowledgeBaseDto[]>([])
 const selectedId = ref('')
 const documents = ref<KnowledgeDocumentDto[]>([])
@@ -58,6 +62,10 @@ async function loadDocuments(): Promise<void> {
 }
 
 async function createBase(): Promise<void> {
+  if (!canEdit.value) {
+    error.value = '当前账号没有此操作权限：只读成员不能修改知识库'
+    return
+  }
   if (!newName.value.trim()) return
   busy.value = true
   error.value = null
@@ -77,6 +85,10 @@ async function createBase(): Promise<void> {
 }
 
 async function removeBase(id: string): Promise<void> {
+  if (!canEdit.value) {
+    error.value = '当前账号没有此操作权限：只读成员不能修改知识库'
+    return
+  }
   if (!window.confirm('删除知识库会同时删除其中的文档与切片，确定继续？')) return
   busy.value = true
   try {
@@ -92,6 +104,10 @@ async function removeBase(id: string): Promise<void> {
 }
 
 async function addDocument(): Promise<void> {
+  if (!canEdit.value) {
+    error.value = '当前账号没有此操作权限：只读成员不能修改知识库'
+    return
+  }
   if (!selectedId.value || !docContent.value.trim()) return
   busy.value = true
   error.value = null
@@ -139,6 +155,10 @@ function onFile(event: Event): void {
 }
 
 async function uploadFile(): Promise<void> {
+  if (!canEdit.value) {
+    error.value = '当前账号没有此操作权限：只读成员不能修改知识库'
+    return
+  }
   if (!selectedId.value || !selectedFile.value) return
   busy.value = true
   error.value = null
@@ -160,6 +180,10 @@ async function uploadFile(): Promise<void> {
 }
 
 async function removeDocument(id: string): Promise<void> {
+  if (!canEdit.value) {
+    error.value = '当前账号没有此操作权限：只读成员不能修改知识库'
+    return
+  }
   busy.value = true
   try {
     await knowledgeApi.removeDocument(id)
@@ -194,6 +218,10 @@ async function testSearch(): Promise<void> {
 
 /** 一键生成引用该知识库的问答工作流，避免用户手抄 UUID 到 DSL。 */
 async function createWorkflow(): Promise<void> {
+  if (!canEdit.value) {
+    error.value = '当前账号没有此操作权限：只读成员不能修改知识库'
+    return
+  }
   if (!selected.value) return
   busy.value = true
   error.value = null
@@ -293,6 +321,13 @@ onMounted(loadBases)
     >
       {{ notice }}
     </div>
+    <div
+      v-if="isViewer"
+      class="af-panel"
+      style="margin-bottom: 12px; padding: 8px 12px; border-color: var(--af-accent-border)"
+    >
+      <span class="af-accent">只读成员</span> · 当前为只读成员：可以浏览与检索文档，不能新建/删除知识库、导入文档或创建问答工作流。
+    </div>
 
     <div class="kb-layout">
       <section class="af-panel kb-side">
@@ -326,7 +361,10 @@ onMounted(loadBases)
           >{{ b.documentCount }} 文档 · {{ b.chunkCount }} 片段</span>
         </button>
 
-        <div style="border-top: 1px solid var(--af-border); margin: 12px 0; padding-top: 12px">
+        <div
+          v-if="canEdit"
+          style="border-top: 1px solid var(--af-border); margin: 12px 0; padding-top: 12px"
+        >
           <label class="af-label">新建知识库</label>
           <input
             v-model="newName"
@@ -363,6 +401,7 @@ onMounted(loadBases)
           </div>
           <div class="af-spacer" />
           <button
+            v-if="canEdit"
             class="af-btn af-btn--sm"
             :disabled="busy"
             @click="createWorkflow"
@@ -370,6 +409,7 @@ onMounted(loadBases)
             用此知识库创建问答工作流
           </button>
           <button
+            v-if="canEdit"
             class="af-btn af-btn--sm af-btn--danger"
             :disabled="busy"
             @click="removeBase(selected.id)"
@@ -378,7 +418,10 @@ onMounted(loadBases)
           </button>
         </div>
 
-        <div class="kb-block">
+        <div
+          v-if="canEdit"
+          class="kb-block"
+        >
           <div class="af-label">
             导入文档
           </div>
@@ -459,6 +502,7 @@ onMounted(loadBases)
                 </td>
                 <td>
                   <button
+                    v-if="canEdit"
                     class="af-btn af-btn--sm af-btn--danger"
                     :disabled="busy"
                     @click="removeDocument(d.id)"

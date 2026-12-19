@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { triggerApi, workflowApi } from '@/api'
 import { describeError, type DescribedError } from '@/api/errors'
 import { formatInstant } from '@/utils/instant'
+import { canEditRole, currentSpaceRole, isViewerRole } from '@/utils/roles'
 import { initialVariables } from '@/dsl/run-defaults'
 import { MISFIRE_POLICY_VALUES, type MisfirePolicyValue } from '@/dsl/contract-enums'
 import RunVariablesForm from '@/components/canvas/RunVariablesForm.vue'
@@ -36,12 +37,35 @@ const preview = ref<CronPreviewDto | null>(null)
 const previewError = ref<string | null>(null)
 let previewTimer: ReturnType<typeof setTimeout> | undefined
 
+/** 当前空间角色：VIEWER 只读，不能查看完整触发地址或修改触发器。 */
+const role = computed(() => currentSpaceRole())
+const isViewer = computed(() => isViewerRole(role.value))
+const canManage = computed(() => canEditRole(role.value))
+
 const webhook = computed(() => triggers.value.find((t) => t.type === 'WEBHOOK') ?? null)
 const schedule = computed(() => triggers.value.find((t) => t.type === 'SCHEDULE') ?? null)
+/** 新建 Webhook 时的「必须签名」开关，默认开启（与后端新触发器默认一致）。 */
+const requireSignatureDraft = ref(true)
+const signatureRequired = computed(() =>
+  typeof webhook.value?.requireSignature === 'boolean'
+    ? webhook.value.requireSignature
+    : requireSignatureDraft.value,
+)
+const tokenMasked = computed(() => isMaskedToken(webhook.value?.token))
+/** 只读成员或拿到打码令牌时不拼出可复制的完整入口地址。 */
+const canShowHookUrl = computed(
+  () => canManage.value && Boolean(webhook.value?.token) && !tokenMasked.value,
+)
 const hookUrl = computed(() =>
-  webhook.value ? `${window.location.origin}/api/v1/hooks/${webhook.value.token}` : '',
+  canShowHookUrl.value && webhook.value
+    ? `${window.location.origin}/api/v1/hooks/${webhook.value.token}`
+    : '',
 )
 const published = computed(() => Boolean(def.value?.currentVersionId))
+
+function isMaskedToken(token: string | null | undefined): boolean {
+  return typeof token === 'string' && token.includes('****')
+}
 
 const CRON_PRESETS = [
   { label: '每小时整点', value: '0 * * * *' },
@@ -83,6 +107,10 @@ async function load(): Promise<void> {
     dslVariables.value = dsl.variables ?? {}
   }
   triggers.value = await triggerApi.list(workflowId)
+  // 后端新字段：旧版响应没有 requireSignature 时保留默认开启/用户当前选择
+  if (typeof webhook.value?.requireSignature === 'boolean') {
+    requireSignatureDraft.value = webhook.value.requireSignature
+  }
   if (schedule.value?.cron) cronDraft.value = schedule.value.cron
   concurrency.value = detail.definition.maxConcurrent ?? 0
   concurrencyDraft.value = concurrency.value
@@ -103,13 +131,21 @@ function instantText(iso: string | null): string {
  * 输入停顿 350ms 才请求，避免边打字边打后端。
  */
 function schedulePreview(): void {
+  if (!canManage.value) return
   if (previewTimer) clearTimeout(previewTimer)
   previewTimer = setTimeout(() => {
+    previewTimer = undefined
     void loadPreview()
   }, 350)
 }
 
 async function loadPreview(): Promise<void> {
+  if (!canManage.value) {
+    // previewCron 需要编辑权限：只读成员不请求，避免进页面就 403
+    preview.value = null
+    previewError.value = null
+    return
+  }
   const cron = cronDraft.value.trim()
   if (!cron) {
     preview.value = null
@@ -129,6 +165,17 @@ async function loadPreview(): Promise<void> {
 watch(cronDraft, schedulePreview)
 
 async function run<T>(action: () => Promise<T>, message: string): Promise<T | null> {
+  if (!canManage.value) {
+    notice.value = null
+    error.value = {
+      text: '当前账号没有此操作权限',
+      hint: '只读成员不能管理触发器，请联系空间管理员开通编辑权限',
+      detail: null,
+      code: null,
+      traceId: null,
+    }
+    return null
+  }
   busy.value = true
   error.value = null
   notice.value = null
@@ -163,10 +210,32 @@ const secretHint = computed(() =>
 
 function createWebhook(): void {
   void run(
-    () => triggerApi.create(workflowId, { type: 'WEBHOOK' }),
+    () => triggerApi.create(workflowId, {
+      type: 'WEBHOOK',
+      requireSignature: requireSignatureDraft.value,
+    }),
     'Webhook 已创建，请复制签名密钥并复制链接',
   ).then((created) => {
     if (created?.secret) revealedSecret.value = created.secret
+  })
+}
+
+/** 已有 Webhook 的「必须签名」开关：PATCH 成功后以服务端返回值为准，旧版后端缺字段时保留本地选择。 */
+function toggleRequireSignature(item: TriggerDto, value: boolean): void {
+  if (!canManage.value) return
+  const previous = requireSignatureDraft.value
+  requireSignatureDraft.value = value
+  void run(
+    () => triggerApi.patch(item.id, { requireSignature: value }),
+    value ? '已要求 Webhook 必须签名' : 'Webhook 签名已改为可选',
+  ).then((updated) => {
+    if (!updated) {
+      requireSignatureDraft.value = previous
+      return
+    }
+    if (typeof updated.requireSignature === 'boolean') {
+      requireSignatureDraft.value = updated.requireSignature
+    }
   })
 }
 
@@ -243,6 +312,14 @@ onMounted(() => {
     error.value = describeError(e)
   })
 })
+
+onUnmounted(() => {
+  // 卸载时清理 cron 预览防抖定时器；watch 由组件作用域自动停止
+  if (previewTimer) {
+    clearTimeout(previewTimer)
+    previewTimer = undefined
+  }
+})
 </script>
 
 <template>
@@ -297,6 +374,13 @@ onMounted(() => {
     >
       这条工作流还没有发布版本，触发会以 409 失败；先在画布上「冻结并发布」。
     </div>
+    <div
+      v-if="isViewer"
+      class="af-panel"
+      style="margin-bottom: 12px; padding: 8px 12px; border-color: var(--af-accent-border)"
+    >
+      <span class="af-accent">只读成员</span> · 当前为只读成员，没有管理权限，无法查看完整入口地址或修改触发器。
+    </div>
 
     <div
       class="af-panel"
@@ -309,30 +393,60 @@ onMounted(() => {
           style="font-size: 12px"
         >外部系统 POST 一次就触发一轮执行</span>
         <div class="af-spacer" />
-        <button
-          v-if="!webhook"
-          class="af-btn af-btn--sm af-btn--primary"
-          :disabled="busy"
-          @click="createWebhook"
-        >
-          创建 Webhook
-        </button>
+        <template v-if="!webhook">
+          <label
+            v-if="canManage"
+            class="af-faint"
+            style="display: flex; gap: 4px; align-items: center; font-size: 12px"
+          >
+            <input
+              type="checkbox"
+              :checked="requireSignatureDraft"
+              :disabled="busy"
+              @change="requireSignatureDraft = ($event.target as HTMLInputElement).checked"
+            >
+            必须签名（默认开启）
+          </label>
+          <button
+            v-if="canManage"
+            class="af-btn af-btn--sm af-btn--primary"
+            :disabled="busy"
+            @click="createWebhook"
+          >
+            创建 Webhook
+          </button>
+        </template>
       </div>
 
       <template v-if="webhook">
-        <label class="af-label">入口地址</label>
-        <div style="display: flex; gap: 6px; margin-bottom: 8px">
-          <input
-            class="af-input mono"
-            :value="hookUrl"
-            readonly
-          >
-          <button
-            class="af-btn af-btn--sm"
-            @click="copy(hookUrl, '链接')"
-          >
-            复制
-          </button>
+        <template v-if="canShowHookUrl">
+          <label class="af-label">入口地址</label>
+          <div style="display: flex; gap: 6px; margin-bottom: 8px">
+            <input
+              class="af-input mono"
+              :value="hookUrl"
+              readonly
+            >
+            <button
+              class="af-btn af-btn--sm"
+              @click="copy(hookUrl, '链接')"
+            >
+              复制
+            </button>
+          </div>
+        </template>
+        <div
+          v-else
+          class="af-panel"
+          style="margin-bottom: 10px; padding: 8px 10px; font-size: 12px; line-height: 1.7"
+        >
+          <template v-if="!canManage">
+            只读成员没有管理权限，不显示可复制的完整触发地址。
+            <span v-if="tokenMasked">当前令牌：<code class="mono">{{ webhook.token }}</code></span>
+          </template>
+          <template v-else>
+            服务端返回的入口令牌已打码，无法生成完整地址：<code class="mono">{{ webhook.token }}</code>
+          </template>
         </div>
 
         <label class="af-label">签名密钥（X-AF-Signature）</label>
@@ -343,28 +457,38 @@ onMounted(() => {
             :value="secretText ?? ''"
             readonly
           >
-          <button
-            class="af-btn af-btn--sm"
-            :disabled="secretText === null"
-            @click="showSecret = !showSecret"
-          >
-            {{ showSecret ? '隐藏' : '显示' }}
-          </button>
-          <button
-            class="af-btn af-btn--sm"
-            :disabled="!secretText"
-            @click="copy(secretText ?? '', '密钥')"
-          >
-            复制
-          </button>
+          <template v-if="canManage">
+            <button
+              class="af-btn af-btn--sm"
+              :disabled="secretText === null"
+              @click="showSecret = !showSecret"
+            >
+              {{ showSecret ? '隐藏' : '显示' }}
+            </button>
+            <button
+              class="af-btn af-btn--sm"
+              :disabled="!secretText"
+              @click="copy(secretText ?? '', '密钥')"
+            >
+              复制
+            </button>
+          </template>
         </div>
         <p
           class="af-faint"
           style="margin: 0 0 10px; font-size: 11px; line-height: 1.7"
         >
           {{ secretHint }}
-          签名可选：带上 <code>X-AF-Signature: sha256=HMAC_SHA256(secret, 原始请求体)</code>
-          就会校验，建议同时带 <code>X-AF-Timestamp</code>（秒）防止重放；
+          <template v-if="signatureRequired">
+            已开启「必须签名」：每次请求必须带
+            <code>X-AF-Signature: sha256=HMAC_SHA256(secret, timestamp + "." + nonce + "." + 原始请求体)</code>、
+            <code>X-AF-Timestamp</code>（秒）与 <code>X-AF-Nonce</code>（8-128 位一次性随机串），否则会被拒绝。
+          </template>
+          <template v-else>
+            签名可选：带上
+            <code>X-AF-Signature: sha256=HMAC_SHA256(secret, timestamp + "." + nonce + "." + 原始请求体)</code>、
+            <code>X-AF-Timestamp</code>（秒）与 <code>X-AF-Nonce</code> 会校验；不带签名则仅凭入口地址中的令牌鉴权。
+          </template>
           幂等用 <code>X-AF-Idempotency-Key</code>，重复投递不会重复执行。
         </p>
 
@@ -376,10 +500,22 @@ onMounted(() => {
             <input
               type="checkbox"
               :checked="webhook.enabled"
-              :disabled="busy"
+              :disabled="busy || !canManage"
               @change="toggle(webhook, ($event.target as HTMLInputElement).checked)"
             >
             启用
+          </label>
+          <label
+            class="af-faint"
+            style="display: flex; gap: 4px; align-items: center; font-size: 12px"
+          >
+            <input
+              type="checkbox"
+              :checked="signatureRequired"
+              :disabled="busy || !canManage"
+              @change="toggleRequireSignature(webhook, ($event.target as HTMLInputElement).checked)"
+            >
+            必须签名
           </label>
           <span
             class="mono af-faint"
@@ -388,20 +524,22 @@ onMounted(() => {
             创建于 {{ formatInstant(webhook.createdAt) }}
           </span>
           <div class="af-spacer" />
-          <button
-            class="af-btn af-btn--sm"
-            :disabled="busy"
-            @click="rotate"
-          >
-            轮换令牌
-          </button>
-          <button
-            class="af-btn af-btn--sm af-btn--danger"
-            :disabled="busy"
-            @click="remove(webhook)"
-          >
-            删除
-          </button>
+          <template v-if="canManage">
+            <button
+              class="af-btn af-btn--sm"
+              :disabled="busy"
+              @click="rotate"
+            >
+              轮换令牌
+            </button>
+            <button
+              class="af-btn af-btn--sm af-btn--danger"
+              :disabled="busy"
+              @click="remove(webhook)"
+            >
+              删除
+            </button>
+          </template>
         </div>
       </template>
     </div>
@@ -424,12 +562,14 @@ onMounted(() => {
           v-model="cronDraft"
           class="af-input mono"
           placeholder="0 9 * * *"
+          :disabled="busy || !canManage"
         >
         <button
           v-for="preset in CRON_PRESETS"
           :key="preset.value"
           class="af-btn af-btn--sm"
           :title="preset.value"
+          :disabled="busy || !canManage"
           @click="cronDraft = preset.value"
         >
           {{ preset.label }}
@@ -466,7 +606,7 @@ onMounted(() => {
             v-model="misfirePolicy"
             type="radio"
             :value="item.value"
-            :disabled="busy"
+            :disabled="busy || !canManage"
             style="margin-top: 3px"
           >
           <span>
@@ -487,7 +627,7 @@ onMounted(() => {
           min="0"
           max="64"
           style="width: 84px"
-          :disabled="busy"
+          :disabled="busy || !canManage"
         >
         <span
           class="af-faint"
@@ -498,23 +638,25 @@ onMounted(() => {
         </span>
         <button
           class="af-btn af-btn--sm"
-          :disabled="busy || !concurrencyDirty"
+          :disabled="busy || !canManage || !concurrencyDirty"
           @click="saveConcurrency"
         >
           保存上限
         </button>
       </div>
 
-      <RunVariablesForm
-        v-model="scheduleValues"
-        :variables="dslVariables"
-      />
+      <div :style="!canManage ? 'pointer-events: none; opacity: 0.6' : undefined">
+        <RunVariablesForm
+          v-model="scheduleValues"
+          :variables="dslVariables"
+        />
+      </div>
 
       <div style="display: flex; align-items: center; gap: 12px; margin-top: 12px; flex-wrap: wrap">
         <button
           v-if="!schedule"
           class="af-btn af-btn--sm af-btn--primary"
-          :disabled="busy"
+          :disabled="busy || !canManage"
           @click="createSchedule"
         >
           创建定时触发
@@ -522,7 +664,7 @@ onMounted(() => {
         <template v-else>
           <button
             class="af-btn af-btn--sm af-btn--primary"
-            :disabled="busy"
+            :disabled="busy || !canManage"
             @click="saveSchedule"
           >
             保存
@@ -534,7 +676,7 @@ onMounted(() => {
             <input
               type="checkbox"
               :checked="schedule.enabled"
-              :disabled="busy"
+              :disabled="busy || !canManage"
               @change="toggle(schedule, ($event.target as HTMLInputElement).checked)"
             >
             启用
@@ -560,6 +702,7 @@ onMounted(() => {
           </span>
           <div class="af-spacer" />
           <button
+            v-if="canManage"
             class="af-btn af-btn--sm af-btn--danger"
             :disabled="busy"
             @click="remove(schedule)"

@@ -24,6 +24,16 @@ describe('graph-ops', () => {
     expect(addEdge(edges, 'start', 'draft')).toBeNull()
   })
 
+  it('addEdge 可带分支标签，同一分支重复或同源同标签冲突都拒绝', () => {
+    const next = addEdge([], 'gate', 'end', 'yes')
+    expect(next).toEqual([
+      { id: 'gate->end#yes', source: 'gate', target: 'end', label: 'yes' },
+    ])
+    expect(addEdge(next!, 'gate', 'other', 'yes')).toBeNull()
+    expect(addEdge(next!, 'gate', 'end', 'yes')).toBeNull()
+    expect(addEdge(next!, 'gate', 'end', 'default')).not.toBeNull()
+  })
+
   it('removeEdge 只删指定连线', () => {
     expect(removeEdge(edges, 'draft->end').map((e) => e.id)).toEqual(['start->draft'])
   })

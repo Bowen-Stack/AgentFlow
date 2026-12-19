@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { ApiError } from '@/api/http'
 import type * as ApiModule from '@/api'
 import CanvasEditorView from '@/views/CanvasEditorView.vue'
 
@@ -11,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   models: vi.fn(),
   connections: vi.fn(),
+  leaveGuard: null as null | (() => boolean | Promise<boolean> | void),
+  role: null as string | null,
 }))
 
 vi.mock('@/api', async (importOriginal) => {
@@ -29,9 +32,24 @@ vi.mock('@/api', async (importOriginal) => {
   }
 })
 
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: () => ({
+    user: mocks.role
+      ? { memberships: [{ tenantId: 's1', name: 'Space One', type: 'SPACE', role: mocks.role }] }
+      : null,
+    currentSpaceId: 's1',
+  }),
+}))
+
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: { id: 'wf-1' } }),
-  useRouter: () => ({ push: mocks.push }),
+  useRouter: () => ({
+    push: mocks.push,
+    beforeEach: (fn: () => boolean | Promise<boolean> | void) => {
+      mocks.leaveGuard = fn
+      return () => {}
+    },
+  }),
 }))
 
 // Vue Flow 依赖真实尺寸与坐标系统，jsdom 下不渲染；这里替身只保留事件契约，
@@ -77,7 +95,7 @@ const DSL = {
   ],
 }
 
-async function mountCanvas() {
+async function mountCanvas(dsl: unknown = DSL) {
   mocks.detail.mockResolvedValue({
     definition: {
       seq: 1,
@@ -86,7 +104,7 @@ async function mountCanvas() {
       description: null,
       status: 'DRAFT',
       currentVersionId: null,
-      draftDsl: JSON.stringify(DSL),
+      draftDsl: JSON.stringify(dsl),
       draftChecksum: null,
       createdBy: 'u-editor',
       createdAt: '2026-01-01T00:00:00Z',
@@ -98,12 +116,29 @@ async function mountCanvas() {
   await flushPromises()
   return wrapper
 }
+
+const CONDITION_DSL = {
+  dslVersion: '1.0',
+  variables: {},
+  nodes: [
+    { key: 'start', type: 'start', config: {} },
+    {
+      key: 'gate',
+      type: 'condition',
+      config: { cases: [{ name: 'yes', when: 'True' }], elseBranch: 'default' },
+    },
+    { key: 'end', type: 'end', config: { resultMapping: { answer: 'ok' } } },
+  ],
+  edges: [{ from: 'start', to: 'gate' }],
+}
 function flow(wrapper: Awaited<ReturnType<typeof mountCanvas>>) {
   return wrapper.findComponent({ name: 'VueFlow' })
 }
 
 describe('画布交互', () => {
   beforeEach(() => {
+    mocks.leaveGuard = null
+    mocks.role = null
     mocks.detail.mockReset()
     mocks.saveDraft.mockReset()
     mocks.saveDraft.mockResolvedValue({ ok: true, checksum: 'sum-draft' })
@@ -201,6 +236,39 @@ describe('画布交互', () => {
 
     const nodes = flow(wrapper).props('nodes') as { id: string }[]
     expect(nodes.map((n) => n.id)).toEqual(['start', 'draft', 'end'])
+  })
+
+  it('从 condition 节点拉线必须先选分支，不能留下无标签出边', async () => {
+    const wrapper = await mountCanvas(CONDITION_DSL)
+    flow(wrapper).vm.$emit('connect', { source: 'gate', target: 'end' })
+    await flushPromises()
+
+    // 尚未选择分支时没有落边，先弹出分支选择
+    let edges = flow(wrapper).props('edges') as { id: string; label?: string }[]
+    expect(edges.map((e) => e.id)).toEqual(['start->gate'])
+    expect(wrapper.text()).toContain('选择分支（必填）')
+
+    const yes = wrapper.findAll('button').find((b) => b.text() === 'yes')
+    expect(yes).toBeTruthy()
+    await yes!.trigger('click')
+    await flushPromises()
+
+    edges = flow(wrapper).props('edges') as { id: string; label?: string }[]
+    expect(edges.map((e) => e.id)).toEqual(['start->gate', 'gate->end#yes'])
+    expect(edges.find((e) => e.id === 'gate->end#yes')?.label).toBe('yes')
+  })
+
+  it('已有的无标签分支连线在画布对象上带错误标记 class', async () => {
+    const wrapper = await mountCanvas({
+      ...CONDITION_DSL,
+      edges: [
+        { from: 'start', to: 'gate' },
+        { from: 'gate', to: 'end' },
+      ],
+    })
+    const edges = flow(wrapper).props('edges') as { id: string; class?: string }[]
+    expect(edges.find((e) => e.id === 'gate->end')?.class).toBe('af-edge--invalid')
+    expect(wrapper.text()).toContain('处校验问题')
   })
 
   it('已有 start 时节点面板禁用 start', async () => {
@@ -374,5 +442,173 @@ describe('画布交互', () => {
     await flushPromises()
     expect(mocks.trigger).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('还差必填项')
+  })
+
+  it('修改草稿后防抖期间顶栏显示有未保存修改，手动保存成功后才显示已保存', async () => {
+    const wrapper = await mountCanvas()
+    const llmBtn = wrapper
+      .find('.af-palette')
+      .findAll('button')
+      .find((b) => b.find('.af-palette__type').text() === 'llm')
+    await llmBtn!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.af-topbar').text()).toContain('有未保存修改')
+    expect(wrapper.find('.af-topbar').text()).not.toContain('已保存')
+    expect(mocks.saveDraft).not.toHaveBeenCalled()
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+    // 之前用例挂载的画布仍监听 window（既有测试模式），只需确认本次保存已成功落盘
+    expect(mocks.saveDraft).toHaveBeenCalled()
+    expect(wrapper.find('.af-topbar').text()).toContain('已保存')
+  })
+
+  it('应用 DSL 源码会立即标记未保存并触发保存', async () => {
+    const wrapper = await mountCanvas()
+    const dslBtn = wrapper.findAll('button').find((b) => b.text() === 'DSL')
+    await dslBtn!.trigger('click')
+    await flushPromises()
+    const textarea = wrapper.find('.af-source textarea')
+    const edited = JSON.parse(String((textarea.element as HTMLTextAreaElement).value))
+    edited.nodes[1].config.model = 'changed-model'
+    await textarea.setValue(JSON.stringify(edited))
+    const apply = wrapper.findAll('button').find((b) => b.text() === '应用')
+    await apply!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.saveDraft).toHaveBeenCalledTimes(1)
+    const saved = mocks.saveDraft.mock.calls[0][1] as { nodes: { key: string; config: { model?: string } }[] }
+    expect(saved.nodes.find((n) => n.key === 'draft')?.config.model).toBe('changed-model')
+    expect(wrapper.find('.af-topbar').text()).toContain('已保存')
+  })
+
+  it('保存失败时冻结与冻结并发布都中止，并显示原因', async () => {
+    mocks.saveDraft.mockRejectedValue(new ApiError({
+      status: 422,
+      title: 'Unprocessable Entity',
+      detail: 'branch gate is missing an edge for low',
+      code: 'DSL-BRANCH-001',
+      traceId: 'trace-1',
+      errors: [],
+    } as never))
+    const wrapper = await mountCanvas()
+    const freezeBtn = wrapper.findAll('button').find((b) => b.text() === '冻结版本')
+    await freezeBtn!.trigger('click')
+    await flushPromises()
+    expect(mocks.freeze).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('branch gate is missing an edge for low')
+
+    const publishBtn = wrapper.findAll('button').find((b) => b.text() === '冻结并发布')
+    await publishBtn!.trigger('click')
+    await flushPromises()
+    expect(mocks.freeze).not.toHaveBeenCalled()
+  })
+
+  it('保存失败时运行中止，不触发执行', async () => {
+    mocks.saveDraft.mockRejectedValue(new ApiError({
+      status: 422,
+      title: 'Unprocessable Entity',
+      detail: 'save failed reason',
+      code: 'DSL-VALIDATION-001',
+      traceId: 'trace-2',
+      errors: [],
+    } as never))
+    const wrapper = await mountCanvas()
+    const open = wrapper.findAll('button').find((b) => b.text() === '运行')
+    await open!.trigger('click')
+    await flushPromises()
+    await wrapper.find('.af-modal .af-input').setValue('退款怎么申请')
+    const confirm = wrapper.findAll('button').find((b) => b.text() === '触发执行')
+    await confirm!.trigger('click')
+    await flushPromises()
+    expect(mocks.trigger).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('save failed reason')
+  })
+
+  it('应用模板必须等保存成功：失败时保留弹窗并提示原因，不宣称已保存', async () => {
+    mocks.saveDraft.mockRejectedValue(new ApiError({
+      status: 422,
+      title: 'Unprocessable Entity',
+      detail: 'template draft rejected',
+      code: 'DSL-VALIDATION-001',
+      traceId: 'trace-3',
+      errors: [],
+    } as never))
+    const wrapper = await mountCanvas()
+    const open = wrapper.findAll('button').find((b) => b.text() === '模板')
+    await open!.trigger('click')
+    await flushPromises()
+    const first = wrapper.find('.af-modal button')
+    expect(first.exists()).toBe(true)
+    await first.trigger('click')
+    await flushPromises()
+    const confirm = wrapper.findAll('button').find((b) => b.text() === '确认替换')
+    expect(confirm).toBeTruthy()
+    await confirm!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.saveDraft).toHaveBeenCalled()
+    expect(wrapper.text()).toContain('template draft rejected')
+    expect(wrapper.text()).not.toContain('草稿已保存')
+    expect(wrapper.text()).toContain('确认替换')
+  })
+
+  it('只读成员看到无权限说明，编辑/冻结/发布/运行按钮均禁用且画布连接不生效', async () => {
+    mocks.role = 'VIEWER'
+    const wrapper = await mountCanvas()
+    expect(wrapper.text()).toContain('只读成员')
+    expect(wrapper.find('.af-palette').exists()).toBe(false)
+    for (const label of ['模板', '默认模型', '搜索节点', '整理布局', '复制', '粘贴', 'DSL', '冻结版本', '冻结并发布', '运行']) {
+      const btn = wrapper.findAll('button').find((b) => b.text() === label)
+      expect(btn, label).toBeTruthy()
+      expect(btn!.attributes('disabled'), label).toBeDefined()
+    }
+    flow(wrapper).vm.$emit('connect', { source: 'start', target: 'end' })
+    await flushPromises()
+    const edges = flow(wrapper).props('edges') as { id: string }[]
+    expect(edges.map((e) => e.id)).toEqual(['start->draft', 'draft->end'])
+  })
+
+  it('编辑成员可以冻结与运行，但发布按钮禁用并提示需要管理员', async () => {
+    mocks.role = 'EDITOR'
+    const wrapper = await mountCanvas()
+    expect(wrapper.text()).toContain('发布需管理员')
+    const freezeBtn = wrapper.findAll('button').find((b) => b.text() === '冻结版本')
+    const publishBtn = wrapper.findAll('button').find((b) => b.text() === '冻结并发布')
+    const runBtn = wrapper.findAll('button').find((b) => b.text() === '运行')
+    expect(freezeBtn!.attributes('disabled')).toBeUndefined()
+    expect(runBtn!.attributes('disabled')).toBeUndefined()
+    expect(publishBtn!.attributes('disabled')).toBeDefined()
+    await publishBtn!.trigger('click')
+    await flushPromises()
+    expect(mocks.freeze).not.toHaveBeenCalled()
+  })
+
+  it('管理员可以冻结并发布', async () => {
+    mocks.role = 'ADMIN'
+    const wrapper = await mountCanvas()
+    const publishBtn = wrapper.findAll('button').find((b) => b.text() === '冻结并发布')
+    expect(publishBtn!.attributes('disabled')).toBeUndefined()
+  })
+
+  it('有未保存修改时离开会确认，卸载前会尽量保存一次', async () => {
+    const wrapper = await mountCanvas()
+    const llmBtn = wrapper
+      .find('.af-palette')
+      .findAll('button')
+      .find((b) => b.find('.af-palette__type').text() === 'llm')
+    await llmBtn!.trigger('click')
+    await flushPromises()
+
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    expect(mocks.leaveGuard).toBeTypeOf('function')
+    expect(await mocks.leaveGuard!()).toBe(false)
+    expect(confirm).toHaveBeenCalled()
+    confirm.mockRestore()
+
+    wrapper.unmount()
+    await flushPromises()
+    expect(mocks.saveDraft).toHaveBeenCalledTimes(1)
   })
 })

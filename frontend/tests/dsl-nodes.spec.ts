@@ -20,6 +20,37 @@ describe('节点默认配置', () => {
     expect(Object.keys(newNodeConfig('parallel').branches as object)).toEqual(['a', 'b'])
   })
 
+  it('新建 loop / parallel 的默认子图至少 2 个节点且通过本地校验', () => {
+    for (const type of ['loop', 'parallel'] as const) {
+      const root = dsl(
+        [
+          { key: 'start', type: 'start', config: {} },
+          { key: `${type}_1`, type, config: newNodeConfig(type) },
+          { key: 'end', type: 'end', config: { resultMapping: { v: '1' } } },
+        ],
+        [
+          { from: 'start', to: `${type}_1` },
+          { from: `${type}_1`, to: 'end' },
+        ],
+      )
+      expect(validateDslLocal(root)).toEqual([])
+    }
+    const loopBody = newNodeConfig('loop').body as {
+      nodes: DslNode[]
+      edges: WorkflowDsl['edges']
+    }
+    expect(loopBody.nodes.length).toBeGreaterThanOrEqual(2)
+    expect(loopBody.edges.length).toBeGreaterThan(0)
+    const branches = newNodeConfig('parallel').branches as Record<
+      string,
+      { nodes: DslNode[]; edges: WorkflowDsl['edges'] }
+    >
+    for (const branch of Object.values(branches)) {
+      expect(branch.nodes.length).toBeGreaterThanOrEqual(2)
+      expect(branch.edges.length).toBeGreaterThan(0)
+    }
+  })
+
   it('condition 默认带一个能命中的 case', () => {
     const cfg = newNodeConfig('condition')
     expect(cfg.cases).toEqual([{ name: 'yes', when: 'True' }])
@@ -111,6 +142,76 @@ describe('本地校验', () => {
       ),
     )
     expect(issues.some((i) => i.message.includes('approved / rejected'))).toBe(true)
+  })
+
+  it('condition 缺 case / elseBranch 出边或存在无标签出边时明确报出节点与分支名', () => {
+    const issues = validateDslLocal(
+      dsl(
+        [
+          { key: 'start', type: 'start', config: {} },
+          {
+            key: 'gate',
+            type: 'condition',
+            config: {
+              cases: [
+                { name: 'high', when: 'True' },
+                { name: 'low', when: 'False' },
+              ],
+              elseBranch: 'default',
+            },
+          },
+          { key: 'end', type: 'end', config: { resultMapping: { a: '1' } } },
+        ],
+        [
+          { from: 'start', to: 'gate' },
+          { from: 'gate', to: 'end', branch: 'high' },
+          { from: 'gate', to: 'end' },
+        ],
+      ),
+    )
+    const messages = issues.map((i) => i.message)
+    expect(messages.some((m) => m.includes('gate') && m.includes('缺少分支「low」'))).toBe(true)
+    expect(messages.some((m) => m.includes('gate') && m.includes('缺少分支「default」'))).toBe(true)
+    expect(messages.some((m) => m.includes('gate') && m.includes('缺少分支标签'))).toBe(true)
+  })
+
+  it('human_gate 必须同时有 approved 与 rejected 的带标签出边', () => {
+    const issues = validateDslLocal(
+      dsl(
+        [
+          { key: 'start', type: 'start', config: {} },
+          { key: 'gate', type: 'human_gate', config: newNodeConfig('human_gate') },
+          { key: 'end', type: 'end', config: { resultMapping: { a: '1' } } },
+        ],
+        [
+          { from: 'start', to: 'gate' },
+          { from: 'gate', to: 'end', branch: 'approved' },
+        ],
+      ),
+    )
+    expect(issues.some((i) => i.message.includes('gate') && i.message.includes('rejected'))).toBe(true)
+  })
+
+  it('子图内的分支节点同样检查分支出边完整性', () => {
+    const cfg = {
+      ...newNodeConfig('loop'),
+      body: {
+        nodes: [
+          { key: 'gate', type: 'condition', config: newNodeConfig('condition') },
+          { key: 'tail', type: 'end', config: { resultMapping: { v: '1' } } },
+        ],
+        edges: [{ from: 'gate', to: 'tail' }],
+      },
+    }
+    const issues = validateDslLocal(
+      dsl([
+        { key: 'start', type: 'start', config: {} },
+        { key: 'loop_1', type: 'loop', config: cfg },
+        { key: 'end', type: 'end', config: { resultMapping: { v: '1' } } },
+      ]),
+    )
+    expect(issues.some((i) => i.nodeKey === 'loop_1.body#gate' && i.message.includes('缺少分支标签'))).toBe(true)
+    expect(issues.some((i) => i.nodeKey === 'loop_1.body#gate' && i.message.includes('缺少分支「yes」'))).toBe(true)
   })
 
   it('transform 的 target 是定义，不要求先声明变量', () => {
