@@ -33,8 +33,8 @@ def deadline_at_monotonic(
         return now_mono + deadline_ms / 1000
     if created.tzinfo is None:
         created = created.replace(tzinfo=UTC)
-    elapsed_ms = (now_wall - created).total_seconds() * 1000
-    remaining_ms = deadline_ms - elapsed_ms
+    elapsed_ms = (now_wall - created).total_seconds() * 1000 - max(state.suspended_ms, 0.0)
+    remaining_ms = deadline_ms - max(elapsed_ms, 0.0)
     return now_mono + max(remaining_ms, 0) / 1000
 
 
@@ -71,6 +71,10 @@ class ExecutionState:
     # 兼容旧事件流：ExecutionCreated 尚未携带 initialVariables 时，恢复入口把
     # ExecuteRequest.initial_variables 作为折叠起点，后续 CheckpointCreated 仍会覆盖。
     _initial_variables_fallback: dict[str, Any] | None = field(default=None, repr=False)
+    # 人工审批挂起累计时长（毫秒）：执行总时限只计算实际运行时间，不把等待审批
+    # 的时间算进去。由 GateSuspended/GateResolved 事件时间戳折叠得到。
+    suspended_ms: float = 0.0
+    _gate_suspended_at: dict[str, datetime] = field(default_factory=dict, repr=False)
     # 步数账本的进程内预定/已计数节点集合。steps_used 由 NODE_STARTED
     # 事件折叠（每节点只计一次），不再依赖 checkpoint 快照；预定集合仅用于在
     # NodeStarted 落库前同步扣减，避免并行节点同时通过 maxSteps 检查。
@@ -151,6 +155,22 @@ class ExecutionState:
         elif et == EventType.EXECUTION_CANCELLED:
             self.status = "CANCELLED"
         elif event.node_key is not None:
+            if et == EventType.GATE_SUSPENDED:
+                self._gate_suspended_at[event.node_key] = event.created_at
+            elif et == EventType.GATE_RESOLVED:
+                started = self._gate_suspended_at.pop(event.node_key, None)
+                if started is not None:
+                    start_at = (
+                        started if started.tzinfo is not None else started.replace(tzinfo=UTC)
+                    )
+                    end_at = (
+                        event.created_at
+                        if event.created_at.tzinfo is not None
+                        else event.created_at.replace(tzinfo=UTC)
+                    )
+                    delta_ms = (end_at - start_at).total_seconds() * 1000
+                    if delta_ms > 0:
+                        self.suspended_ms += delta_ms
             nr = self.node(event.node_key)
             if et == EventType.NODE_SCHEDULED:
                 nr.status = "SCHEDULED"

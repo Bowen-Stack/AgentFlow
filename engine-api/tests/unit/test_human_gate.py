@@ -314,3 +314,26 @@ def test_human_gate_inside_loop_body_is_rejected(settings):
     result = validate_dsl(dsl, settings)
     assert not result.ok
     assert any("top-level graph" in e.message for e in result.errors)
+
+
+async def test_gate_wait_longer_than_deadline_then_approved_still_completes(
+    settings, fake_redis, mem_store
+):
+    """审批等待超过执行时限：挂起时长不计入，审批后仍能完成。"""
+    dispatcher, _, _ = make_stack(settings, fake_redis, mem_store)
+    req = ExecuteRequest.model_validate(
+        make_execute_request(
+            _gate_dsl(),
+            initialVariables={"question": "q"},
+            policy={"tokenBudget": 8000, "maxSteps": 30, "deadlineMs": 300},
+        )
+    )
+    await dispatcher.submit(req)
+    await _wait_gate(mem_store, req.execution_id)
+    await asyncio.sleep(0.45)  # 超过 300ms 执行时限
+    result = await dispatcher.resolve_gate(req.execution_id, "gate", "APPROVED", "u-admin", None)
+    assert result["ok"] and result["branch"] == "approved"
+    assert await wait_terminal(mem_store, req.execution_id) == "SUCCEEDED"
+    events = await mem_store.read_all(req.execution_id)
+    completed = next(e for e in events if str(e.event_type) == "ExecutionCompleted")
+    assert completed.payload["result"] == {"answer": "approved:q-mid"}

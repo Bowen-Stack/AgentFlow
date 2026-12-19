@@ -47,6 +47,36 @@ def test_deadline_absent_when_policy_has_none() -> None:
     assert _deadline_from(_state_with_age(1), Policy(deadline_ms=None)) is None
 
 
+def _gate_event(event_type, created_at, version: int):
+    from app.events.types import Event, EventType
+
+    return Event(
+        seq=version,
+        execution_id=uuid.uuid4(),
+        event_type=EventType(event_type),
+        node_key="gate",
+        payload={},
+        aggregate_version=version,
+        created_at=created_at,
+    )
+
+
+def test_deadline_excludes_time_spent_suspended_on_human_gate() -> None:
+    """挂起等待审批的时间不计入执行总时限。"""
+    now = datetime.now(UTC)
+    state = ExecutionState(execution_id=uuid.uuid4(), seed="seed")
+    state.created_at = now - timedelta(seconds=200)
+    state.apply(_gate_event("GateSuspended", now - timedelta(seconds=199), 1))
+    state.apply(_gate_event("GateResolved", now - timedelta(seconds=4), 2))
+    assert 194_000 <= state.suspended_ms <= 196_000
+
+    deadline = _deadline_from(state, Policy(deadline_ms=10_000))
+    assert deadline is not None
+    remaining = deadline - time.monotonic()
+    # 实际运行约 5s，10s 时限还剩约 5s（旧口径按 200s 会直接到点）。
+    assert 4.0 <= remaining <= 6.5
+
+
 def test_template_output_is_capped() -> None:
     oversized = "x" * (MAX_RENDERED_CHARS + 1)
     with pytest.raises(ExpressionError, match="too large"):
