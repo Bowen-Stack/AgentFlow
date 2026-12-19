@@ -31,6 +31,7 @@ class ExecutionServiceTest {
     private EngineGatewayClient engine;
     private AuditPublisher audit;
     private UsageService usage;
+    private BudgetLedgerMapper budgets;
     private ExecutionSlotClaimer slotClaimer;
     private ExecutionService service;
 
@@ -49,8 +50,9 @@ class ExecutionServiceTest {
         // 用真实的 claimer 接同一组 mock mapper：既保留 insert/countActive 的断言，
         // 又实际覆盖短事务领取逻辑（lock → 重查幂等 → count → insert）。
         slotClaimer = new ExecutionSlotClaimer(definitions, executions);
+        budgets = Mockito.mock(BudgetLedgerMapper.class);
         service = new ExecutionService(executions, definitions, versions, engine, audit, canary,
-                usage, Mockito.mock(BudgetLedgerMapper.class), slotClaimer, 50_000, 50, 120_000,
+                usage, budgets, slotClaimer, 50_000, 50, 120_000,
                 "mock.search,mock.echo,mock.flaky");
     }
 
@@ -354,6 +356,49 @@ class ExecutionServiceTest {
                 .findByIdempotency("space-1", "d2", "idem-12345678");
         verify(executions).insert(any());
         verify(engine).submitExecution(any());
+    }
+
+    private ExecutionService serviceWithPreviewLimit(int maxPerMinute) {
+        return new ExecutionService(executions, definitions, versions, engine, audit,
+                Mockito.mock(CanaryService.class), usage, budgets, slotClaimer, 50_000, 50,
+                120_000, "mock.search,mock.echo,mock.flaky",
+                new PreviewRateLimiter(maxPerMinute));
+    }
+
+    @Test
+    void previewRejectedWhenMonthlyBudgetExhausted() {
+        givenDefinitionAndVersion();
+        when(budgets.find(eq("space-1"), anyString())).thenReturn(
+                java.util.Optional.of(new BudgetLedgerMapper.BudgetLedgerRow(
+                        "space-1", "2026-12", 10, 0, 10, 50_000)));
+
+        var error = assertThrows(BusinessException.class, () -> service.preview(
+                editor, "d1", "draft", Map.of("nodes", java.util.List.of()), Map.of()));
+
+        assertEquals(ErrorCode.WF_BUDGET_001, error.errorCode());
+        verify(engine, never()).previewNode(any());
+        var captor = ArgumentCaptor.forClass(AuditMessage.class);
+        verify(audit).publish(captor.capture());
+        assertEquals("EXECUTION_REJECTED", captor.getValue().eventType());
+        assertEquals("BUDGET_EXCEEDED", captor.getValue().payloadRedacted().get("reason"));
+        assertEquals("PREVIEW", captor.getValue().payloadRedacted().get("action"));
+    }
+
+    @Test
+    void previewIsRateLimitedPerUserPerMinute() {
+        givenDefinitionAndVersion();
+        when(engine.previewNode(any())).thenReturn(Map.of("status", "SUCCEEDED"));
+        ExecutionService limited = serviceWithPreviewLimit(2);
+        Map<String, Object> dsl = Map.of("nodes", java.util.List.of());
+
+        limited.preview(editor, "d1", "draft", dsl, Map.of());
+        limited.preview(editor, "d1", "draft", dsl, Map.of());
+        var error = assertThrows(BusinessException.class,
+                () -> limited.preview(editor, "d1", "draft", dsl, Map.of()));
+
+        assertEquals(ErrorCode.AGT_RATE_LIMIT_001, error.errorCode());
+        assertEquals(429, error.errorCode().status().value());
+        verify(engine, Mockito.times(2)).previewNode(any());
     }
 
     @Test

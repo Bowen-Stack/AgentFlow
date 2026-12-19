@@ -75,6 +75,9 @@ agentflow:
     # 成本中心月度账本初始限额（子租户有效限额沿祖先链取最小）
     monthly-call-limit: ${AF_MONTHLY_CALL_LIMIT:10000}
     monthly-token-limit: ${AF_MONTHLY_TOKEN_LIMIT:50000}
+  preview:
+    # 单节点试跑按用户限流（每用户每分钟最多 N 次）；超限返回 AGT-RATE_LIMIT-001
+    rate-limit-per-minute: ${AF_PREVIEW_RATE_LIMIT_PER_MINUTE:20}
   gate:
     # 裁决 outbox 重投间隔（引擎不可达时的补偿节奏）
     relay-interval-ms: ${AF_GATE_RELAY_INTERVAL_MS:5000}

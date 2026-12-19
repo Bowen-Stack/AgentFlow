@@ -101,8 +101,12 @@ public interface WorkflowExecutionMapper {
             + " version_id AS versionId FROM workflow_execution WHERE id = #{id}")
     ExecutionBrief findBrief(@Param("id") String id);
 
+    /**
+     * 派发失败/结果未知只允许从 PENDING / DISPATCH_UNKNOWN 收口（AF3-12）：
+     * 引擎可能已经推进到 RUNNING 或终态，无条件覆盖会抹掉真实结果。
+     */
     @Update("UPDATE workflow_execution SET status = #{status}, error_code = #{errorCode}"
-            + " WHERE id = #{id}")
+            + " WHERE id = #{id} AND status IN ('PENDING','DISPATCH_UNKNOWN')")
     int markFailedDispatch(@Param("id") String id, @Param("status") String status,
                            @Param("errorCode") String errorCode);
 

@@ -23,6 +23,7 @@ import java.util.TreeSet;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -41,6 +42,7 @@ public class ExecutionService {
     private final UsageService usage;
     private final BudgetLedgerMapper budgets;
     private final ExecutionSlotClaimer slotClaimer;
+    private final PreviewRateLimiter previewRateLimiter;
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final int defaultTokenBudget;
@@ -50,6 +52,7 @@ public class ExecutionService {
     /** 试跑允许的最长等待：上游可能是两三次真实模型调用，给足但不无限等。 */
     private static final int PREVIEW_TIMEOUT_MS = 120_000;
 
+    /** 兼容既有单测/手工构造：试跑限流退化为进程内默认窗口（20 次/分钟）。 */
     public ExecutionService(
             WorkflowExecutionMapper executions, WorkflowDefinitionMapper definitions,
             WorkflowVersionMapper versions, EngineGatewayClient engine, AuditPublisher audit,
@@ -59,6 +62,22 @@ public class ExecutionService {
             @Value("${agentflow.tenant.default-max-steps}") int defaultMaxSteps,
             @Value("${agentflow.tenant.default-deadline-ms}") int defaultDeadlineMs,
             @Value("${agentflow.engine.authorized-connectors}") String authorizedConnectors) {
+        this(executions, definitions, versions, engine, audit, canary, usage, budgets,
+                slotClaimer, defaultTokenBudget, defaultMaxSteps, defaultDeadlineMs,
+                authorizedConnectors, new PreviewRateLimiter(20));
+    }
+
+    @Autowired
+    public ExecutionService(
+            WorkflowExecutionMapper executions, WorkflowDefinitionMapper definitions,
+            WorkflowVersionMapper versions, EngineGatewayClient engine, AuditPublisher audit,
+            CanaryService canary, UsageService usage, BudgetLedgerMapper budgets,
+            ExecutionSlotClaimer slotClaimer,
+            @Value("${agentflow.tenant.default-token-budget}") int defaultTokenBudget,
+            @Value("${agentflow.tenant.default-max-steps}") int defaultMaxSteps,
+            @Value("${agentflow.tenant.default-deadline-ms}") int defaultDeadlineMs,
+            @Value("${agentflow.engine.authorized-connectors}") String authorizedConnectors,
+            PreviewRateLimiter previewRateLimiter) {
         this.executions = executions;
         this.definitions = definitions;
         this.versions = versions;
@@ -73,6 +92,8 @@ public class ExecutionService {
         this.defaultDeadlineMs = defaultDeadlineMs;
         this.authorizedConnectors = java.util.Arrays.stream(authorizedConnectors.split(","))
                 .map(String::trim).filter(v -> !v.isEmpty()).toList();
+        this.previewRateLimiter = previewRateLimiter == null
+                ? new PreviewRateLimiter(20) : previewRateLimiter;
     }
 
     public record PolicyRequest(Integer tokenBudget, Integer maxSteps, Integer deadlineMs) {
@@ -147,17 +168,7 @@ public class ExecutionService {
         }
         // 月度额度硬约束：budget_ledger 不再只是展示用的记账本。
         // 账期口径与 UsageService / 投影器一致：Asia/Shanghai 的 yyyy-MM。
-        String period = BudgetLedgerMapper.currentPeriod();
-        var ledger = budgets.find(tenantId, period).orElse(null);
-        if (ledger != null
-                && ((ledger.limitCalls() > 0 && ledger.callsUsed() >= ledger.limitCalls())
-                || (ledger.limitTokens() > 0 && ledger.tokensUsed() >= ledger.limitTokens()))) {
-            audit.publish(AuditMessage.of(tenantId, null, userId, "EXECUTION_REJECTED",
-                    Map.of("definitionId", definitionId, "reason", "BUDGET_EXCEEDED",
-                            "period", period, "callsUsed", ledger.callsUsed(),
-                            "limitCalls", ledger.limitCalls())));
-            throw new BusinessException(ErrorCode.WF_BUDGET_001, "monthly budget exhausted");
-        }
+        enforceMonthlyBudget(tenantId, userId, definitionId, null);
         // 灰度分流：未显式指定版本时，按 canary 配置路由到新旧版本；审计留痕。
         String effectiveVersionId = versionId;
         if (versionId == null) {
@@ -245,12 +256,13 @@ public class ExecutionService {
             if (ErrorCode.AGT_UPSTREAM_002 == e.errorCode()) {
                 // 读超时——引擎可能已写入 ExecutionCreated 并正在执行。
                 // 标记 DISPATCH_UNKNOWN 而非 FAILED，由对账任务查询引擎真实状态后决定终态。
-                executions.markFailedDispatch(executionId, "DISPATCH_UNKNOWN", ErrorCode.AGT_UPSTREAM_002.code());
+                markFailedDispatch(executionId, "DISPATCH_UNKNOWN",
+                        ErrorCode.AGT_UPSTREAM_002.code());
                 audit.publish(AuditMessage.of(tenantId, executionId, userId,
                         "DISPATCH_UNKNOWN", Map.of("definitionId", definitionId,
                                 "reason", "read timeout, engine may have received")));
             } else {
-                executions.markFailedDispatch(executionId, "FAILED", ErrorCode.AGT_UPSTREAM_001.code());
+                markFailedDispatch(executionId, "FAILED", ErrorCode.AGT_UPSTREAM_001.code());
             }
             throw e;
         }
@@ -259,7 +271,7 @@ public class ExecutionService {
         // 留下一条永远等不到事件的 PENDING —— 明确收口成 DISPATCH_REJECTED。
         Object note = dispatch == null ? null : dispatch.get("note");
         if (note instanceof String text && !text.isBlank()) {
-            executions.markFailedDispatch(executionId, "FAILED", ErrorCode.AGT_UPSTREAM_001.code());
+            markFailedDispatch(executionId, "FAILED", ErrorCode.AGT_UPSTREAM_001.code());
             audit.publish(AuditMessage.of(tenantId, executionId, userId,
                     "DISPATCH_REJECTED", Map.of("definitionId", definitionId, "note", text)));
             throw new BusinessException(ErrorCode.AGT_UPSTREAM_001,
@@ -269,6 +281,41 @@ public class ExecutionService {
                 "EXECUTION_TRIGGERED", Map.of("definitionId", definitionId,
                         "versionId", version.id(), "clamped", clamped)));
         return new TriggerResult(executionId, "PENDING", false);
+    }
+
+    /** 月度额度检查：正式执行与单节点试跑共用同一口径与错误码。 */
+    private void enforceMonthlyBudget(String tenantId, String userId, String definitionId,
+                                      String action) {
+        String period = BudgetLedgerMapper.currentPeriod();
+        var ledger = budgets.find(tenantId, period).orElse(null);
+        if (ledger != null
+                && ((ledger.limitCalls() > 0 && ledger.callsUsed() >= ledger.limitCalls())
+                || (ledger.limitTokens() > 0 && ledger.tokensUsed() >= ledger.limitTokens()))) {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("definitionId", definitionId);
+            payload.put("reason", "BUDGET_EXCEEDED");
+            if (action != null) {
+                payload.put("action", action);
+            }
+            payload.put("period", period);
+            payload.put("callsUsed", ledger.callsUsed());
+            payload.put("limitCalls", ledger.limitCalls());
+            audit.publish(AuditMessage.of(tenantId, null, userId, "EXECUTION_REJECTED",
+                    payload));
+            throw new BusinessException(ErrorCode.WF_BUDGET_001, "monthly budget exhausted");
+        }
+    }
+
+    /**
+     * 派发失败收口：SQL 带状态条件（只改 PENDING / DISPATCH_UNKNOWN），并检查影响行数。
+     * 0 行说明执行已被引擎推进或投影到终态，不能把它覆盖成失败。
+     */
+    private void markFailedDispatch(String executionId, String status, String errorCode) {
+        int updated = executions.markFailedDispatch(executionId, status, errorCode);
+        if (updated == 0) {
+            log.warn("dispatch failure not applied; execution {} already advanced (status={})",
+                    executionId, status);
+        }
     }
 
     /** 同幂等键携带了不同参数：409，明确区分于正常的幂等回放。 */
@@ -349,6 +396,9 @@ public class ExecutionService {
         if (def == null) {
             throw new BusinessException(ErrorCode.WF_NOT_FOUND_001, "resource not found");
         }
+        // 试跑同样会消耗真实模型额度：与正式执行共用月度预算硬约束，再叠加按用户的频率限制。
+        enforceMonthlyBudget(tenant.tenantId(), tenant.userId(), definitionId, "PREVIEW");
+        previewRateLimiter.check(tenant.tenantId(), tenant.userId());
         Map<String, Object> snapshot = dsl;
         if (snapshot == null && def.draftDsl() != null) {
             snapshot = readJson(def.draftDsl());

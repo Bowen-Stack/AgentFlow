@@ -64,6 +64,13 @@ class WorkflowExecutionMapperSqlTest {
     }
 
     @Test
+    void dispatchFailureOnlyUpdatesPendingOrUnknownRows() throws Exception {
+        String sql = sql(Update.class, WorkflowExecutionMapper.class, "markFailedDispatch",
+                String.class, String.class, String.class);
+        assertThat(sql).contains("status IN ('PENDING','DISPATCH_UNKNOWN')");
+    }
+
+    @Test
     void idempotencyLookupIsScopedByWorkflowAndStoresDigest() throws Exception {
         String lookup = sql(Select.class, WorkflowExecutionMapper.class,
                 "findByIdempotency", String.class, String.class, String.class);
