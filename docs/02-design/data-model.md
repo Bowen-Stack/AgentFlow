@@ -279,6 +279,26 @@ CREATE TABLE notification (
   PRIMARY KEY (id),
   KEY idx_ntf_user (user_id, read_at)
 );
+
+-- V028__invite_code.sql ---------------------------------------------------------
+CREATE TABLE invite_code (
+  id          CHAR(36)     NOT NULL,
+  code_hash   CHAR(64)     NOT NULL,                     -- sha256(明文邀请码)，不存明文
+  code_mask   VARCHAR(32)  NOT NULL,                     -- 后台列表打码展示
+  tenant_id   CHAR(36)     NOT NULL,                     -- 目标空间（tenant.type='SPACE'）
+  role        ENUM('OWNER','ADMIN','EDITOR','VIEWER') NOT NULL,
+  max_uses    INT          NOT NULL,
+  used_count  INT          NOT NULL DEFAULT 0,
+  expires_at  DATETIME(3)  NOT NULL,
+  created_by  CHAR(36)     NOT NULL,
+  revoked     TINYINT(1)   NOT NULL DEFAULT 0,
+  revoked_at  DATETIME(3)  NULL,
+  created_at  DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_invite_hash (code_hash),
+  KEY idx_invite_tenant (tenant_id, created_at),
+  KEY idx_invite_creator (created_by)
+);
 ```
 
 > 上面的 `trg_wv_no_update` 是 **V002 的初始定义**。`V019__immutable_version_columns.sql`

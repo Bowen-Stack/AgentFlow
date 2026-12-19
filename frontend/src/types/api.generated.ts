@@ -116,6 +116,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/invites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_2"];
+        put?: never;
+        post: operations["create_2"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/invites/{id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["revoke"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/usage": {
         parameters: {
             query?: never;
@@ -140,6 +172,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["bootstrap"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["config"];
         put?: never;
         post?: never;
         delete?: never;
@@ -206,6 +254,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["refresh"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/register": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["register"];
         delete?: never;
         options?: never;
         head?: never;
@@ -347,7 +411,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["list_3"];
+        get: operations["list_4"];
         put?: never;
         post?: never;
         delete?: never;
@@ -635,7 +699,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["list_2"];
+        get: operations["list_3"];
         put?: never;
         post?: never;
         delete?: never;
@@ -967,6 +1031,12 @@ export interface components {
             source?: string;
             title?: string;
         };
+        ApiResponseAuthConfigData: {
+            code?: string;
+            data?: components["schemas"]["AuthConfigData"];
+            msg?: string;
+            traceId?: string;
+        };
         ApiResponseBaseDto: {
             code?: string;
             data?: components["schemas"]["BaseDto"];
@@ -1015,6 +1085,18 @@ export interface components {
             msg?: string;
             traceId?: string;
         };
+        ApiResponseInviteCreateResult: {
+            code?: string;
+            data?: components["schemas"]["InviteCreateResult"];
+            msg?: string;
+            traceId?: string;
+        };
+        ApiResponseInviteView: {
+            code?: string;
+            data?: components["schemas"]["InviteView"];
+            msg?: string;
+            traceId?: string;
+        };
         ApiResponseListBaseDto: {
             code?: string;
             data?: components["schemas"]["BaseDto"][];
@@ -1048,6 +1130,12 @@ export interface components {
         ApiResponseListGateRow: {
             code?: string;
             data?: components["schemas"]["GateRow"][];
+            msg?: string;
+            traceId?: string;
+        };
+        ApiResponseListInviteView: {
+            code?: string;
+            data?: components["schemas"]["InviteView"][];
             msg?: string;
             traceId?: string;
         };
@@ -1145,6 +1233,10 @@ export interface components {
             msg?: string;
             traceId?: string;
         };
+        AuthConfigData: {
+            demoMode?: boolean;
+            inviteRegistrationEnabled?: boolean;
+        };
         BaseDto: {
             /** Format: int64 */
             chunkCount?: number;
@@ -1239,7 +1331,6 @@ export interface components {
         DemoAccount: {
             email?: string;
             label?: string;
-            password?: string;
             role?: string;
         };
         DependencyHealth: {
@@ -1383,6 +1474,44 @@ export interface components {
             /** Format: int32 */
             topK?: number;
         };
+        InviteCreateRequest: {
+            /** Format: int32 */
+            expiresInDays?: number;
+            /** Format: int32 */
+            maxUses?: number;
+            role: string;
+            spaceId: string;
+        };
+        InviteCreateResult: {
+            code?: string;
+            codeMask?: string;
+            createdAt?: string;
+            expiresAt?: string;
+            id?: string;
+            /** Format: int32 */
+            maxUses?: number;
+            role?: string;
+            spaceId?: string;
+        };
+        InviteView: {
+            codeMask?: string;
+            createdAt?: string;
+            createdBy?: string;
+            creatorEmail?: string;
+            creatorName?: string;
+            expiresAt?: string;
+            id?: string;
+            /** Format: int32 */
+            maxUses?: number;
+            revoked?: boolean;
+            revokedAt?: string;
+            role?: string;
+            spaceId?: string;
+            spaceName?: string;
+            status?: string;
+            /** Format: int32 */
+            usedCount?: number;
+        };
         LlmModelsResponse: {
             configured?: boolean;
             defaultModel?: string;
@@ -1444,6 +1573,13 @@ export interface components {
             variables?: {
                 [key: string]: unknown;
             };
+        };
+        RegisterRequest: {
+            displayName: string;
+            /** Format: email */
+            email: string;
+            inviteCode: string;
+            password: string;
         };
         ResolveRequest: {
             comment?: string;
@@ -1765,6 +1901,74 @@ export interface operations {
             };
         };
     };
+    list_2: {
+        parameters: {
+            query?: {
+                spaceId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["ApiResponseListInviteView"];
+                };
+            };
+        };
+    };
+    create_2: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InviteCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["ApiResponseInviteCreateResult"];
+                };
+            };
+        };
+    };
+    revoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["ApiResponseInviteView"];
+                };
+            };
+        };
+    };
     usage: {
         parameters: {
             query?: {
@@ -1803,6 +2007,26 @@ export interface operations {
                 };
                 content: {
                     "*/*": components["schemas"]["ApiResponseBootstrapData"];
+                };
+            };
+        };
+    };
+    config: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["ApiResponseAuthConfigData"];
                 };
             };
         };
@@ -1877,6 +2101,30 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["ApiResponseLoginData"];
+                };
+            };
+        };
+    };
+    register: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegisterRequest"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {
@@ -2166,7 +2414,7 @@ export interface operations {
             };
         };
     };
-    list_3: {
+    list_4: {
         parameters: {
             query?: {
                 status?: string;
@@ -2642,7 +2890,7 @@ export interface operations {
             };
         };
     };
-    list_2: {
+    list_3: {
         parameters: {
             query?: {
                 unreadOnly?: boolean;

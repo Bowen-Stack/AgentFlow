@@ -86,6 +86,18 @@ class RateLimitFilterTest {
     }
 
     @Test
+    void registerSharesLoginLimitAndCountsPerIp() throws Exception {
+        stubPerKeyCounters();
+        var filter = new RateLimitFilter(redis, 20, 2);
+
+        assertEquals(200, run(filter, "POST", "/api/v1/auth/register").getStatus());
+        assertEquals(200, run(filter, "POST", "/api/v1/auth/register").getStatus());
+        assertEquals(429, run(filter, "POST", "/api/v1/auth/register").getStatus());
+        // 独立的 bucket：登录额度不受注册耗尽影响
+        assertEquals(200, run(filter, "POST", "/api/v1/auth/login").getStatus());
+    }
+
+    @Test
     void getRequestsAreNeverLimited() throws Exception {
         stubRealCounters();
         var filter = new RateLimitFilter(redis, 0, 0);

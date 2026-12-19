@@ -48,6 +48,9 @@ agentflow:
   # scripts/start-dev.* 显式置 AF_DEMO_ACCOUNTS=true 开启。
   demo:
     enabled: ${AF_DEMO_ACCOUNTS:false}
+  auth:
+    # 是否允许凭邀请码注册（管理员仍需先生成有效邀请码）；生产可显式关闭。
+    invite-registration-enabled: ${AF_INVITE_REGISTRATION_ENABLED:true}
   observability:
     # LangFuse 追踪链接前缀（含 project 路径，如 http://127.0.0.1:13000/project/<id>/traces）。
     # 空 = 不下发链接，执行详情 traceId 保持纯文本；实例由 DocQA compose 的 langfuse profile 提供。

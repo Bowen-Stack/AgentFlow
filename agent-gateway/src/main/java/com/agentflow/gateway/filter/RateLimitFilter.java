@@ -35,6 +35,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
     private static final Logger log = LoggerFactory.getLogger(RateLimitFilter.class);
 
     private static final String LOGIN_PATH = "/api/v1/auth/login";
+    private static final String REGISTER_PATH = "/api/v1/auth/register";
 
     /**
      * 计数与过期必须原子完成：分两次调用时若 increment 成功而 expire 失败，
@@ -75,19 +76,22 @@ public class RateLimitFilter extends OncePerRequestFilter {
             return true;
         }
         String path = normalise(request.getRequestURI());
-        return !(path.matches("^/api/v1/workflows/[^/]+/executions$") || LOGIN_PATH.equals(path));
+        return !(path.matches("^/api/v1/workflows/[^/]+/executions$")
+                || LOGIN_PATH.equals(path) || REGISTER_PATH.equals(path));
     }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain chain) throws ServletException, IOException {
-        boolean isLogin = LOGIN_PATH.equals(normalise(request.getRequestURI()));
-        String bucket = isLogin ? "login" : "trigger";
-        String subject = isLogin
+        String path = normalise(request.getRequestURI());
+        boolean perIp = LOGIN_PATH.equals(path) || REGISTER_PATH.equals(path);
+        String bucket = LOGIN_PATH.equals(path) ? "login"
+                : REGISTER_PATH.equals(path) ? "register" : "trigger";
+        String subject = perIp
                 ? "ip:" + clientIp(request)
                 : "user:" + userKey(request);
-        int max = isLogin ? loginMax : triggerMax;
-        long windowSeconds = isLogin ? loginWindowSeconds : triggerWindowSeconds;
+        int max = perIp ? loginMax : triggerMax;
+        long windowSeconds = perIp ? loginWindowSeconds : triggerWindowSeconds;
         long window = System.currentTimeMillis() / 1000 / windowSeconds;
         String key = "af:rate:" + bucket + ":" + window + ":" + subject;
         // key 多留一个窗口，避免跨窗口边界时旧计数被立即回收

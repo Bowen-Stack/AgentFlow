@@ -87,6 +87,9 @@ public class GatewaySecurityConfiguration {
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers(request -> PublicPaths.isPublic(request.getRequestURI()))
                         .permitAll()
+                        // 邀请码管理允许空间 OWNER/ADMIN 使用，细粒度权限由 workflow-service 按空间角色判定
+                        .requestMatchers("/api/v1/admin/invites", "/api/v1/admin/invites/**")
+                        .authenticated()
                         .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth -> oauth

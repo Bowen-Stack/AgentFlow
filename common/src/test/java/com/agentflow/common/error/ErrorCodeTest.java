@@ -21,4 +21,11 @@ class ErrorCodeTest {
         assertEquals(ErrorCode.WF_NOT_FOUND_001, ErrorCode.find("WF-NOT_FOUND-001").orElseThrow());
         assertTrue(ErrorCode.find("NOPE").isEmpty());
     }
+
+    @Test
+    void inviteRegistrationCodesAreRegistered() {
+        assertEquals(ErrorCode.USR_INVITE_001, ErrorCode.find("USR-INVITE-001").orElseThrow());
+        assertEquals(ErrorCode.USR_REGISTER_001, ErrorCode.find("USR-REGISTER-001").orElseThrow());
+        assertEquals(ErrorCode.USR_REGISTER_002, ErrorCode.find("USR-REGISTER-002").orElseThrow());
+    }
 }

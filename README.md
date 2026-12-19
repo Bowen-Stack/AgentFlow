@@ -99,7 +99,14 @@ Windows PowerShell 对应命令：
 > 启动结束打印（admin@agentflow.dev 等；宿主机缺 Python/bcrypt 的全容器模式回退
 > 静态种子默认口令并提示）。跑 e2e 时需携带同一 `AF_DEMO_PASSWORD`
 > 与 `AF_INTERNAL_TOKEN`（conftest 不再内置默认凭据）。直接注入静态 seed-demo.sql
-> 的本地演示仍是 agentflow123。
+> 的本地演示仍是 agentflow123。登录页只显示演示账号名（不再回显口令），
+> 现场口令以启动输出、管理员告知或自行输入为准。
+>
+> **获取账号**：除上述演示账号外，新用户使用**邀请码注册**——平台管理员或目标空间的
+> OWNER/ADMIN 在「管理 → 邀请码」生成邀请码（指定目标空间、角色、可用次数与有效期），
+> 新用户在登录页点「使用邀请码注册」填写邮箱、密码、显示名与邀请码，成功后自动加入目标
+> 空间并获得指定角色。邀请码只在生成时返回一次明文，库中仅保存 SHA-256 摘要。
+> 可用 `AF_INVITE_REGISTRATION_ENABLED=false` 关闭注册入口。
 
 真实模型：注入 `AF_LLM_BASE_URL` / `AF_LLM_API_KEY` / `AF_LLM_MODEL`（OpenAI 兼容端点），
 或在「连接器」页建模型连接后在画布点「模型」接入；未配置时 LLM 节点明确报

@@ -1,5 +1,6 @@
 package com.agentflow.workflow.tenant;
 
+import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -9,6 +10,11 @@ import java.util.List;
 /** 租户成员与租户查询。 */
 @Mapper
 public interface TenantMapper {
+
+    @Insert("INSERT INTO tenant_member (tenant_id, user_id, role, inherited)"
+            + " VALUES (#{tenantId}, #{userId}, #{role}, 0)")
+    int insertMember(@Param("tenantId") String tenantId, @Param("userId") String userId,
+                     @Param("role") String role);
 
     @Select("SELECT role FROM tenant_member WHERE tenant_id = #{tenantId} AND user_id = #{userId}")
     String findMemberRole(@Param("tenantId") String tenantId, @Param("userId") String userId);
