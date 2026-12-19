@@ -25,7 +25,7 @@ public class SchedulingConfiguration {
     public ThreadPoolTaskScheduler taskScheduler(
             @Value("${spring.task.scheduling.pool.size:4}") int poolSize,
             @Value("${spring.task.scheduling.thread-name-prefix:af-sched-}") String prefix) {
-        return createScheduler("af-" + prefix, poolSize);
+        return createScheduler(prefix, poolSize);
     }
 
     @Bean(name = "auditTaskScheduler")
