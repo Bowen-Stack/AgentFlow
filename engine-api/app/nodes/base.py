@@ -110,8 +110,9 @@ class NodeContext:
             event = await self.emit(event_type, payload)
         else:
             event = await self.emit(event_type, payload, node_key=node_key)
-        if self.idempotency_ledger is not None:
-            self.idempotency_ledger.apply_payload(event_type, payload)
+        apply_payload = getattr(self.idempotency_ledger, "apply_payload", None)
+        if callable(apply_payload):
+            apply_payload(event_type, payload)
         return event
 
     def derived_seed(self) -> str:
