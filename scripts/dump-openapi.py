@@ -6,13 +6,18 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "engine-api"))
 
-from app.main import create_app
+# 生产守护默认 fail-closed：本脚本是离线契约导出，不是生产启动，显式声明测试环境
+# （与 Java surefire / e2e 流水线同一口径），否则 create_app() 会拒绝 dev 默认令牌。
+os.environ.setdefault("AF_ENV", "test")
+
+from app.main import create_app  # noqa: E402
 
 
 def main() -> None:
