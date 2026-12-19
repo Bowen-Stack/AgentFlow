@@ -34,6 +34,8 @@ from .state import ExecutionState, deadline_at_monotonic
 
 logger = logging.getLogger(__name__)
 
+_BRANCH_NODE_TYPES = frozenset({"condition", "human_gate"})
+
 
 def _deadline_from(state: ExecutionState, policy: Policy) -> float | None:
     """把绝对截止时刻换算成本进程的 monotonic 时间点（扣除挂起时长）。"""
@@ -50,7 +52,8 @@ def _edge_active(edge: Any, state: ExecutionState) -> bool:
     if src is None or src.status != "SUCCEEDED":
         return False
     if edge.branch is None:
-        return True
+        # 分支节点的出边必须带 branch 标签；无标签边不得当作无条件激活。
+        return src.node_type not in _BRANCH_NODE_TYPES
     return (src.output or {}).get("branch") == edge.branch
 
 

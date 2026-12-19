@@ -22,13 +22,16 @@ if TYPE_CHECKING:
     from ..engine.state import ExecutionState
 
 
+_BRANCH_NODE_TYPES = frozenset({"condition", "human_gate"})
+
+
 def _edge_active(edge: Any, state: ExecutionState) -> bool:
     """入边激活判定（与 scheduler 同语义；本地化避免跨层 import 循环）。"""
     src = state.nodes.get(edge.from_)
     if src is None or src.status != "SUCCEEDED":
         return False
     if edge.branch is None:
-        return True
+        return src.node_type not in _BRANCH_NODE_TYPES
     return (src.output or {}).get("branch") == edge.branch
 
 

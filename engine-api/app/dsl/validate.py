@@ -36,6 +36,68 @@ README 却写成「画布最多下钻 4 层」。现在三处统一：超过 4 �
 """
 
 
+def _branch_edge_errors(graph_nodes: dict[str, Any], edges: list[Any]) -> list[DslError]:
+    """分支节点出边完整性：每个声明分支都必须有带标签的出边，且不得有无标签出边。"""
+    errors: list[DslError] = []
+    outgoing: dict[str, list[Any]] = {key: [] for key in graph_nodes}
+    for edge in edges:
+        if edge.from_ in outgoing:
+            outgoing[edge.from_].append(edge)
+    for key, node in graph_nodes.items():
+        if node.type not in _BRANCH_NODE_TYPES:
+            continue
+        node_edges = outgoing.get(key, [])
+        required: list[tuple[str, str]] = []
+        if node.type == "condition":
+            for case in node.config.cases:
+                required.append((case.name, "branch"))
+            required.append((node.config.else_branch, "else branch"))
+            allowed = {c.name for c in node.config.cases} | {node.config.else_branch}
+        else:
+            required = [("approved", "branch"), ("rejected", "branch")]
+            allowed = {"approved", "rejected"}
+        for edge in node_edges:
+            if edge.branch is None:
+                errors.append(
+                    DslError(
+                        code=DSL_BRANCH,
+                        node_key=key,
+                        message=(
+                            f"{node.type} node '{key}' has an outgoing edge to "
+                            f"'{edge.to}' without a branch label"
+                        ),
+                    )
+                )
+            elif node.type == "condition" and edge.branch not in allowed:
+                errors.append(
+                    DslError(
+                        code=DSL_BRANCH,
+                        node_key=key,
+                        message=(
+                            f"condition node '{key}' edge branch '{edge.branch}' "
+                            "is not one of its cases or elseBranch"
+                        ),
+                    )
+                )
+        labels = {e.branch for e in node_edges if e.branch is not None}
+        seen_names: set[str] = set()
+        for name, kind in required:
+            if name in seen_names:
+                continue
+            seen_names.add(name)
+            if name not in labels:
+                if node.type == "condition":
+                    message = (
+                        f"condition node '{key}' is missing an outgoing edge for {kind} '{name}'"
+                    )
+                else:
+                    message = (
+                        f"human_gate node '{key}' is missing an outgoing edge for branch '{name}'"
+                    )
+                errors.append(DslError(code=DSL_BRANCH, node_key=key, message=message))
+    return errors
+
+
 class DslError(CamelModel):
     code: str
     message: str
@@ -157,6 +219,10 @@ def validate_dsl(raw: dict[str, Any], settings: Settings) -> ValidationResult:
                     message="start node must not have incoming edges",
                 )
             )
+
+    # 4.0) 分支节点出边完整性：condition 的每个 case/elseBranch 与 human_gate 的
+    # approved/rejected 都必须有带对应标签的出边，且分支节点不得有无标签出边。
+    errors.extend(_branch_edge_errors(nodes, dsl.edges))
 
     # 4.1) 审批只能出现在主图：子图（loop/parallel 体内）无法在挂起后原地续跑，
     # 放进子图会导致裁决后整段子图重跑（重复副作用）。编译期就拒绝。
@@ -635,6 +701,8 @@ def _nested_edge_errors(graph_nodes: dict[str, Any], edges: list[Any]) -> list[D
                     message="start node must not have incoming edges",
                 )
             )
+
+    errors.extend(_branch_edge_errors(graph_nodes, edges))
 
     # 子图环检测（与顶层同一 Kahn 实现）：发布期就拦下，避免运行期误报 NODE-INTERNAL-001。
     cycle = _find_cycle(graph_nodes, edges=edges)

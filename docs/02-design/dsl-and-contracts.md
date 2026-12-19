@@ -261,7 +261,7 @@
 | 图有环（含循环体内部） | `DSL-CYCLE-001`（列出环上 nodeKey） |
 | 引用未声明变量 / 引用了非上游节点输出 | `DSL-REF-001` |
 | 悬空节点（start 不可达） | `DSL-ORPHAN-001` |
-| condition/human_gate 出边 branch 与 cases 不匹配 | `DSL-BRANCH-001` |
+| condition/human_gate 出边 branch 与 cases 不匹配；condition 每个 case/elseBranch 与 human_gate approved/rejected 必须有带标签出边；分支节点不得有无标签出边 | `DSL-BRANCH-001` |
 | 恰好 1 个 start、≥1 个 end；loop body 内禁止 start/end/subworkflow 指向自身定义 | `DSL-VALIDATION-001` |
 | `outputMode=json` 但缺 `outputSchema`；`versionPolicy=FIXED` 但缺 `versionId` | `DSL-VALIDATION-001` |
 | 循环体节点引用体外的兄弟节点（允许引用祖先与 vars） | `DSL-REF-001` |
