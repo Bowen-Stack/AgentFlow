@@ -20,8 +20,9 @@ def deadline_at_monotonic(
 ) -> float | None:
     """把绝对截止时刻换算成本进程的 monotonic 时间点。
 
-    基于 ExecutionCreated 的落库时间而非本次运行起点，并扣除审批挂起时长：
-    崩溃恢复、审批回填后的续跑都不应重置/消耗总超时预算。
+    基于 ExecutionCreated 的落库时间而非本次运行起点，并扣除审批挂起时长
+    （已结束区间 + 尚未 GateResolved 的进行中区间）：崩溃恢复、审批回填后的
+    续跑都不应重置/消耗总超时预算，挂起等待本身也不消耗预算。
     """
     deadline_ms = getattr(policy, "deadline_ms", None)
     if not deadline_ms:
@@ -33,7 +34,8 @@ def deadline_at_monotonic(
         return now_mono + deadline_ms / 1000
     if created.tzinfo is None:
         created = created.replace(tzinfo=UTC)
-    elapsed_ms = (now_wall - created).total_seconds() * 1000 - max(state.suspended_ms, 0.0)
+    suspended_ms = state.suspended_total_ms(now_wall)
+    elapsed_ms = (now_wall - created).total_seconds() * 1000 - suspended_ms
     remaining_ms = deadline_ms - max(elapsed_ms, 0.0)
     return now_mono + max(remaining_ms, 0) / 1000
 
@@ -93,6 +95,23 @@ class ExecutionState:
         self.steps_used += 1
         self._step_reserved_nodes.add(node_key)
         return True
+
+    def suspended_total_ms(self, now_wall: datetime | None = None) -> float:
+        """累计挂起时长（毫秒）：已结束区间 + 尚未 GateResolved 的进行中区间。
+
+        进程在审批等待期间重启时，事件流里只有 GateSuspended；这段挂起仍在
+        消耗「时间」，但不应该消耗执行预算，因此按到当前时刻计入。
+        """
+        total = max(self.suspended_ms, 0.0)
+        now = now_wall or datetime.now(UTC)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=UTC)
+        for started in self._gate_suspended_at.values():
+            start_at = started if started.tzinfo is not None else started.replace(tzinfo=UTC)
+            delta_ms = (now - start_at).total_seconds() * 1000
+            if delta_ms > 0:
+                total += delta_ms
+        return total
 
     def node(self, key: str) -> NodeRuntime:
         return self.nodes.setdefault(key, NodeRuntime())

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import shutil
 import subprocess
 
@@ -170,5 +171,100 @@ async def test_crash_after_start_before_first_checkpoint_recovers_with_side_effe
         assert completed.payload["result"] == {"answer": "hello!", "echo": "hello"}
         count = await redis.get("af:fakecount:test.echo:echo")
         assert int(count) == 1
+    finally:
+        await redis.aclose()
+
+
+def _gate_dsl() -> dict:
+    return {
+        "dslVersion": "1.0",
+        "variables": {"answer": {"type": "string"}},
+        "defaults": {"timeoutMs": 5000, "maxParallelism": 2},
+        "nodes": [
+            {"key": "start", "type": "start", "config": {}},
+            {
+                "key": "gate",
+                "type": "human_gate",
+                "config": {
+                    "approvers": {"type": "ROLE", "role": "ADMIN"},
+                    "promptTemplate": "approve?",
+                },
+            },
+            {
+                "key": "ok",
+                "type": "transform",
+                "config": {"mappings": [{"target": "vars.answer", "template": "approved"}]},
+            },
+            {
+                "key": "no",
+                "type": "transform",
+                "config": {"mappings": [{"target": "vars.answer", "template": "rejected"}]},
+            },
+            {
+                "key": "end",
+                "type": "end",
+                "config": {"resultMapping": {"answer": "{{ vars.answer }}"}},
+            },
+        ],
+        "edges": [
+            {"from": "start", "to": "gate"},
+            {"from": "gate", "to": "ok", "branch": "approved"},
+            {"from": "gate", "to": "no", "branch": "rejected"},
+            {"from": "ok", "to": "end"},
+            {"from": "no", "to": "end"},
+        ],
+    }
+
+
+async def _wait_gate_event(store: EventStore, execution_id) -> list:
+    for _ in range(200):
+        events = await store.read_all(execution_id)
+        if any(e.event_type == EventType.GATE_SUSPENDED for e in events):
+            return events
+        await asyncio.sleep(0.02)
+    raise AssertionError("gate did not suspend in time")
+
+
+async def test_restart_while_gate_suspended_past_deadline_recovers_and_completes(pg_store):
+    """审批挂起期间重启且超过执行时限：恢复扫描不判超时，审批后续跑成功。"""
+    settings = Settings(internal_token="test-token", engine_token="test-token")
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    try:
+        req = ExecuteRequest.model_validate(
+            make_execute_request(
+                _gate_dsl(),
+                initialVariables={},
+                policy={"tokenBudget": 8000, "maxSteps": 30, "deadlineMs": 300},
+            )
+        )
+        eid = req.execution_id
+        first, _, _ = make_stack(settings, redis, pg_store)
+        await first.submit(req)
+        await _wait_gate_event(pg_store, eid)
+        task = first._tasks.get(eid)
+        if task is not None:
+            await asyncio.wait_for(task, timeout=2.0)
+        await asyncio.sleep(0.45)  # 挂起时间超过 300ms 执行时限
+
+        recovered, _, _ = make_stack(settings, redis, pg_store)
+        await recovered.recover_on_startup()
+        events = await pg_store.read_all(eid)
+        assert not any(
+            e.event_type
+            in (
+                EventType.EXECUTION_COMPLETED,
+                EventType.EXECUTION_FAILED,
+                EventType.EXECUTION_TIMED_OUT,
+                EventType.EXECUTION_CANCELLED,
+            )
+            for e in events
+        ), "suspended execution must not be timed out by recovery scan"
+
+        resolved = await recovered.resolve_gate(eid, "gate", "APPROVED", "u-admin", None)
+        assert resolved["ok"] and resolved["branch"] == "approved"
+        assert await wait_terminal(pg_store, eid) == "SUCCEEDED"
+        events = await pg_store.read_all(eid)
+        completed = next(e for e in events if e.event_type == EventType.EXECUTION_COMPLETED)
+        assert completed.payload["result"] == {"answer": "approved"}
     finally:
         await redis.aclose()

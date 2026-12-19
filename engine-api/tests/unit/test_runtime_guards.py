@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from app.engine.scheduler import _deadline_from
-from app.engine.state import ExecutionState
+from app.engine.state import ExecutionState, deadline_at_monotonic
 from app.errors import ExpressionError
 from app.expression.template import MAX_RENDERED_CHARS, render_template
 from app.nodes.base import Policy
@@ -113,3 +113,27 @@ def test_explicit_dev_env_wins_over_other_signals(monkeypatch) -> None:
     monkeypatch.setenv("AF_PRODUCTION", "true")
     monkeypatch.setenv("AF_ENV", "dev")
     assert not production_enabled()
+
+
+def test_deadline_excludes_open_gate_suspension() -> None:
+    """挂起尚未结束（有 GateSuspended 无 GateResolved）时也按到当前时刻扣除。"""
+    now = datetime(2026, 12, 20, 12, 0, 0, tzinfo=UTC)
+    state = ExecutionState(execution_id=uuid.uuid4(), seed="seed")
+    state.created_at = now - timedelta(seconds=600)  # 10 分钟前创建
+    state.apply(_gate_event("GateSuspended", now - timedelta(seconds=510), 1))  # 8.5 分钟前挂起
+    # 预算 300s，实际运行 600-510=90s，剩余 210s；旧口径剩余 0s。
+    assert state.suspended_total_ms(now) == pytest.approx(510_000)
+    deadline = deadline_at_monotonic(
+        state, Policy(deadline_ms=300_000), now_wall=now, now_mono=100.0
+    )
+    assert deadline is not None
+    assert (deadline - 100.0) * 1000 == pytest.approx(210_000)
+
+    # 挂起结束后进入续跑：剩余仍为「总时限 − 实际运行时间」。
+    state.apply(_gate_event("GateResolved", now, 2))
+    assert state.suspended_ms == pytest.approx(510_000)
+    deadline_after = deadline_at_monotonic(
+        state, Policy(deadline_ms=300_000), now_wall=now, now_mono=100.0
+    )
+    assert deadline_after is not None
+    assert (deadline_after - 100.0) * 1000 == pytest.approx(210_000)

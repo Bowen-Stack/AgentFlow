@@ -137,3 +137,35 @@ async def test_oversized_initial_variables_are_omitted_from_event_payload(
     assert created.payload["initialVariablesOmitted"] is True
     completed = next(e for e in events if e.event_type == EventType.EXECUTION_COMPLETED)
     assert completed.payload["result"] == {"answer": big + "-ok"}
+
+
+async def test_initial_variable_masking_is_idempotent_on_java_masked_output(
+    settings, fake_redis, mem_store
+):
+    """Java 控制面已做过 pii-v2 脱敏的典型输出再次细网脱敏不得被改写。"""
+    from app.engine.dispatcher import _mask_variables
+    from app.governance.pii import mask_text
+
+    raw = "手机 13812345678 邮箱 user@example.com 卡 4111111111111111"
+    once = mask_text(raw).masked
+    assert "[PHONE]" in once and "[EMAIL]" in once and "[BANK_CARD]" in once
+    assert mask_text(once).masked == once
+
+    # Java PiiMasker 实际输出是类别占位符；另覆盖常见的部分打码形式。
+    java_masked = {
+        "question": "手机 [PHONE]，邮箱 [EMAIL]，卡 [BANK_CARD]，证件 [ID_CARD]，护照 [PASSPORT]",
+        "nested": {"phone": "[PHONE]", "email": "[EMAIL]", "list": ["[PHONE]", "[BANK_CARD]"]},
+        "partial": ["138****5678", "u***@example.com"],
+    }
+    assert _mask_variables(java_masked) == java_masked
+
+    dsl = _vars_dsl()
+    req = ExecuteRequest.model_validate(
+        make_execute_request(dsl, initialVariables={"question": java_masked["question"]})
+    )
+    dispatcher, _, _ = make_stack(settings, fake_redis, mem_store)
+    await dispatcher.submit(req)
+    assert await wait_terminal(mem_store, req.execution_id) == "SUCCEEDED"
+    events = await mem_store.read_all(req.execution_id)
+    created = next(e for e in events if e.event_type == EventType.EXECUTION_CREATED)
+    assert created.payload["initialVariables"]["question"] == java_masked["question"]
