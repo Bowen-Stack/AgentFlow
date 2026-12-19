@@ -88,6 +88,15 @@ def test_template_allows_output_at_limit() -> None:
     assert len(render_template("{{ text }}", {"text": at_limit})) == MAX_RENDERED_CHARS
 
 
+def test_production_guard_defaults_to_production_when_undeclared(monkeypatch) -> None:
+    """与 Java ProductionGuard 一致：未声明环境时 fail-closed，按生产处理。"""
+    from app.config import production_enabled
+
+    for env in ("AF_PRODUCTION", "AF_ENV", "SPRING_PROFILES_ACTIVE"):
+        monkeypatch.delenv(env, raising=False)
+    assert production_enabled()
+
+
 def test_production_guard_accepts_multiple_signals(monkeypatch) -> None:
     from app.config import production_enabled
 
@@ -106,13 +115,19 @@ def test_production_guard_accepts_multiple_signals(monkeypatch) -> None:
     assert production_enabled()
 
 
-def test_explicit_dev_env_wins_over_other_signals(monkeypatch) -> None:
-    """本地用 prod 档位调试其余配置时，AF_ENV=dev 应能压住守护。"""
+def test_explicit_dev_markers_opt_out_unless_production_flag_is_set(monkeypatch) -> None:
+    """AF_ENV=dev/local/test/development 是显式豁免；AF_PRODUCTION=true 优先级更高。"""
     from app.config import production_enabled
 
-    monkeypatch.setenv("AF_PRODUCTION", "true")
+    for marker in ("dev", "local", "test", "development", " DEV "):
+        monkeypatch.delenv("AF_PRODUCTION", raising=False)
+        monkeypatch.delenv("SPRING_PROFILES_ACTIVE", raising=False)
+        monkeypatch.setenv("AF_ENV", marker)
+        assert not production_enabled(), marker
+
     monkeypatch.setenv("AF_ENV", "dev")
-    assert not production_enabled()
+    monkeypatch.setenv("AF_PRODUCTION", "true")
+    assert production_enabled()
 
 
 def test_deadline_excludes_open_gate_suspension() -> None:

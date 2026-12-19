@@ -62,9 +62,12 @@ flowchart LR
 
 前置：Docker Desktop（`docker info` 可用）；开发模式另需 JDK 17、Maven 3.9+、Node 22、Python 3.13。
 
-> 生产配置守护默认启用。手工启动本地服务时请设置 `AF_ENV=dev`（单元测试可用 `test`）；
-> 下面的 start-dev 脚本与开发 compose 已自动注入。未设置环境时会按生产处理并拒绝 dev 默认密钥，
-> 生产部署应使用 `prod` profile 并显式注入所有必填环境变量。
+> 生产配置守护默认启用（Java 与 Python 引擎语义一致：未声明环境时按生产处理）。
+> 手工启动本地服务时请设置 `AF_ENV=dev`（单元测试可用 `test`）；下面的 start-dev 脚本与
+> 开发 compose 已自动注入。显式 `AF_ENV=dev/local/test/development` 才会关闭守护，
+> 而 `AF_PRODUCTION=true` 优先级高于 `AF_ENV`；生产模式会拒绝 dev 默认密钥、PG/Redis
+> 连接串中的弱口令或默认地址，以及 Embedding/Rerank 的弱凭据。生产部署应使用 `prod`
+> profile 并显式注入所有必填环境变量。
 
 宿主机开发模式首次检出后，先准备 Maven、Python 虚拟环境和前端依赖（全容器模式不需要这些本机工具）：
 
@@ -94,6 +97,10 @@ Windows PowerShell 对应命令：
 .\scripts\start-dev.ps1 -Containers   # 全容器模式
 .\scripts\start-dev.ps1               # 开发模式
 ```
+
+生产部署在 `infra + app` 编排之上叠加 `ops/docker-compose.prod.yml`：必填凭据/端点必须由
+环境显式传入（缺一即配置校验失败），应用镜像版本通过 `AF_IMAGE_TAG` 固定，Cookie 默认
+Secure，各服务带资源上限与日志轮转。必填变量清单见 `ops/env/prod.env.example`。
 
 > 演示账号口令不再固定：start-dev 未显式设置 `AF_DEMO_PASSWORD` 时生成随机口令，
 > 启动结束打印（admin@agentflow.dev 等；宿主机缺 Python/bcrypt 的全容器模式回退

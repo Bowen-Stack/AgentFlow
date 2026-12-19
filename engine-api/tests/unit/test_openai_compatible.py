@@ -293,9 +293,16 @@ async def test_api_key_is_never_logged(caplog):
     assert "detail=status=500" in caplog.text
 
 
+_PROD_STORAGE = {
+    "pg_dsn": "postgresql://af_engine:s3cure-prod-db-pass@postgres:5432/agentflow_events",
+    "redis_url": "redis://:s3cure-prod-redis-pass@redis:6379/0",
+}
+
+
 def test_production_guard_rejects_plain_http_endpoint(monkeypatch):
     monkeypatch.setenv("AF_PRODUCTION", "true")
     settings = Settings(
+        **_PROD_STORAGE,
         internal_token="strong-production-token",
         engine_token="distinct-engine-token",  # 生产入站凭据须与控制面分离
         llm_base_url="http://internal-llm.local/v1",
@@ -308,6 +315,7 @@ def test_production_guard_rejects_plain_http_endpoint(monkeypatch):
 def test_production_guard_allows_https(monkeypatch):
     monkeypatch.setenv("AF_PRODUCTION", "true")
     settings = Settings(
+        **_PROD_STORAGE,
         internal_token="strong-production-token",
         engine_token="distinct-engine-token",  # 生产入站凭据须与控制面分离
         llm_base_url="https://api.deepseek.com/v1",
@@ -320,6 +328,7 @@ def test_production_guard_requires_distinct_engine_token(monkeypatch):
     """生产模式不允入站凭据回退成控制面共享令牌。"""
     monkeypatch.setenv("AF_PRODUCTION", "true")
     merged = Settings(
+        **_PROD_STORAGE,
         internal_token="strong-production-token",
         engine_token="strong-production-token",
         llm_base_url="https://api.deepseek.com/v1",
@@ -328,6 +337,7 @@ def test_production_guard_requires_distinct_engine_token(monkeypatch):
         _guard_production(merged)
 
     weak = Settings(
+        **_PROD_STORAGE,
         internal_token="strong-production-token",
         engine_token="dev-internal-token",
         llm_base_url="https://api.deepseek.com/v1",

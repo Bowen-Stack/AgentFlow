@@ -28,6 +28,7 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ProblemDetail> business(BusinessException ex) {
         ErrorCode code = ex.errorCode();
         ProblemDetail pd = ProblemDetailFactory.create(code, ex.getMessage(), ex.fieldErrors());
+        ex.properties().forEach((key, value) -> pd.setProperty(key, value));
         return ResponseEntity.status(code.status()).body(pd);
     }
 

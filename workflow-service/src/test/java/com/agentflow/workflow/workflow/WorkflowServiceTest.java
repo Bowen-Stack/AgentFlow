@@ -67,7 +67,7 @@ class WorkflowServiceTest {
         assertEquals(ErrorCode.DSL_CYCLE_001, ex.errorCode());
         assertEquals(422, ex.errorCode().status().value());
         assertEquals(1, ex.fieldErrors().size());
-        verify(definitions, never()).updateDraft(any(), any(), any(), any());
+        verify(definitions, never()).updateDraft(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -152,5 +152,95 @@ class WorkflowServiceTest {
                 () -> service.detail(editor, "d1"));
         assertEquals(ErrorCode.WF_NOT_FOUND_001, ex.errorCode());
         assertTrue(ex.getMessage().contains("not found"));
+    }
+
+    private void stubValidatedDraft(String checksum) {
+        when(engine.validateDsl(any())).thenReturn(new DslValidationResponse(
+                true, List.of(), Map.of("dslVersion", "1.0"), checksum));
+    }
+
+    @Test
+    void saveDraftWithoutExpectedChecksumKeepsOverwriteBehavior() {
+        when(definitions.findByIdAndTenant("d1", "space-1"))
+                .thenReturn(defRowWithChecksum("d1", "old-checksum"));
+        when(definitions.updateDraft(any(), any(), any(), any(), any())).thenReturn(1);
+        stubValidatedDraft("new-checksum");
+
+        var result = service.saveDraft(editor, "d1", Map.of("nodes", List.of()));
+
+        assertEquals("new-checksum", result.get("checksum"));
+        assertEquals(true, result.get("ok"));
+        verify(definitions).updateDraft(
+                org.mockito.ArgumentMatchers.eq("d1"),
+                org.mockito.ArgumentMatchers.eq("space-1"),
+                any(), org.mockito.ArgumentMatchers.eq("new-checksum"), org.mockito.ArgumentMatchers.isNull());
+    }
+
+    @Test
+    void saveDraftWithMatchingIfMatchUpdatesConditionally() {
+        when(definitions.findByIdAndTenant("d1", "space-1"))
+                .thenReturn(defRowWithChecksum("d1", "checksum-v1"));
+        when(definitions.updateDraft(any(), any(), any(), any(), any())).thenReturn(1);
+        stubValidatedDraft("checksum-v2");
+
+        var result = service.saveDraft(editor, "d1", Map.of("nodes", List.of()),
+                "\"checksum-v1\"");
+
+        assertEquals("checksum-v2", result.get("checksum"));
+        verify(definitions).updateDraft(
+                org.mockito.ArgumentMatchers.eq("d1"),
+                org.mockito.ArgumentMatchers.eq("space-1"),
+                any(), org.mockito.ArgumentMatchers.eq("checksum-v2"),
+                org.mockito.ArgumentMatchers.eq("checksum-v1"));
+    }
+
+    @Test
+    void saveDraftWithStaleIfMatchReturns409WithCurrentChecksum() {
+        when(definitions.findByIdAndTenant("d1", "space-1"))
+                .thenReturn(defRowWithChecksum("d1", "checksum-v1"))
+                .thenReturn(defRowWithChecksum("d1", "checksum-current"));
+        when(definitions.updateDraft(any(), any(), any(), any(), any())).thenReturn(0);
+        stubValidatedDraft("checksum-v2");
+
+        var ex = assertThrows(BusinessException.class,
+                () -> service.saveDraft(editor, "d1", Map.of("nodes", List.of()), "checksum-v1"));
+
+        assertEquals(ErrorCode.WF_DRAFT_CONFLICT_001, ex.errorCode());
+        assertEquals(409, ex.errorCode().status().value());
+        assertEquals("checksum-current", ex.properties().get("currentChecksum"));
+        verify(definitions).updateDraft(
+                org.mockito.ArgumentMatchers.eq("d1"),
+                org.mockito.ArgumentMatchers.eq("space-1"),
+                any(), org.mockito.ArgumentMatchers.eq("checksum-v2"),
+                org.mockito.ArgumentMatchers.eq("checksum-v1"));
+    }
+
+    @Test
+    void saveDraftConflictOnDeletedDefinitionIs404() {
+        when(definitions.findByIdAndTenant("d1", "space-1"))
+                .thenReturn(defRowWithChecksum("d1", "checksum-v1"))
+                .thenReturn(null);
+        when(definitions.updateDraft(any(), any(), any(), any(), any())).thenReturn(0);
+        stubValidatedDraft("checksum-v2");
+
+        var ex = assertThrows(BusinessException.class,
+                () -> service.saveDraft(editor, "d1", Map.of("nodes", List.of()), "checksum-v1"));
+        assertEquals(ErrorCode.WF_NOT_FOUND_001, ex.errorCode());
+    }
+
+    @Test
+    void wildcardAndQuotedIfMatchNormalization() {
+        assertEquals(null, WorkflowService.normalizeExpectedChecksum(null));
+        assertEquals(null, WorkflowService.normalizeExpectedChecksum("  "));
+        assertEquals(null, WorkflowService.normalizeExpectedChecksum("*"));
+        assertEquals("abc", WorkflowService.normalizeExpectedChecksum("abc"));
+        assertEquals("abc", WorkflowService.normalizeExpectedChecksum("\"abc\""));
+        assertEquals("abc", WorkflowService.normalizeExpectedChecksum("W/\"abc\""));
+    }
+
+    private WorkflowDefinitionMapper.DefinitionRow defRowWithChecksum(String id, String checksum) {
+        return new WorkflowDefinitionMapper.DefinitionRow(
+                1L, id, "space-1", "wf", null, "DRAFT", null, 0, "{}", checksum, "user-1",
+                null, null);
     }
 }

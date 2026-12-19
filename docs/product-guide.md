@@ -467,7 +467,7 @@ git add docs/openapi/java-*.json
 | `AF_CONNECTOR_SERVICE` | http://127.0.0.1:8085 | gateway → connector-service 路由目标 |
 | `AF_CRED_MASTER_KEY` | 本地 dev 值（base64 32B） | 凭据主密钥；生产必须经 KMS/环境注入 |
 | `AF_CRED_MASTER_KEY_PREVIOUS` | 空 | 轮换窗口内的旧主密钥（base64，逗号分隔），用于解密历史密文；全量重加密后清空 |
-| `AF_PRODUCTION` | false | 生产守护开关。满足任一条件即进入守护：`AF_PRODUCTION=true`、`-Dagentflow.production=true`、`AF_ENV=production/staging`、`SPRING_PROFILES_ACTIVE` 含 `prod`。守护期内若仍用 dev 默认密钥/弱口令、未开 DB TLS 或未设 Cookie Secure，启动即 fail-fast；`AF_ENV=dev` 可显式退出守护 |
+| `AF_PRODUCTION` | false | 生产守护开关（Java 与 Python 引擎一致，fail-closed）。`AF_PRODUCTION=true` 优先级最高（即使 `AF_ENV=dev` 也不豁免）；未声明环境时默认进入守护；只有显式 `AF_ENV=dev/local/test/development` 可退出；`AF_ENV=production/staging` 或 `SPRING_PROFILES_ACTIVE` 含 `prod` 也进入守护。守护期内若仍用 dev 默认密钥/弱口令、PG/Redis 默认地址或弱口令、Embedding/Rerank 弱凭据、未开 DB TLS 或未设 Cookie Secure，启动即 fail-fast |
 | `AF_MYSQL_USE_TLS` / `AF_MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL` | false / true | 数据库 TLS；生产守护要求前者为 true，并应显式关闭后者 |
 | `AF_SANDBOX_ALLOW_HTTP` / `AF_SANDBOX_ALLOW_LOOPBACK` | false / false | 沙箱是否允许明文 http / 环回地址（仅本地调试开启）。注意开启后实现仍只放行 **loopback 字面量**的 http 目标，非本机域名/IP 依旧拒绝（`SandboxPolicy`） |
 | `AF_MONTHLY_CALL_LIMIT` / `AF_MONTHLY_TOKEN_LIMIT` | 10000 / 50000 | 成本中心月度初始限额（子租户沿祖先链取最小） |

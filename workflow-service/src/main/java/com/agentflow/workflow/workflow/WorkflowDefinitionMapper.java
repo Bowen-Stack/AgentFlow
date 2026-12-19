@@ -85,12 +85,22 @@ public interface WorkflowDefinitionMapper {
     int disableTriggers(@Param("definitionId") String definitionId,
                         @Param("tenantId") String tenantId);
 
-    @Update("UPDATE workflow_definition"
+    /**
+     * 保存草稿。{@code expectedChecksum} 非空时在 UPDATE 语句里带上乐观并发条件：
+     * 只有当前 draft_checksum 与期望值一致才更新，返回 0 行即冲突。
+     */
+    @Update("<script>"
+            + "UPDATE workflow_definition"
             + " SET draft_dsl = #{draftDsl}, draft_checksum = #{checksum},"
             + " draft_updated_at = NOW(3)"
-            + " WHERE id = #{id} AND tenant_id = #{tenantId} AND deleted_at IS NULL")
+            + " WHERE id = #{id} AND tenant_id = #{tenantId} AND deleted_at IS NULL"
+            + "<if test='expectedChecksum != null'>"
+            + " AND draft_checksum = #{expectedChecksum}"
+            + "</if>"
+            + "</script>")
     int updateDraft(@Param("id") String id, @Param("tenantId") String tenantId,
-                    @Param("draftDsl") String draftDsl, @Param("checksum") String checksum);
+                    @Param("draftDsl") String draftDsl, @Param("checksum") String checksum,
+                    @Param("expectedChecksum") String expectedChecksum);
 
     @Update("UPDATE workflow_definition SET current_version_id = #{versionId},"
             + " status = 'PUBLISHED'"

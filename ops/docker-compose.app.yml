@@ -20,7 +20,7 @@ x-java-env: &java-env
   AF_MQ_ENABLED: "true"
   AF_JWT_SECRET: ${AF_JWT_SECRET:-dev-only-secret-key-0123456789abcdef}
   AF_INTERNAL_TOKEN: ${AF_INTERNAL_TOKEN:-dev-internal-token}
-  AF_COOKIE_SECURE: "false"
+  AF_COOKIE_SECURE: ${AF_COOKIE_SECURE:-false}
 
 # 凭据/配置透传：值来自进程环境（start-dev.sh 导出），替换结果为字面量。
 # 刻意不用 env_file：compose 会对 env_file 内容做二次插值，含 $ 的凭据会被吞段。

@@ -137,9 +137,22 @@ public class WorkflowService {
                 "WORKFLOW_DELETED", Map.of("definitionId", id)));
     }
 
-    /** 保存草稿：引擎校验通过才落库；失败 422 带逐节点错误。 */
+    /** 保存草稿（无条件覆盖，兼容既有调用方）。 */
     @SuppressWarnings("unchecked")
     public Map<String, Object> saveDraft(TenantInfo tenant, String id, Map<String, Object> dsl) {
+        return saveDraft(tenant, id, dsl, null);
+    }
+
+    /**
+     * 保存草稿：引擎校验通过才落库；失败 422 带逐节点错误。
+     *
+     * <p>{@code expectedChecksum} 来自可选的 {@code If-Match} 请求头（兼容带引号或 W/ 前缀的
+     * ETag 写法）。非空时 UPDATE 带上 {@code draft_checksum = expected} 条件，被其他标签页/
+     * 编辑者抢先保存导致 0 行更新时返回 409 并在响应体给出当前 checksum；不传时保持原有的
+     * 覆盖行为，现有前端与其他调用方无需改动。
+     */
+    public Map<String, Object> saveDraft(TenantInfo tenant, String id, Map<String, Object> dsl,
+                                         String expectedChecksum) {
         requireRole(tenant, "EDITOR", null);
         load(tenant, id);
         DslValidationResponse result = engine.validateDsl(dsl);
@@ -150,8 +163,39 @@ public class WorkflowService {
             throw dslErrors(result);
         }
         String normalized = writeJson(result.normalizedDsl());
-        definitions.updateDraft(id, tenant.tenantId(), normalized, result.checksum());
+        String expected = normalizeExpectedChecksum(expectedChecksum);
+        int updated = definitions.updateDraft(id, tenant.tenantId(), normalized,
+                result.checksum(), expected);
+        if (expected != null && updated == 0) {
+            var current = definitions.findByIdAndTenant(id, tenant.tenantId());
+            if (current == null) {
+                throw new BusinessException(ErrorCode.WF_NOT_FOUND_001, "resource not found");
+            }
+            Map<String, Object> properties = new java.util.LinkedHashMap<>();
+            properties.put("currentChecksum", current.draftChecksum());
+            throw new BusinessException(ErrorCode.WF_DRAFT_CONFLICT_001,
+                    "draft was modified by another editor; reload and retry with current checksum",
+                    List.of(), properties);
+        }
         return Map.of("checksum", result.checksum(), "ok", true);
+    }
+
+    /** If-Match 兼容裸 checksum、带引号 ETag、弱校验前缀 W/；空值或 * 视为未指定。 */
+    static String normalizeExpectedChecksum(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String value = raw.trim();
+        if (value.isEmpty() || "*".equals(value)) {
+            return null;
+        }
+        if (value.regionMatches(true, 0, "W/", 0, 2)) {
+            value = value.substring(2).trim();
+        }
+        if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+            value = value.substring(1, value.length() - 1).trim();
+        }
+        return value.isEmpty() ? null : value;
     }
 
     /** 冻结草稿为不可变版本。 */
