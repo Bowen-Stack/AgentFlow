@@ -43,10 +43,13 @@ vi.mock('@/stores/auth', () => ({
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: { id: 'wf-1' } }),
-  useRouter: () => ({ push: mocks.push }),
-  onBeforeRouteLeave: (fn: () => boolean | Promise<boolean> | void) => {
-    mocks.leaveGuard = fn
-  },
+  useRouter: () => ({
+    push: mocks.push,
+    beforeEach: (fn: () => boolean | Promise<boolean> | void) => {
+      mocks.leaveGuard = fn
+      return () => {}
+    },
+  }),
 }))
 
 // Vue Flow 依赖真实尺寸与坐标系统，jsdom 下不渲染；这里替身只保留事件契约，

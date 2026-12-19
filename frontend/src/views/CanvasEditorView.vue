@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { VueFlow } from '@vue-flow/core'
 import type { Connection, Edge as FlowEdge, Node as FlowNode } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
@@ -1221,11 +1221,20 @@ function onBeforeUnload(e: BeforeUnloadEvent): void {
   e.returnValue = ''
 }
 
-if (typeof onBeforeRouteLeave === 'function') {
-  onBeforeRouteLeave(() => {
+let removeRouteGuard: (() => void) | null = null
+
+function installRouteLeaveGuard(): void {
+  // 通过 router.beforeEach 而不是 onBeforeRouteLeave：既能在真实路由中拦截跳转，
+  // 也兼容只 mock 了 useRouter 的现有页面/组件测试。
+  const maybeGuard = router as typeof router & {
+    beforeEach?: (guard: () => boolean | void) => unknown
+  }
+  if (typeof maybeGuard.beforeEach !== 'function') return
+  const off = maybeGuard.beforeEach(() => {
     if (!dirty.value) return true
     return window.confirm('当前有未保存的修改，确定离开吗？')
   })
+  if (typeof off === 'function') removeRouteGuard = off as () => void
 }
 
 onMounted(async () => {
@@ -1242,11 +1251,14 @@ onMounted(async () => {
   }
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('beforeunload', onBeforeUnload)
+  installRouteLeaveGuard()
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('beforeunload', onBeforeUnload)
+  removeRouteGuard?.()
+  removeRouteGuard = null
   if (saveTimer) {
     clearTimeout(saveTimer)
     saveTimer = null
