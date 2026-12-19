@@ -577,13 +577,22 @@ public class TriggerService {
     private void enforceRate(String triggerId) {
         String window = String.valueOf(System.currentTimeMillis() / 1000 / 60);
         String key = "af:hook:rate:" + triggerId + ":" + window;
-        Long count = redis.opsForValue().increment(key);
-        if (count != null && count == 1L) {
-            redis.expire(key, java.time.Duration.ofSeconds(120));
-        }
-        if (count != null && count > MAX_WEBHOOK_PER_MINUTE) {
-            throw new BusinessException(ErrorCode.AGT_RATE_LIMIT_001,
-                    "webhook rate limit exceeded");
+        try {
+            Long count = redis.opsForValue().increment(key);
+            if (count != null && count == 1L) {
+                redis.expire(key, java.time.Duration.ofSeconds(120));
+            }
+            if (count != null && count > MAX_WEBHOOK_PER_MINUTE) {
+                throw new BusinessException(ErrorCode.AGT_RATE_LIMIT_001,
+                        "webhook rate limit exceeded");
+            }
+        } catch (BusinessException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            // Redis 故障时放行并留痕：与网关限流同一 fail-open 取舍，
+            // 宁可短时少一层保护，也不能让所有 webhook 因缓存不可用而 500。
+            log.warn("webhook rate limit unavailable, passing through: trigger={} reason={}",
+                    triggerId, e.toString());
         }
     }
 

@@ -17,6 +17,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.RedisSystemException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 
@@ -100,6 +101,20 @@ class AccessTokenBlacklistTest {
         stubValueOps();
         when(valueOps.setIfAbsent(anyString(), anyString(), any(Duration.class)))
                 .thenThrow(new RedisConnectionFailureException("redis down"));
+        assertThatCode(() -> blacklist.revoke("jti-1", Instant.now().plusSeconds(60)))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void commandTimeoutFailsOpenAndNeverEscapesAs500() {
+        when(redis.hasKey(anyString())).thenThrow(
+                new RedisSystemException("command timed out", new RuntimeException("timeout")));
+        assertThat(blacklist.isRevoked("jti-timeout")).isFalse();
+
+        stubValueOps();
+        when(valueOps.setIfAbsent(anyString(), anyString(), any(Duration.class)))
+                .thenThrow(new RedisSystemException("command timed out",
+                        new RuntimeException("timeout")));
         assertThatCode(() -> blacklist.revoke("jti-1", Instant.now().plusSeconds(60)))
                 .doesNotThrowAnyException();
     }

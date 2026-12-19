@@ -503,6 +503,17 @@ class TriggerServiceTest {
     }
 
     @Test
+    void webhookRateLimitFailsOpenWhenRedisIsDown() {
+        var row = stubWebhook("tr-w", "top-secret");
+        when(ops.increment(anyString())).thenThrow(new IllegalStateException("redis down"));
+
+        var result = service.fireWebhook("tok-tr-w", "{}", null, null, null, null);
+
+        assertEquals("e-1", result.executionId());
+        assertEquals("top-secret", row.secret());
+    }
+
+    @Test
     void nonceStoreFailureFailsClosedForSignedRequests() throws Exception {
         var row = stubWebhook("tr-w", "top-secret");
         when(ops.setIfAbsent(anyString(), anyString(), any(Duration.class)))

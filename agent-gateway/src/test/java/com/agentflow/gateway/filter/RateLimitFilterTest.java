@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.RedisSystemException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -104,6 +105,17 @@ class RateLimitFilterTest {
         when(redis.execute(any(), anyList(), any())).thenReturn(null);
         var filter = new RateLimitFilter(redis, 1, 1);
         assertEquals(200, run(filter, "POST", "/api/v1/workflows/w1/executions").getStatus());
+    }
+
+    @Test
+    void redisCommandTimeoutAlsoPassesThrough() throws Exception {
+        when(redis.execute(any(), anyList(), any()))
+                .thenThrow(new RedisSystemException("command timed out",
+                        new RuntimeException("timeout")));
+        var filter = new RateLimitFilter(redis, 1, 1);
+        var response = run(filter, "POST", "/api/v1/workflows/w1/executions");
+        assertEquals(200, response.getStatus());
+        assertNull(response.getHeader("Retry-After"));
     }
 
     @Test
