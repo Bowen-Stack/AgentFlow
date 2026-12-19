@@ -10,11 +10,15 @@ import com.agentflow.workflow.audit.AuditPublisher;
 import com.agentflow.workflow.workflow.WorkflowDefinitionMapper;
 import com.agentflow.workflow.workflow.WorkflowVersionMapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.sql.Timestamp;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -37,6 +41,7 @@ public class ExecutionService {
     private final UsageService usage;
     private final BudgetLedgerMapper budgets;
     private final ExecutionSlotClaimer slotClaimer;
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final int defaultTokenBudget;
     private final int defaultMaxSteps;
@@ -120,8 +125,12 @@ public class ExecutionService {
         if (def == null) {
             throw new BusinessException(ErrorCode.WF_NOT_FOUND_001, "resource not found");
         }
-        var replayed = executions.findByIdempotency(tenantId, idempotencyKey);
+        String requestDigest = requestDigest(versionId, variables, policy);
+        var replayed = executions.findByIdempotency(tenantId, definitionId, idempotencyKey);
         if (replayed != null) {
+            if (ExecutionSlotClaimer.digestConflict(replayed, requestDigest)) {
+                throw idempotencyConflict(tenantId, userId, definitionId, replayed.id());
+            }
             return new TriggerResult(replayed.id(), replayed.status(), true);
         }
         // 并发上限（0 = 不限）的「门口快速失败」：先在锁外挡一道，省掉版本解析/政策钳制
@@ -194,13 +203,16 @@ public class ExecutionService {
                 userId, "PENDING", idempotencyKey, traceId,
                 tokenBudget, maxSteps,
                 new Timestamp(System.currentTimeMillis() + deadlineMs),
-                0, 0, null, null, null, null);
+                0, 0, null, null, null, null, requestDigest);
         // 并发上限的权威判定 + 落行：短事务内锁定义行 → 重查幂等 →
         // count → insert 原子完成，关闭上面门口检查与 insert 之间的 check-then-act 窗口。
         var claim = slotClaimer.claim(row, def.maxConcurrent());
         if (claim.outcome() == ExecutionSlotClaimer.Outcome.REPLAY) {
             var existing = claim.row();
             return new TriggerResult(existing.id(), existing.status(), true);
+        }
+        if (claim.outcome() == ExecutionSlotClaimer.Outcome.CONFLICT) {
+            throw idempotencyConflict(tenantId, userId, definitionId, null);
         }
         if (claim.outcome() == ExecutionSlotClaimer.Outcome.LIMIT_REACHED) {
             // 门口检查放行、但等锁期间被别的派发占满：与门口拒绝同口径留痕。
@@ -257,6 +269,65 @@ public class ExecutionService {
                 "EXECUTION_TRIGGERED", Map.of("definitionId", definitionId,
                         "versionId", version.id(), "clamped", clamped)));
         return new TriggerResult(executionId, "PENDING", false);
+    }
+
+    /** 同幂等键携带了不同参数：409，明确区分于正常的幂等回放。 */
+    private BusinessException idempotencyConflict(String tenantId, String userId,
+                                                  String definitionId, String existingId) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("definitionId", definitionId);
+        payload.put("reason", "IDEMPOTENCY_CONFLICT");
+        if (existingId != null) {
+            payload.put("existingExecutionId", existingId);
+        }
+        audit.publish(AuditMessage.of(tenantId, existingId, userId,
+                "EXECUTION_REJECTED", payload));
+        return new BusinessException(ErrorCode.WF_IDEMPOTENCY_CONFLICT_001,
+                "idempotency key already used with different request parameters");
+    }
+
+    /**
+     * 请求参数摘要：versionId + 变量的规范 JSON（键按字典序）的 SHA-256。
+     * 只存摘要不存原文，既能识别同键不同参，也不把入参再复制一份。
+     */
+    static String requestDigest(String versionId, Map<String, Object> variables,
+                                PolicyRequest policy) {
+        Map<String, Object> canonical = new TreeMap<>();
+        canonical.put("versionId", versionId == null ? "" : versionId);
+        canonical.put("variables", canonicalize(variables == null ? Map.of() : variables));
+        if (policy != null) {
+            Map<String, Object> p = new LinkedHashMap<>();
+            p.put("tokenBudget", policy.tokenBudget());
+            p.put("maxSteps", policy.maxSteps());
+            p.put("deadlineMs", policy.deadlineMs());
+            canonical.put("policy", p);
+        }
+        try {
+            String json = OBJECT_MAPPER.writeValueAsString(canonical);
+            byte[] hash = MessageDigest.getInstance("SHA-256")
+                    .digest(json.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash);
+        } catch (Exception e) {
+            throw new IllegalStateException("cannot digest request parameters", e);
+        }
+    }
+
+    private static Object canonicalize(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            Map<String, Object> sorted = new TreeMap<>();
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                sorted.put(String.valueOf(entry.getKey()), canonicalize(entry.getValue()));
+            }
+            return sorted;
+        }
+        if (value instanceof List<?> list) {
+            List<Object> out = new ArrayList<>(list.size());
+            for (Object item : list) {
+                out.add(canonicalize(item));
+            }
+            return out;
+        }
+        return value;
     }
 
     /**

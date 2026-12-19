@@ -553,6 +553,17 @@ class TriggerServiceTest {
     }
 
     @Test
+    void webhookIdempotencyKeyIsScopedByTrigger() {
+        stubWebhook("tr-w", "top-secret");
+        service.fireWebhook("tok-tr-w", "{}", null, null, null, "shared-key");
+        service.fireWebhook("tok-tr-w", "{}", null, null, null, "shared-key");
+
+        verify(executions, Mockito.times(2)).triggerFromExternal(eq("t-1"),
+                eq("system:webhook"), eq("d-1"), isNull(),
+                eq("hook-tr-w-shared-key"), any(), eq("hook-tr-w"));
+    }
+
+    @Test
     void unsignedRequestToSignatureRequiredTriggerIsRejectedExplicitly() {
         var row = new WorkflowTriggerMapper.Row("tr-sig", "d-1", "t-1", "WEBHOOK",
                 "tok-tr-sig", "top-secret", null, "Asia/Shanghai", null, null, true, true,

@@ -245,9 +245,9 @@ public class TriggerService {
         verifySignature(row, rawBody == null ? "" : rawBody, signature, timestampHeader, nonce);
 
         Map<String, Object> payload = readJsonObject(rawBody);
-        String key = idempotencyKey != null && !idempotencyKey.isBlank()
-                ? idempotencyKey
-                : "hook-" + java.util.UUID.randomUUID();
+        // 幂等键按触发器区分作用域：同一工作流的两个 webhook 用同一个键互不干扰；
+        // 与定时触发的 sched-{triggerId}-... 口径一致。
+        String key = scopedWebhookKey(row.id(), idempotencyKey);
         var result = executions.triggerFromExternal(row.tenantId(), "system:webhook",
                 row.definitionId(), row.versionId(), key, merge(row, payload),
                 "hook-" + row.id());
@@ -724,6 +724,26 @@ public class TriggerService {
     private void requireDefinition(TenantInfo tenant, String definitionId) {
         if (definitions.findByIdAndTenant(definitionId, tenant.tenantId()) == null) {
             throw new BusinessException(ErrorCode.WF_NOT_FOUND_001, "resource not found");
+        }
+    }
+
+    private static String scopedWebhookKey(String triggerId, String supplied) {
+        String prefix = "hook-" + triggerId + "-";
+        if (supplied == null || supplied.isBlank()) {
+            return prefix + java.util.UUID.randomUUID();
+        }
+        String suffix = supplied.length() <= 128 - prefix.length()
+                ? supplied : sha256Hex(supplied);
+        return prefix + suffix;
+    }
+
+    private static String sha256Hex(String value) {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash);
+        } catch (Exception e) {
+            throw new IllegalStateException("cannot hash idempotency key", e);
         }
     }
 
