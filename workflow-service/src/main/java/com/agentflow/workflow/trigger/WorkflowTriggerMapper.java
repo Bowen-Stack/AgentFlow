@@ -48,11 +48,14 @@ public interface WorkflowTriggerMapper {
     @Select(COLUMNS + " WHERE t.token = #{token}")
     Row findByToken(@Param("token") String token);
 
-    @Update("UPDATE workflow_trigger SET enabled = #{enabled}, cron_expr = #{cronExpr},"
+    @Update("UPDATE workflow_trigger SET enabled = #{enabled},"
+            + " require_signature = #{requireSignature}, cron_expr = #{cronExpr},"
             + " misfire_policy = #{misfirePolicy}, variables_json = #{variablesJson}"
             + " WHERE id = #{id} AND tenant_id = #{tenantId}")
     int update(@Param("id") String id, @Param("tenantId") String tenantId,
-               @Param("enabled") boolean enabled, @Param("cronExpr") String cronExpr,
+               @Param("enabled") boolean enabled,
+               @Param("requireSignature") boolean requireSignature,
+               @Param("cronExpr") String cronExpr,
                @Param("misfirePolicy") String misfirePolicy,
                @Param("variablesJson") String variablesJson);
 

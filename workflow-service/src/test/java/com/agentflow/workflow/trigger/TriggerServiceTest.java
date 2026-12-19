@@ -534,6 +534,25 @@ class TriggerServiceTest {
     }
 
     @Test
+    void explicitOptOutOfRequireSignatureIsHonored() {
+        when(definitions.findByIdAndTenant("d-1", "t-1")).thenReturn(definition());
+        var stored = new AtomicReference<WorkflowTriggerMapper.Row>();
+        Mockito.doAnswer(invocation -> {
+            WorkflowTriggerMapper.Row r = invocation.getArgument(0);
+            stored.set(r);
+            return 1;
+        }).when(triggers).insert(any());
+        when(triggers.findByIdAndTenant(anyString(), eq("t-1")))
+                .thenAnswer(invocation -> stored.get());
+
+        var created = service.create(new TenantInfo("t-1", "u-1", "EDITOR"), "d-1",
+                "WEBHOOK", null, null, null, false);
+
+        assertFalse(created.requireSignature());
+        assertFalse(stored.get().requireSignature());
+    }
+
+    @Test
     void viewerListMasksWebhookTokenWhileEditorSeesFullToken() {
         var row = new WorkflowTriggerMapper.Row("tr-list", "d-1", "t-1", "WEBHOOK",
                 "abcdefghijklmnopqrstuvwxyz123456", "sec", null, "Asia/Shanghai", null,

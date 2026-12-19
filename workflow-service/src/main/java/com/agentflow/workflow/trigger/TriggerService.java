@@ -157,6 +157,13 @@ public class TriggerService {
 
     public TriggerView create(TenantInfo tenant, String definitionId, String type, String cron,
                               String misfirePolicy, Map<String, Object> variables) {
+        return create(tenant, definitionId, type, cron, misfirePolicy, variables, null);
+    }
+
+    /** {@code requireSignature} 为 null 时按新触发器默认开启；显式传 false 可允许无签名调用。 */
+    public TriggerView create(TenantInfo tenant, String definitionId, String type, String cron,
+                              String misfirePolicy, Map<String, Object> variables,
+                              Boolean requireSignature) {
         if (!tenant.atLeast("EDITOR")) {
             throw new BusinessException(ErrorCode.WF_FORBIDDEN_001, "insufficient role");
         }
@@ -170,9 +177,10 @@ public class TriggerService {
                 ? MisfirePolicy.require(misfirePolicy).name()
                 : MisfirePolicy.DEFAULT.name();
         String id = java.util.UUID.randomUUID().toString();
+        boolean requireSig = requireSignature == null || requireSignature;
         var row = new WorkflowTriggerMapper.Row(id, definitionId, tenant.tenantId(), kind,
                 newToken(), newSecret(), normalized, defaultTimezone,
-                writeJson(variables), null, true, true, policy, null, null, null,
+                writeJson(variables), null, true, requireSig, policy, null, null, null,
                 tenant.userId(), null, null);
         triggers.insert(row);
         audit.publish(AuditMessage.of(tenant.tenantId(), null, tenant.userId(),
@@ -184,6 +192,12 @@ public class TriggerService {
 
     public TriggerView patch(TenantInfo tenant, String triggerId, Boolean enabled, String cron,
                              String misfirePolicy, Map<String, Object> variables) {
+        return patch(tenant, triggerId, enabled, cron, misfirePolicy, variables, null);
+    }
+
+    public TriggerView patch(TenantInfo tenant, String triggerId, Boolean enabled, String cron,
+                             String misfirePolicy, Map<String, Object> variables,
+                             Boolean requireSignature) {
         if (!tenant.atLeast("EDITOR")) {
             throw new BusinessException(ErrorCode.WF_FORBIDDEN_001, "insufficient role");
         }
@@ -191,13 +205,16 @@ public class TriggerService {
         String nextCron = cron != null ? requireCron(cron) : row.cronExpr();
         String nextVariables = variables != null ? writeJson(variables) : row.variablesJson();
         boolean nextEnabled = enabled != null ? enabled : row.enabled();
+        boolean nextRequireSignature = requireSignature != null
+                ? requireSignature : row.requireSignature();
         String nextPolicy = misfirePolicy != null
                 ? MisfirePolicy.require(misfirePolicy).name()
                 : MisfirePolicy.parseOrDefault(row.misfirePolicy()).name();
-        triggers.update(triggerId, tenant.tenantId(), nextEnabled, nextCron, nextPolicy,
-                nextVariables);
+        triggers.update(triggerId, tenant.tenantId(), nextEnabled, nextRequireSignature,
+                nextCron, nextPolicy, nextVariables);
         audit.publish(AuditMessage.of(tenant.tenantId(), null, tenant.userId(),
                 "TRIGGER_UPDATED", Map.of("triggerId", triggerId, "enabled", nextEnabled,
+                        "requireSignature", nextRequireSignature,
                         "misfirePolicy", nextPolicy)));
         return toView(triggers.findByIdAndTenant(triggerId, tenant.tenantId()), false, true);
     }
