@@ -25,8 +25,24 @@ export function connectionProblem(
       ? '子图没有 start，入口由上层节点决定'
       : 'start 是入口，不能作为连线终点'
   }
-  if (edges.some((e) => String(e.source) === conn.source && String(e.target) === conn.target)) {
+  // 分支节点按「分支」区分连线：两条不同分支指向同一个下游节点是合法的。
+  if (
+    !nodeRequiresBranch(source)
+    && edges.some((e) => String(e.source) === conn.source && String(e.target) === conn.target)
+  ) {
     return '这条连线已经存在'
   }
   return null
+}
+
+/** 分支节点（condition / human_gate）的出边必须带分支标签。 */
+export function nodeRequiresBranch(node: FlowNodeLike): boolean {
+  return node.data.nodeType === 'condition' || node.data.nodeType === 'human_gate'
+}
+
+/** 已有的分支节点出边是否缺少分支标签（画布用红色标记这类历史/手写连线）。 */
+export function edgeMissingBranch(nodes: FlowNodeLike[], edge: FlowEdgeLike): boolean {
+  const source = nodes.find((n) => n.id === String(edge.source))
+  if (!source || !nodeRequiresBranch(source)) return false
+  return typeof edge.label !== 'string' || edge.label.trim().length === 0
 }

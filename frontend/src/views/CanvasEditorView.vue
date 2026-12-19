@@ -17,7 +17,7 @@ import { MAX_SUBGRAPH_DEPTH, validateDslLocal } from '@/dsl/validate'
 import type { ValidationIssue } from '@/dsl/validate'
 import { initialVariables } from '@/dsl/run-defaults'
 import { missingRequired } from '@/dsl/run-input'
-import { connectionProblem } from '@/dsl/connection'
+import { connectionProblem, edgeMissingBranch, nodeRequiresBranch } from '@/dsl/connection'
 import { autoLayout } from '@/dsl/auto-layout'
 import NodeSearch from '@/components/canvas/NodeSearch.vue'
 import { WORKFLOW_TEMPLATES } from '@/dsl/templates'
@@ -62,6 +62,8 @@ const variables = ref<Record<string, VariableSpec>>({})
 const defaults = ref<DslDefaults>({})
 const selectedKey = ref<string | null>(null)
 const selectedEdgeId = ref<string | null>(null)
+/** 从分支节点拉出的连线：先选分支，选完才真正落到画布上（不再产生无标签出边）。 */
+const pendingConnection = ref<{ source: string; target: string } | null>(null)
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 let suppressWatch = true
@@ -221,7 +223,11 @@ const nodesForFlow = computed({
   },
 })
 const edgesForFlow = computed({
-  get: () => edges.value as unknown as FlowEdge[],
+  get: () =>
+    edges.value.map((e) => ({
+      ...e,
+      class: edgeMissingBranch(nodes.value, e) ? 'af-edge--invalid' : undefined,
+    })) as unknown as FlowEdge[],
   set: (v) => {
     edges.value = v as unknown as CanvasEdge[]
   },
@@ -286,6 +292,11 @@ const selectedEdgeBranch = computed<string>(() => {
 function setSelectedEdgeBranch(value: string): void {
   const current = edges.value.find((e) => e.id === selectedEdgeId.value)
   if (!current) return
+  const source = nodes.value.find((n) => n.id === current.source)
+  if (source && nodeRequiresBranch(source) && !value.trim()) {
+    notice.value = '分支节点的出边必须选择分支，不能留空'
+    return
+  }
   const next = setEdgeBranch(edges.value, current.id, value)
   if (!next) {
     notice.value = `该分支名已被另一条连线占用：${value || '（默认）'}`
@@ -294,6 +305,75 @@ function setSelectedEdgeBranch(value: string): void {
   const moved = next.find((e) => e.source === current.source && e.target === current.target)
   edges.value = next
   selectedEdgeId.value = moved?.id ?? null
+}
+
+/** 选中连线来自分支节点却没有分支标签：选中条给出明确错误提示。 */
+const selectedEdgeMissingBranch = computed(() => {
+  const e = edges.value.find((x) => x.id === selectedEdgeId.value)
+  return e ? edgeMissingBranch(nodes.value, e) : false
+})
+
+const pendingSourceNode = computed(() =>
+  pendingConnection.value
+    ? nodes.value.find((n) => n.id === pendingConnection.value?.source) ?? null
+    : null,
+)
+
+const pendingBranchChoices = computed(() => {
+  const source = pendingSourceNode.value
+  if (!source) return []
+  const used = new Set(
+    edges.value
+      .filter((e) => e.source === source.id && typeof e.label === 'string' && e.label)
+      .map((e) => e.label as string),
+  )
+  return branchOptions({
+    type: source.data.nodeType,
+    config: (source.data.config ?? {}) as Record<string, unknown>,
+  }).map((branch) => ({ branch, used: used.has(branch) }))
+})
+
+function beginBranchConnect(source: string, target: string): boolean {
+  const node = nodes.value.find((n) => n.id === source)
+  if (!node || !nodeRequiresBranch(node)) return false
+  const options = branchOptions({
+    type: node.data.nodeType,
+    config: (node.data.config ?? {}) as Record<string, unknown>,
+  })
+  if (!options.length) {
+    notice.value = `${node.data.nodeType} 节点还没有可用分支，请先在配置里添加分支`
+    return true
+  }
+  pendingConnection.value = { source, target }
+  selectedKey.value = null
+  selectedEdgeId.value = null
+  if (edges.value.some((e) => e.selected)) {
+    edges.value = markSelectedEdge(edges.value, null)
+  }
+  return true
+}
+
+function choosePendingBranch(branch: string): void {
+  const pending = pendingConnection.value
+  if (!pending) return
+  const used = edges.value.some((e) => e.source === pending.source && e.label === branch)
+  if (used) {
+    notice.value = `分支「${branch}」已经有出边，请先删除或改掉原有连线`
+    return
+  }
+  const next = addEdge(edges.value, pending.source, pending.target, branch)
+  if (!next) {
+    notice.value = `连线 ${pending.source} → ${pending.target}（${branch}）已存在`
+    return
+  }
+  edges.value = next
+  pendingConnection.value = null
+  const created = next[next.length - 1]
+  if (created) selectEdge(created.id)
+}
+
+function cancelPendingConnect(): void {
+  pendingConnection.value = null
 }
 
 const hasStart = computed(() => nodes.value.some((n) => n.data.nodeType === 'start'))
@@ -393,6 +473,7 @@ function loadLayer(): void {
   defaults.value = base.defaults ?? {}
   selectedKey.value = null
   selectedEdgeId.value = null
+  pendingConnection.value = null
   issues.value = validateDslLocal(toDsl())
   fitViewSoon()
 }
@@ -513,6 +594,8 @@ function onConnect(conn: Connection): void {
     notice.value = problem
     return
   }
+  // 分支节点的出边必须先选分支，不再落一条无标签连线
+  if (beginBranchConnect(conn.source, conn.target)) return
   const next = addEdge(edges.value, conn.source, conn.target)
   if (!next) {
     notice.value = `连线 ${conn.source} → ${conn.target} 已存在`
@@ -523,6 +606,7 @@ function onConnect(conn: Connection): void {
 
 /** 只有一条选中通道：选中节点或选中连线，二者互斥。 */
 function selectNode(id: string): void {
+  pendingConnection.value = null
   selectedKey.value = id
   selectedEdgeId.value = null
   if (edges.value.some((e) => e.selected)) {
@@ -531,12 +615,14 @@ function selectNode(id: string): void {
 }
 
 function selectEdge(id: string): void {
+  pendingConnection.value = null
   selectedEdgeId.value = id
   selectedKey.value = null
   edges.value = markSelectedEdge(edges.value, id)
 }
 
 function clearSelection(): void {
+  pendingConnection.value = null
   selectedKey.value = null
   selectedEdgeId.value = null
   if (edges.value.some((e) => e.selected)) {
@@ -646,11 +732,11 @@ function addFromSearch(type: NodeType, connect: boolean): void {
       { source: anchor, target: created },
       inSubgraph.value,
     )
-    if (!problem) {
+    if (problem) {
+      notice.value = problem
+    } else if (!beginBranchConnect(anchor, created)) {
       const next = addEdge(edges.value, anchor, created)
       if (next) edges.value = next
-    } else {
-      notice.value = problem
     }
   }
   searchOpen.value = false
@@ -867,6 +953,7 @@ function onKeydown(e: KeyboardEvent): void {
     e.preventDefault()
     searchOpen.value = true
   } else if (e.key === 'Escape') {
+    if (pendingConnection.value) cancelPendingConnect()
     clearSelection()
     sourceMode.value = false
   } else if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -1265,15 +1352,23 @@ onUnmounted(() => {
         >
           <span class="mono af-dim">{{ selectedEdgeId ? `连线 ${selectedEdgeLabel}` : `节点 ${selectedKey}` }}</span>
           <template v-if="selectedEdgeId && edgeBranchOptions.length">
-            <span class="af-faint">branch</span>
+            <span
+              class="af-faint"
+              :class="{ 'af-danger': selectedEdgeMissingBranch }"
+            >branch（必填）</span>
             <input
               class="af-input mono af-selection__branch"
               list="af-edge-branches"
               :value="selectedEdgeBranch"
-              placeholder="（无）"
-              :title="`可选：${edgeBranchOptions.join(' / ')}`"
+              placeholder="选择分支"
+              :title="`必填：${edgeBranchOptions.join(' / ')}`"
               @input="setSelectedEdgeBranch(($event.target as HTMLInputElement).value)"
             >
+            <span
+              v-if="selectedEdgeMissingBranch"
+              class="af-danger"
+              style="font-size: 11px"
+            >缺少分支标签</span>
             <datalist id="af-edge-branches">
               <option
                 v-for="b in edgeBranchOptions"
@@ -1289,6 +1384,33 @@ onUnmounted(() => {
             删除
           </button>
           <span class="af-faint">Del</span>
+        </div>
+        <div
+          v-if="pendingConnection"
+          class="af-selection"
+        >
+          <span class="mono af-dim">连线 {{ pendingConnection.source }} → {{ pendingConnection.target }}</span>
+          <span class="af-danger">选择分支（必填）</span>
+          <button
+            v-for="opt in pendingBranchChoices"
+            :key="opt.branch"
+            class="af-btn af-btn--sm"
+            :disabled="opt.used"
+            :title="opt.used ? '该分支已经有出边' : `使用分支 ${opt.branch}`"
+            @click="choosePendingBranch(opt.branch)"
+          >
+            {{ opt.branch }}
+          </button>
+          <span
+            v-if="!pendingBranchChoices.length"
+            class="af-faint"
+          >先在节点配置里添加分支</span>
+          <button
+            class="af-btn af-btn--sm"
+            @click="cancelPendingConnect"
+          >
+            取消
+          </button>
         </div>
         <DslSourcePanel
           v-if="sourceMode"
@@ -1516,6 +1638,14 @@ onUnmounted(() => {
 .af-flow .vue-flow__edge.selected:hover .vue-flow__edge-path {
   stroke: var(--af-accent);
   stroke-width: 2.5;
+}
+
+/* 分支节点缺少分支标签的历史连线：红色虚线，选中条同时给出文字错误 */
+.af-flow .vue-flow__edge.af-edge--invalid .vue-flow__edge-path,
+.af-flow .vue-flow__edge.af-edge--invalid:hover .vue-flow__edge-path {
+  stroke: var(--af-danger);
+  stroke-width: 2.5;
+  stroke-dasharray: 6 4;
 }
 
 .af-selection {

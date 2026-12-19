@@ -9,15 +9,25 @@ import type { FlowEdgeLike, FlowNodeLike } from './flow-convert'
 
 export type CanvasEdge = FlowEdgeLike & { selected?: boolean }
 
-/** 建边；同一对 source→target 已存在时返回 null（重复连线的 id 会互相覆盖）。 */
+/** 建边；同一对 source→target（或同 source 的同一分支标签）已存在时返回 null。 */
 export function addEdge(
   edges: readonly CanvasEdge[],
   source: string,
   target: string,
+  branch?: string,
 ): CanvasEdge[] | null {
-  const id = edgeId({ from: source, to: target })
+  const label = branch?.trim() || undefined
+  const id = edgeId({ from: source, to: target, branch: label })
   if (edges.some((e) => e.id === id)) return null
-  return [...edges, { id, source, target }]
+  if (
+    label &&
+    edges.some(
+      (e) => e.source === source && (typeof e.label === 'string' ? e.label : '') === label,
+    )
+  ) {
+    return null
+  }
+  return [...edges, { id, source, target, ...(label ? { label } : {}) }]
 }
 
 export function removeEdge(edges: readonly CanvasEdge[], id: string): CanvasEdge[] {

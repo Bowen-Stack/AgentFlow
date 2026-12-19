@@ -77,7 +77,7 @@ const DSL = {
   ],
 }
 
-async function mountCanvas() {
+async function mountCanvas(dsl: unknown = DSL) {
   mocks.detail.mockResolvedValue({
     definition: {
       seq: 1,
@@ -86,7 +86,7 @@ async function mountCanvas() {
       description: null,
       status: 'DRAFT',
       currentVersionId: null,
-      draftDsl: JSON.stringify(DSL),
+      draftDsl: JSON.stringify(dsl),
       draftChecksum: null,
       createdBy: 'u-editor',
       createdAt: '2026-01-01T00:00:00Z',
@@ -97,6 +97,21 @@ async function mountCanvas() {
   const wrapper = mount(CanvasEditorView)
   await flushPromises()
   return wrapper
+}
+
+const CONDITION_DSL = {
+  dslVersion: '1.0',
+  variables: {},
+  nodes: [
+    { key: 'start', type: 'start', config: {} },
+    {
+      key: 'gate',
+      type: 'condition',
+      config: { cases: [{ name: 'yes', when: 'True' }], elseBranch: 'default' },
+    },
+    { key: 'end', type: 'end', config: { resultMapping: { answer: 'ok' } } },
+  ],
+  edges: [{ from: 'start', to: 'gate' }],
 }
 function flow(wrapper: Awaited<ReturnType<typeof mountCanvas>>) {
   return wrapper.findComponent({ name: 'VueFlow' })
@@ -201,6 +216,39 @@ describe('画布交互', () => {
 
     const nodes = flow(wrapper).props('nodes') as { id: string }[]
     expect(nodes.map((n) => n.id)).toEqual(['start', 'draft', 'end'])
+  })
+
+  it('从 condition 节点拉线必须先选分支，不能留下无标签出边', async () => {
+    const wrapper = await mountCanvas(CONDITION_DSL)
+    flow(wrapper).vm.$emit('connect', { source: 'gate', target: 'end' })
+    await flushPromises()
+
+    // 尚未选择分支时没有落边，先弹出分支选择
+    let edges = flow(wrapper).props('edges') as { id: string; label?: string }[]
+    expect(edges.map((e) => e.id)).toEqual(['start->gate'])
+    expect(wrapper.text()).toContain('选择分支（必填）')
+
+    const yes = wrapper.findAll('button').find((b) => b.text() === 'yes')
+    expect(yes).toBeTruthy()
+    await yes!.trigger('click')
+    await flushPromises()
+
+    edges = flow(wrapper).props('edges') as { id: string; label?: string }[]
+    expect(edges.map((e) => e.id)).toEqual(['start->gate', 'gate->end#yes'])
+    expect(edges.find((e) => e.id === 'gate->end#yes')?.label).toBe('yes')
+  })
+
+  it('已有的无标签分支连线在画布对象上带错误标记 class', async () => {
+    const wrapper = await mountCanvas({
+      ...CONDITION_DSL,
+      edges: [
+        { from: 'start', to: 'gate' },
+        { from: 'gate', to: 'end' },
+      ],
+    })
+    const edges = flow(wrapper).props('edges') as { id: string; class?: string }[]
+    expect(edges.find((e) => e.id === 'gate->end')?.class).toBe('af-edge--invalid')
+    expect(wrapper.text()).toContain('处校验问题')
   })
 
   it('已有 start 时节点面板禁用 start', async () => {
