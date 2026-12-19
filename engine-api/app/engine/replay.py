@@ -44,11 +44,16 @@ async def rebuild_state_hydrated(
     store: Any,
     *,
     seed_fallback: str = "",
+    initial_variables_fallback: dict[str, Any] | None = None,
 ) -> ExecutionState:
     """恢复入口：先回填溢出事件，再折叠状态（同步 rebuild_state 的 async 包装）。"""
     overflow = await resolve_overflow_payloads(store, execution_id, events)
     return rebuild_state(
-        execution_id, events, seed_fallback=seed_fallback, overflow_payloads=overflow
+        execution_id,
+        events,
+        seed_fallback=seed_fallback,
+        overflow_payloads=overflow,
+        initial_variables_fallback=initial_variables_fallback,
     )
 
 
@@ -58,8 +63,13 @@ def rebuild_state(
     *,
     seed_fallback: str = "",
     overflow_payloads: dict[int, dict[str, Any]] | None = None,
+    initial_variables_fallback: dict[str, Any] | None = None,
 ) -> ExecutionState:
-    state = ExecutionState(execution_id=execution_id, seed=seed_fallback)
+    state = ExecutionState(
+        execution_id=execution_id,
+        seed=seed_fallback,
+        _initial_variables_fallback=initial_variables_fallback,
+    )
     for event in sorted(events, key=lambda e: e.aggregate_version):
         if overflow_payloads and _is_overflow(event):
             full = overflow_payloads.get(event.aggregate_version)

@@ -61,7 +61,7 @@ stateDiagram-v2
 
 | 事件 | 级别 | payload 关键字段 | 依据 |
 |---|---|---|---|
-| ExecutionCreated | 执行 | definitionId, versionId, tenantId/spaceId, triggeredBy, idempotencyKey, policy{tokenBudget,maxSteps,deadlineMs,clamped}, variablesDigest, traceId | 核心 |
+| ExecutionCreated | 执行 | definitionId, versionId, tenantId/spaceId, triggeredBy, idempotencyKey, policy{tokenBudget,maxSteps,deadlineMs,clamped}, variablesDigest, initialVariables(脱敏；超上限时省略并回退请求快照), traceId | 核心 |
 | ExecutionStarted `ex` | 执行 | workerId, leaseId, startedAt | 恢复/租约观测 |
 | ExecutionCompleted | 执行 | result, tokenUsed, stepsUsed, durationMs | 核心 |
 | ExecutionFailed | 执行 | errorCode, message(脱敏), failedNodeKey, tokenUsed, stepsUsed | 核心 |

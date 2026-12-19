@@ -18,6 +18,7 @@ class NodeRuntime:
     token_used: int = 0
     error_code: str | None = None
     retry_count: int = 0
+    node_type: str | None = None
 
 
 @dataclass
@@ -39,6 +40,9 @@ class ExecutionState:
     # ExecutionCreated 的落库时间。deadline 必须按「执行创建」而非「本次 worker 启动」
     # 计算，否则崩溃恢复会把总超时窗口重置，长跑流程可被无限续命。
     created_at: datetime | None = None
+    # 兼容旧事件流：ExecutionCreated 尚未携带 initialVariables 时，恢复入口把
+    # ExecuteRequest.initial_variables 作为折叠起点，后续 CheckpointCreated 仍会覆盖。
+    _initial_variables_fallback: dict[str, Any] | None = field(default=None, repr=False)
     # 步数账本的进程内预定/已计数节点集合。steps_used 由 NODE_STARTED
     # 事件折叠（每节点只计一次），不再依赖 checkpoint 快照；预定集合仅用于在
     # NodeStarted 落库前同步扣减，避免并行节点同时通过 maxSteps 检查。
@@ -96,6 +100,13 @@ class ExecutionState:
             self.status = "PENDING"
             self.seed = p.get("executionSeed", self.seed)
             self.created_at = event.created_at
+            initial_vars = p.get("initialVariables")
+            if isinstance(initial_vars, dict):
+                self.variables.clear()
+                self.variables.update(initial_vars)
+            elif self._initial_variables_fallback is not None:
+                self.variables.clear()
+                self.variables.update(self._initial_variables_fallback)
         elif et == EventType.EXECUTION_STARTED:
             self.status = "RUNNING"
         elif et == EventType.EXECUTION_COMPLETED:
@@ -116,6 +127,8 @@ class ExecutionState:
             if et == EventType.NODE_SCHEDULED:
                 nr.status = "SCHEDULED"
                 nr.attempt = p.get("attempt", 1)
+                if isinstance(p.get("nodeType"), str):
+                    nr.node_type = p["nodeType"]
             elif et == EventType.NODE_STARTED:
                 nr.status = "RUNNING"
                 nr.attempt = p.get("attempt", nr.attempt)
@@ -133,6 +146,21 @@ class ExecutionState:
                 nr.output = p.get("output")
                 nr.token_used += p.get("tokenUsed", 0)
                 self.token_used += p.get("tokenUsed", 0)
+                # 顶层 start/transform/subworkflow 会写变量；重放时从完成输出补回，
+                # 这样「开始节点后、首个 checkpoint 前」崩溃也能恢复默认值与中间变量。
+                if "#" not in event.node_key and nr.node_type in (
+                    "start",
+                    "transform",
+                    "subworkflow",
+                ):
+                    out = p.get("output")
+                    if isinstance(out, dict):
+                        if nr.node_type == "start":
+                            merged = out.get("variables")
+                            if isinstance(merged, dict):
+                                self.variables.update(merged)
+                        else:
+                            self.variables.update(out)
                 # steps_used 已在 Scheduler._run_one 预占，此处不再重复计数
             elif et == EventType.NODE_FAILED:
                 nr.status = "FAILED"

@@ -23,6 +23,7 @@ from ..dsl.models import WorkflowDsl
 from ..events.log import EventLog
 from ..events.store import EventStore
 from ..events.types import EXECUTION_STATUS_OF_EVENT, TERMINAL_EVENTS, EventType
+from ..governance.pii import mask_text
 from ..nodes.base import Policy
 from ..nodes.registry import NodeExecutor
 from ..observability.metrics import EXECUTION_TOTAL, LEASE_CONTENTION_TOTAL, REPLAY_TOTAL
@@ -118,7 +119,12 @@ class Dispatcher:
         try:
             dsl = WorkflowDsl.model_validate(req.version_snapshot)
             if events:
-                state = await rebuild_state_hydrated(req.execution_id, events, self._store)
+                state = await rebuild_state_hydrated(
+                    req.execution_id,
+                    events,
+                    self._store,
+                    initial_variables_fallback=dict(req.initial_variables),
+                )
                 REPLAY_TOTAL.inc()
                 resumed = True
                 # 预算对账：旧执行器已不在，未完成节点重放时会重新 reserve，因此
@@ -132,24 +138,38 @@ class Dispatcher:
                     execution_id=req.execution_id, seed=req.execution_seed or secrets.token_hex(16)
                 )
                 await self._store.put_spec(req.execution_id, req.canonical_dump())
+                masked_vars = _mask_variables(req.initial_variables)
+                created_payload: dict[str, Any] = {
+                    "definitionId": req.definition_id,
+                    "versionId": req.version_id,
+                    "tenantId": req.tenant_id,
+                    "spaceId": req.space_id,
+                    "triggeredBy": req.triggered_by,
+                    "idempotencyKey": req.idempotency_key,
+                    "policy": req.policy.canonical_dump(),
+                    "variablesDigest": _digest(req.initial_variables),
+                    "traceId": req.trace_id,
+                    "executionSeed": state.seed,
+                }
+                # 初始变量随 ExecutionCreated 进事件流，恢复不再依赖额外请求记录。
+                # 仅在脱敏后且不超过事件大小上限时写入；超限时退回执行请求快照，
+                # 但当前这次执行仍需拿到变量。
+                with_vars = {**created_payload, "initialVariables": masked_vars}
+                include_vars = _json_size(with_vars) <= self._settings.event_payload_max_bytes
+                if include_vars:
+                    created_payload = with_vars
+                else:
+                    created_payload["initialVariablesOmitted"] = True
                 await self._event_log.append(
                     req.execution_id,
                     EventType.EXECUTION_CREATED,
-                    {
-                        "definitionId": req.definition_id,
-                        "versionId": req.version_id,
-                        "tenantId": req.tenant_id,
-                        "spaceId": req.space_id,
-                        "triggeredBy": req.triggered_by,
-                        "idempotencyKey": req.idempotency_key,
-                        "policy": req.policy.canonical_dump(),
-                        "variablesDigest": _digest(req.initial_variables),
-                        "traceId": req.trace_id,
-                        "executionSeed": state.seed,
-                    },
+                    created_payload,
                     fencing_token=lease.fencing_token,
                     apply=state.apply,
                 )
+                if not include_vars:
+                    state.variables.clear()
+                    state.variables.update(masked_vars)
                 resumed = False
             state.fencing_token = lease.fencing_token
             if events:
@@ -230,10 +250,6 @@ class Dispatcher:
         renew_stop = asyncio.Event()
         renew_task = asyncio.create_task(self._renew_loop(lease, renew_stop, state))
         try:
-            if state.status == "PENDING":
-                # 续跑（崩溃恢复 / 审批回填）必须沿用事件流折叠出的变量，
-                # 否则 transform/loop 的中间结果会被初始值覆盖。
-                state.variables = dict(req.initial_variables)
             policy = Policy(
                 token_budget=req.policy.token_budget,
                 max_steps=req.policy.max_steps,
@@ -758,3 +774,19 @@ def _digest(obj: Any) -> str:
     return hashlib.sha256(
         json.dumps(obj, ensure_ascii=False, sort_keys=True, default=str).encode()
     ).hexdigest()
+
+
+def _json_size(obj: Any) -> int:
+    return len(json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8"))
+
+
+def _mask_variables(value: Any) -> Any:
+    """递归应用 pii-v2 第一层脱敏（与控制面同口径），保留非字符串值类型。"""
+    if isinstance(value, str):
+        masked = mask_text(value)
+        return masked.masked if masked.count else value
+    if isinstance(value, dict):
+        return {k: _mask_variables(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_mask_variables(v) for v in value]
+    return value
