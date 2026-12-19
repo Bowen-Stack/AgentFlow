@@ -8,6 +8,10 @@ import com.agentflow.workflow.projector.EventProjector;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
@@ -52,6 +56,35 @@ class SchedulingConfigurationTest {
         assertThat(relay.scheduler()).isEqualTo("auditTaskScheduler");
         assertThat(poll.scheduler()).isEqualTo("projectorTaskScheduler");
         assertThat(relay.scheduler()).isNotEqualTo(poll.scheduler());
+    }
+
+    @Configuration
+    @EnableScheduling
+    static class ScheduledProbeConfig {
+        @Bean
+        ScheduledProbe scheduledProbe() {
+            return new ScheduledProbe();
+        }
+    }
+
+    static class ScheduledProbe {
+        @Scheduled(scheduler = "auditTaskScheduler", fixedDelay = 60_000)
+        public void audit() {
+        }
+
+        @Scheduled(scheduler = "projectorTaskScheduler", fixedDelay = 60_000)
+        public void projector() {
+        }
+    }
+
+    @Test
+    void springResolvesNamedSchedulersWithoutAmbiguity() {
+        try (var context = new AnnotationConfigApplicationContext(
+                SchedulingConfiguration.class, ScheduledProbeConfig.class)) {
+            assertNotNull(context.getBean("auditTaskScheduler"));
+            assertNotNull(context.getBean("projectorTaskScheduler"));
+            assertNotNull(context.getBean("taskScheduler"));
+        }
     }
 
     @Test
