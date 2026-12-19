@@ -51,7 +51,7 @@ public enum ErrorCode {
 
     /** 枚举常量初始化早于静态字段，故 pattern 放进 holder。 */
     private static final class Patterns {
-        private static final Pattern CODE = Pattern.compile("^[A-Z]{2,4}-[A-Z_]+-[0-9]{3}$");
+        private static final Pattern CODE = Pattern.compile("^[A-Z]{2,4}-[A-Z][A-Z_-]*-[0-9]{3}$");
     }
 
     private final String code;

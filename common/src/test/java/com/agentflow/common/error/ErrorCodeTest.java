@@ -10,7 +10,7 @@ class ErrorCodeTest {
     @Test
     void allCodesMatchPattern() {
         for (ErrorCode c : ErrorCode.values()) {
-            assertTrue(c.code().matches("^[A-Z]{2,4}-[A-Z_]+-[0-9]{3}$"),
+            assertTrue(c.code().matches("^[A-Z]{2,4}-[A-Z][A-Z_-]*-[0-9]{3}$"),
                     "malformed: " + c.code());
             assertTrue(c.problemType().startsWith("https://agentflow.example/problems/"));
         }
