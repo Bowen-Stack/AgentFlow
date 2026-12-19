@@ -6,7 +6,6 @@ import asyncio
 import logging
 import time
 import uuid
-from datetime import UTC, datetime
 from typing import Any
 
 import redis.asyncio as aioredis
@@ -20,6 +19,7 @@ from ..errors import (
     EngineError,
     ExecutionCancelledError,
     GateSuspendedSignal,
+    LeaseLostError,
     PermanentNodeError,
 )
 from ..events.log import EventLog
@@ -30,31 +30,14 @@ from ..nodes.registry import NodeExecutor
 from ..observability.metrics import BUDGET_STOP_TOTAL, NODE_FAILED_TOTAL
 from .executor import NodeRunner, checkpoint_payload
 from .lease import Lease
-from .state import ExecutionState
+from .state import ExecutionState, deadline_at_monotonic
 
 logger = logging.getLogger(__name__)
 
 
-class LeaseLostError(Exception):
-    """租约丢失：必须静默停止，禁止再写任何事件。"""
-
-
 def _deadline_from(state: ExecutionState, policy: Policy) -> float | None:
-    """把绝对截止时刻换算成本进程的 monotonic 时间点。
-
-    基于 ExecutionCreated 的落库时间而非本次运行起点：崩溃恢复、审批回填后的续跑
-    都不应重置总超时预算，否则挂起越久、可用时间反而越长。
-    """
-    if not policy.deadline_ms:
-        return None
-    now_wall = datetime.now(UTC)
-    created = state.created_at
-    if created is None:
-        return time.monotonic() + policy.deadline_ms / 1000
-    if created.tzinfo is None:
-        created = created.replace(tzinfo=UTC)
-    remaining_ms = policy.deadline_ms - (now_wall - created).total_seconds() * 1000
-    return time.monotonic() + max(remaining_ms, 0) / 1000
+    """把绝对截止时刻换算成本进程的 monotonic 时间点（扣除挂起时长）。"""
+    return deadline_at_monotonic(state, policy)
 
 
 def _edge_active(edge: Any, state: ExecutionState) -> bool:
@@ -97,6 +80,8 @@ class Scheduler:
         event_type: str,
         payload: dict[str, Any],
     ):
+        if state.lease_lost:
+            raise LeaseLostError(str(execution_id))
         ev = await self._event_log.append(
             execution_id,
             event_type,
@@ -116,7 +101,15 @@ class Scheduler:
                 fencing_token=state.fencing_token,
                 apply=state.apply,
             )
-            await self._budget.reconcile(execution_id, state.token_used)
+            try:
+                await self._budget.reconcile(execution_id, state.token_used)
+            except Exception as exc:
+                logger.warning(
+                    "budget reconcile failed execution=%s node=%s: %s",
+                    execution_id,
+                    node_key,
+                    exc,
+                )
         return ev
 
     async def _check_stop_conditions(
@@ -192,6 +185,7 @@ class Scheduler:
                 budget=self._budget,
                 authorized_connector_ids=authorized_connector_ids,
                 space_id=space_id,
+                deadline_at=deadline_at,
             )
 
     async def run(
@@ -213,6 +207,8 @@ class Scheduler:
         # 否则会重复落 GateSuspended（裁决回调才是唯一续跑入口）。
         if any(n.status == "SUSPENDED" for n in state.nodes.values()):
             return "SUSPENDED"
+        if state.lease_lost:
+            return "LEASE_LOST"
         if state.status == "PENDING":
             await self._emit(
                 execution_id,
@@ -287,9 +283,12 @@ class Scheduler:
                     for exc in failures:
                         logger.error("parallel branch failed execution=%s: %r", execution_id, exc)
                     # LeaseLostError 优先级最高：租约丢失意味着另一实例已接管，
-                    # 必须立即停止而非写入普通 FAILED 终态。
+                    # 必须立即停止而非写入普通 FAILED 终态；取消信号同样原样上抛。
                     for exc in failures:
                         if isinstance(exc, LeaseLostError):
+                            raise exc
+                    for exc in failures:
+                        if isinstance(exc, asyncio.CancelledError):
                             raise exc
                     raise failures[0]
 
@@ -320,6 +319,9 @@ class Scheduler:
             logger.error("lease lost mid-run for %s; stopped writing events", execution_id)
             return "LEASE_LOST"  # 不落任何事件；接管方负责续跑
         except asyncio.CancelledError:
+            # 租约丢失触发的硬取消：原样上抛、不写任何事件，由 Dispatcher 静默收尾。
+            if state.lease_lost:
+                raise
             # 续约循环发现取消标志后硬中断在途外呼（task.cancel()）：把取消转成
             # 与节点边界取消一致的 CANCELLED 终态，而不是让事件流悬在 OPEN 等恢复扫描。
             # 非 取消-意图 的外部取消（shutdown 等）原样上抛，保持既有清理语义。
@@ -338,11 +340,15 @@ class Scheduler:
                 return "CANCELLED"
             raise
         except ExecutionCancelledError as exc:
+            if state.lease_lost:
+                return "LEASE_LOST"
             await self._emit(
                 execution_id, state, None, EventType.EXECUTION_CANCELLED, {"reason": exc.message}
             )
             return "CANCELLED"
         except DeadlineExceededError:
+            if state.lease_lost:
+                return "LEASE_LOST"
             await self._emit(
                 execution_id, state, None, EventType.EXECUTION_TIMED_OUT, {"phase": "RUNNING"}
             )
@@ -351,6 +357,8 @@ class Scheduler:
             # 挂起：不落任何执行级终态事件；tracker 保持 OPEN，裁决回调负责续跑。
             return "SUSPENDED"
         except BudgetExhaustedError as exc:
+            if state.lease_lost:
+                return "LEASE_LOST"
             BUDGET_STOP_TOTAL.inc()
             await self._emit(
                 execution_id,
@@ -367,6 +375,8 @@ class Scheduler:
             )
             return "FAILED"
         except EngineError as exc:
+            if state.lease_lost:
+                return "LEASE_LOST"
             NODE_FAILED_TOTAL.labels(node_type="-", error_code=exc.code).inc()
             await self._emit(
                 execution_id,
@@ -382,6 +392,8 @@ class Scheduler:
             )
             return "FAILED"
         except Exception as exc:
+            if state.lease_lost:
+                return "LEASE_LOST"
             logger.exception("execution %s scheduler crashed", execution_id)
             await self._emit(
                 execution_id,

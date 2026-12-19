@@ -55,7 +55,7 @@ from ..expression.template import render_template
 from ..governance.pii import contains_pii, mask_text
 from ..governance.tokenmeter import estimate_tokens
 from ..memory import ConversationMemory
-from .base import NodeContext, NodeResult
+from .base import NodeContext, NodeResult, settle_budget_quietly
 from .tool import ConnectorRegistry
 
 logger = logging.getLogger(__name__)
@@ -247,7 +247,9 @@ class AgentExecutor:
                     )
                 call_max_tokens = min(call_max_tokens, grant - prompt_est)
                 if call_max_tokens < 1:
-                    await ctx.budget.settle(ctx.execution_id, grant, 0)
+                    await settle_budget_quietly(
+                        ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+                    )
                     raise BudgetExhaustedError(
                         f"token budget {ctx.policy.token_budget} cannot cover prompt "
                         f"for agent '{ctx.node_key}' step {step}"
@@ -285,29 +287,33 @@ class AgentExecutor:
                     space_id=ctx.space_id,
                 )
             except TransientNodeError as exc:
-                if grant is not None and ctx.budget is not None:
-                    await ctx.budget.settle(ctx.execution_id, grant, 0)
+                await settle_budget_quietly(
+                    ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+                )
                 await ctx.emit(
                     EventType.COMMAND_FAILED,
                     {"callId": call_id, "step": step, "errorCode": exc.code},
                 )
                 raise
             except Exception as exc:
-                if grant is not None and ctx.budget is not None:
-                    await ctx.budget.settle(ctx.execution_id, grant, 0)
+                await settle_budget_quietly(
+                    ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+                )
                 await ctx.emit(
                     EventType.COMMAND_FAILED,
                     {"callId": call_id, "step": step, "errorCode": "LLM-UPSTREAM-001"},
                 )
                 raise TransientNodeError("LLM-UPSTREAM-001", str(exc)[:200]) from exc
             except BaseException:
-                if grant is not None and ctx.budget is not None:
-                    await ctx.budget.settle(ctx.execution_id, grant, 0)
+                await settle_budget_quietly(
+                    ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+                )
                 raise
 
             if not result.ok:
-                if grant is not None and ctx.budget is not None:
-                    await ctx.budget.settle(ctx.execution_id, grant, 0)
+                await settle_budget_quietly(
+                    ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+                )
                 code = result.error_code or "LLM-UNKNOWN"
                 await ctx.emit(
                     EventType.COMMAND_FAILED,
@@ -316,8 +322,9 @@ class AgentExecutor:
                 error_cls = TransientNodeError if result.transient else PermanentNodeError
                 raise error_cls(code, "agent model call failed")
 
-            if grant is not None and ctx.budget is not None:
-                await ctx.budget.settle(ctx.execution_id, grant, result.token_usage)
+            await settle_budget_quietly(
+                ctx.budget, ctx.execution_id, grant, result.token_usage, node_key=ctx.node_key
+            )
             total_tokens += result.token_usage
             resolved_model = str(result.extra.get("model") or cfg.model)
             data = result.data or {}

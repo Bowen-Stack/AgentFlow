@@ -2,12 +2,40 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from ..events.types import Event, EventType
+
+
+def deadline_at_monotonic(
+    state: ExecutionState,
+    policy: Any,
+    *,
+    now_wall: datetime | None = None,
+    now_mono: float | None = None,
+) -> float | None:
+    """把绝对截止时刻换算成本进程的 monotonic 时间点。
+
+    基于 ExecutionCreated 的落库时间而非本次运行起点，并扣除审批挂起时长：
+    崩溃恢复、审批回填后的续跑都不应重置/消耗总超时预算。
+    """
+    deadline_ms = getattr(policy, "deadline_ms", None)
+    if not deadline_ms:
+        return None
+    now_wall = now_wall or datetime.now(UTC)
+    now_mono = time.monotonic() if now_mono is None else now_mono
+    created = state.created_at
+    if created is None:
+        return now_mono + deadline_ms / 1000
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=UTC)
+    elapsed_ms = (now_wall - created).total_seconds() * 1000
+    remaining_ms = deadline_ms - elapsed_ms
+    return now_mono + max(remaining_ms, 0) / 1000
 
 
 @dataclass

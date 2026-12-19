@@ -22,8 +22,10 @@ from ..commands.idempotency import (
 from ..dsl.compile import Dag
 from ..dsl.models import AnyNode, WorkflowDsl
 from ..errors import (
+    DeadlineExceededError,
     EngineError,
     GateSuspendedSignal,
+    LeaseLostError,
     PermanentNodeError,
     TransientNodeError,
 )
@@ -34,7 +36,7 @@ from ..nodes.base import NodeContext, NodeResult, Policy
 from ..nodes.registry import NodeExecutor
 from ..nodes.subgraph import SubgraphRunner
 from ..observability.tracing import node_span
-from .state import ExecutionState
+from .state import ExecutionState, deadline_at_monotonic
 
 logger = logging.getLogger(__name__)
 
@@ -85,13 +87,18 @@ class NodeRunner:
         space_id: str = "",
         variables_override: dict[str, Any] | None = None,
         outputs_override: dict[str, dict[str, Any]] | None = None,
+        deadline_at: float | None = None,
     ) -> None:
         """成功返回；最终失败抛 EngineError 交给调度器。
 
         variables_override 供子图并发迭代使用：各迭代拿独立变量副本，
         避免共享 state.variables 造成竞态（loop 并发度）。
         outputs_override 供子图节点以原始 key 引用兄弟节点输出（命名空间映射）。
+        deadline_at 是执行总截止时间的 monotonic 时间点；节点超时与重试退避
+        都不得越过它（为 None 时按 state/policy 计算）。
         """
+        if deadline_at is None:
+            deadline_at = deadline_at_monotonic(state, policy)
         retry = node.retry or dsl.defaults.retry
         retryable = node.type in RETRYABLE_NODE_TYPES
         if node.type in ("tool", "mcp") and not node.config.idempotent:  # type: ignore[attr-defined]
@@ -126,6 +133,8 @@ class NodeRunner:
         last_attempt = max(max_attempts, start_attempt)
 
         async def emit(event_type: str, payload: dict[str, Any], *, node_key: str | None = None):
+            if state.lease_lost:
+                raise LeaseLostError(str(execution_id))
             ev = await self._event_log.append(
                 execution_id,
                 event_type,
@@ -142,10 +151,21 @@ class NodeRunner:
                     fencing_token=state.fencing_token,
                     apply=state.apply,
                 )
-                # checkpoint 顺带对账 Redis 预占，避免长执行累计泄漏
-                await budget.reconcile(execution_id, state.token_used)
+                # checkpoint 顺带对账 Redis 预占，避免长执行累计泄漏；
+                # 对账失败不能覆盖节点失败/取消等真实原因。
+                try:
+                    await budget.reconcile(execution_id, state.token_used)
+                except Exception as exc:
+                    logger.warning(
+                        "budget reconcile failed execution=%s node=%s: %s",
+                        execution_id,
+                        node.key,
+                        exc,
+                    )
             return ev
 
+        if deadline_at is not None and time.monotonic() >= deadline_at:
+            raise DeadlineExceededError()
         await emit(
             EventType.NODE_SCHEDULED,
             {
@@ -166,6 +186,17 @@ class NodeRunner:
             },
         ) as span:
             for attempt in range(start_attempt, last_attempt + 1):
+                if deadline_at is not None:
+                    remaining_s = deadline_at - time.monotonic()
+                    if remaining_s <= 0:
+                        raise DeadlineExceededError()
+                else:
+                    remaining_s = None
+                effective_timeout_s = timeout_ms / 1000
+                deadline_limited = False
+                if remaining_s is not None and remaining_s < effective_timeout_s:
+                    effective_timeout_s = remaining_s
+                    deadline_limited = True
                 ctx = NodeContext(
                     execution_id=execution_id,
                     node_key=node.key,
@@ -194,8 +225,12 @@ class NodeRunner:
                 result: NodeResult | None = None
                 error: EngineError | None = None
                 try:
-                    async with asyncio.timeout(timeout_ms / 1000):
+                    async with asyncio.timeout(effective_timeout_s):
                         result = await self._executors[node.type].execute(node, ctx)
+                except asyncio.CancelledError:
+                    raise
+                except DeadlineExceededError:
+                    raise
                 except GateSuspendedSignal as signal:
                     # human_gate：挂起事件先落库，再原样上抛给调度器。
                     # 不进入 NodeFailed/重试分支 —— 挂起不是失败。
@@ -215,16 +250,34 @@ class NodeRunner:
                         fencing_token=state.fencing_token,
                         apply=state.apply,
                     )
-                    await budget.reconcile(execution_id, state.token_used)
+                    try:
+                        await budget.reconcile(execution_id, state.token_used)
+                    except Exception as exc:
+                        logger.warning(
+                            "budget reconcile after gate failed execution=%s node=%s: %s",
+                            execution_id,
+                            node.key,
+                            exc,
+                        )
                     raise
                 except TimeoutError:
+                    if deadline_limited or (
+                        deadline_at is not None and time.monotonic() >= deadline_at
+                    ):
+                        raise DeadlineExceededError() from None
                     error = TransientNodeError("NODE-TIMEOUT", f"node exceeded {timeout_ms}ms")
                 except EngineError as exc:
+                    if state.lease_lost:
+                        raise LeaseLostError(str(execution_id)) from exc
                     error = exc
                 except Exception as exc:  # 未分类异常按永久失败处理，不盲目重试
+                    if state.lease_lost:
+                        raise LeaseLostError(str(execution_id)) from exc
                     logger.exception("node %s crashed unexpectedly", node.key)
                     error = PermanentNodeError("NODE-INTERNAL-001", str(exc)[:300])
 
+                if state.lease_lost:
+                    raise LeaseLostError(str(execution_id))
                 latency_ms = int((time.monotonic() - started) * 1000)
                 if error is None and result is not None:
                     span.set_attribute("outcome", "SUCCEEDED")
@@ -262,11 +315,20 @@ class NodeRunner:
                 )
                 if retry_left:
                     delay_ms = int(retry.backoff_ms * (retry.backoff_multiplier ** (attempt - 1)))
+                    if deadline_at is not None:
+                        remaining_ms = (deadline_at - time.monotonic()) * 1000
+                        if remaining_ms <= 0:
+                            raise DeadlineExceededError()
+                        delay_ms = min(delay_ms, int(remaining_ms))
+                        if delay_ms <= 0:
+                            raise DeadlineExceededError()
                     await emit(
                         EventType.NODE_RETRY_SCHEDULED,
                         {"nextAttempt": attempt + 1, "delayMs": delay_ms, "cause": error.code},
                     )
                     await asyncio.sleep(delay_ms / 1000)
+                    if deadline_at is not None and time.monotonic() >= deadline_at:
+                        raise DeadlineExceededError()
                     continue
                 # 失败只记错误码：error.message 可能含用户文本，不进 span
                 span.set_attribute("outcome", error.code)

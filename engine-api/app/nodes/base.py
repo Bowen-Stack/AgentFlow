@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import random
 import time
 import uuid
@@ -17,7 +18,36 @@ if TYPE_CHECKING:
     from ..governance.budget import BudgetLedger
     from .subgraph import SubgraphRunner
 
+logger = logging.getLogger(__name__)
+
 EmitFn = Callable[..., Awaitable["Event"]]  # (event_type, payload, *, node_key=None)
+
+
+async def settle_budget_quietly(
+    budget: Any,
+    execution_id: uuid.UUID,
+    grant: int | None,
+    actual: int,
+    *,
+    node_key: str = "",
+) -> None:
+    """结算预占并把账本异常降级为告警。
+
+    清理逻辑（取消、超时、节点失败）不得因为 Redis 抖动覆盖真正的失败/取消原因。
+    """
+    if budget is None or grant is None:
+        return
+    try:
+        await budget.settle(execution_id, grant, actual)
+    except Exception as exc:
+        logger.warning(
+            "budget settle failed execution=%s node=%s grant=%s actual=%s: %s",
+            execution_id,
+            node_key,
+            grant,
+            actual,
+            exc,
+        )
 
 
 @dataclass(frozen=True)
