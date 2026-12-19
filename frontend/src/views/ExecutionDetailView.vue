@@ -12,10 +12,13 @@ import IoPanel from '@/components/execution/IoPanel.vue'
 import TracePanel from '@/components/execution/TracePanel.vue'
 import ExecutionGraph from '@/components/execution/ExecutionGraph.vue'
 import type { WorkflowDsl } from '@/dsl/types'
+import { canEditRole, currentSpaceRole } from '@/utils/roles'
 
 const route = useRoute()
 const auth = useAuthStore()
 const executionId = route.params.id as string
+const role = computed(() => currentSpaceRole())
+const canCancel = computed(() => canEditRole(role.value))
 
 const detail = ref<ExecutionDetail | null>(null)
 /** 执行当时冻结的不可变版本 DSL；图视图据此还原节点与连线。 */
@@ -185,6 +188,10 @@ async function selectNode(nodeKey: string): Promise<void> {
 }
 
 async function cancel(): Promise<void> {
+  if (!canCancel.value) {
+    error.value = '当前账号没有此操作权限：只读成员不能取消执行'
+    return
+  }
   await executionApi.cancel(executionId, signal)
   if (disposed) return
   await load()
@@ -443,8 +450,9 @@ onUnmounted(() => {
       >{{ liveNote }}</span>
       <div class="af-spacer" />
       <button
-        v-if="detail && !TERMINAL.has(detail.execution.status)"
+        v-if="detail && !TERMINAL.has(detail.execution.status) && canCancel"
         class="af-btn af-btn--sm af-btn--danger"
+        :title="!canCancel ? '只读成员不能取消执行' : undefined"
         @click="cancel"
       >
         取消执行
