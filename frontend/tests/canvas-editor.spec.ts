@@ -7,6 +7,7 @@ import CanvasEditorView from '@/views/CanvasEditorView.vue'
 const mocks = vi.hoisted(() => ({
   detail: vi.fn(),
   saveDraft: vi.fn(),
+  create: vi.fn(),
   freeze: vi.fn(),
   trigger: vi.fn(),
   push: vi.fn(),
@@ -24,6 +25,7 @@ vi.mock('@/api', async (importOriginal) => {
       ...actual.workflowApi,
       detail: mocks.detail,
       saveDraft: mocks.saveDraft,
+      create: mocks.create,
       freeze: mocks.freeze,
     },
     executionApi: { ...actual.executionApi, trigger: mocks.trigger },
@@ -95,7 +97,11 @@ const DSL = {
   ],
 }
 
-async function mountCanvas(dsl: unknown = DSL) {
+async function mountCanvas(arg: unknown = undefined) {
+  const isDsl = arg !== null && typeof arg === 'object'
+    && ('nodes' in (arg as Record<string, unknown>) || 'dslVersion' in (arg as Record<string, unknown>))
+  const dsl = isDsl ? arg : DSL
+  const definitionOverrides = isDsl ? {} : ((arg as Record<string, unknown> | undefined) ?? {})
   mocks.detail.mockResolvedValue({
     definition: {
       seq: 1,
@@ -109,6 +115,7 @@ async function mountCanvas(dsl: unknown = DSL) {
       createdBy: 'u-editor',
       createdAt: '2026-01-01T00:00:00Z',
       updatedAt: '2026-01-01T00:00:00Z',
+      ...definitionOverrides,
     },
     versions: [],
   })
@@ -135,6 +142,18 @@ function flow(wrapper: Awaited<ReturnType<typeof mountCanvas>>) {
   return wrapper.findComponent({ name: 'VueFlow' })
 }
 
+/** 通过「模板 → 确认替换」触发一次保存，避免 window 键盘监听在多个挂载实例间串扰。 */
+async function triggerEditorSave(wrapper: Awaited<ReturnType<typeof mountCanvas>>) {
+  const templateBtn = wrapper.findAll('button').find((b) => b.text() === '模板')
+  await templateBtn!.trigger('click')
+  await flushPromises()
+  await wrapper.find('.af-modal').findAll('button')[0].trigger('click')
+  await flushPromises()
+  const confirm = wrapper.findAll('button').find((b) => b.text() === '确认替换')
+  await confirm!.trigger('click')
+  await flushPromises()
+}
+
 describe('画布交互', () => {
   beforeEach(() => {
     mocks.leaveGuard = null
@@ -142,6 +161,8 @@ describe('画布交互', () => {
     mocks.detail.mockReset()
     mocks.saveDraft.mockReset()
     mocks.saveDraft.mockResolvedValue({ ok: true, checksum: 'sum-draft' })
+    mocks.create.mockReset()
+    mocks.create.mockResolvedValue({ id: 'wf-copy' })
     mocks.freeze.mockReset()
     mocks.freeze.mockResolvedValue({ id: 'v-9', versionNo: 1, dslChecksum: 'sum-draft' })
     mocks.trigger.mockReset()
@@ -610,5 +631,107 @@ describe('画布交互', () => {
     wrapper.unmount()
     await flushPromises()
     expect(mocks.saveDraft).toHaveBeenCalledTimes(1)
+  })
+
+  it('本地有校验值时保存草稿带上 If-Match，成功后使用新校验值', async () => {
+    const wrapper = await mountCanvas({ draftChecksum: 'sum-0' })
+    mocks.saveDraft.mockResolvedValueOnce({ ok: true, checksum: 'sum-1' })
+
+    await triggerEditorSave(wrapper)
+    expect(mocks.saveDraft).toHaveBeenNthCalledWith(
+      1, 'wf-1', expect.objectContaining({ dslVersion: '1.0' }), 'sum-0',
+    )
+
+    await triggerEditorSave(wrapper)
+    expect(mocks.saveDraft).toHaveBeenNthCalledWith(
+      2, 'wf-1', expect.objectContaining({ dslVersion: '1.0' }), 'sum-1',
+    )
+    wrapper.unmount()
+  })
+
+  it('没有本地校验值时保存不传 If-Match，兼容旧后端', async () => {
+    const wrapper = await mountCanvas({ draftChecksum: null })
+    await triggerEditorSave(wrapper)
+
+    expect(mocks.saveDraft).toHaveBeenCalledTimes(1)
+    expect(mocks.saveDraft.mock.calls[0]).toHaveLength(2)
+    expect(mocks.saveDraft.mock.calls[0][0]).toBe('wf-1')
+    wrapper.unmount()
+  })
+
+  it('409 冲突时不覆盖服务端草稿，重新加载后恢复保存流程', async () => {
+    const mountResult = await mountCanvas({ draftChecksum: 'sum-0' })
+    mocks.saveDraft.mockRejectedValueOnce(new ApiError({
+      status: 409,
+      title: '草稿冲突',
+      detail: 'draft was modified by another editor',
+      code: 'WF-DRAFT-CONFLICT-001',
+      currentChecksum: 'server-sum',
+      traceId: 'trace-conflict',
+    } as never))
+    mocks.saveDraft.mockResolvedValue({ ok: true, checksum: 'server-sum-next' })
+
+    await triggerEditorSave(mountResult)
+
+    expect(mocks.saveDraft).toHaveBeenCalledTimes(1)
+    expect(mountResult.text()).toContain('草稿已被他人在别处修改')
+    expect(mountResult.text()).toContain('重新加载服务端版本')
+    expect(mountResult.text()).toContain('另存为新工作流')
+
+    // 刷新服务端版本后，下一次保存带上新的校验值
+    const serverDsl = {
+      ...DSL,
+      variables: { question: { type: 'string', required: true }, fromServer: { type: 'string' } },
+    }
+    mocks.detail.mockResolvedValue({
+      definition: {
+        seq: 1,
+        id: 'wf-1',
+        name: 'demo',
+        description: null,
+        status: 'DRAFT',
+        currentVersionId: null,
+        draftDsl: JSON.stringify(serverDsl),
+        draftChecksum: 'server-sum',
+        createdBy: 'u-other',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-02T00:00:00Z',
+      },
+      versions: [],
+    })
+    const reload = mountResult.findAll('button').find((b) => b.text() === '重新加载服务端版本')
+    await reload!.trigger('click')
+    await flushPromises()
+
+    expect(mountResult.text()).not.toContain('草稿已被他人在别处修改')
+    expect(mocks.detail).toHaveBeenCalledTimes(2)
+
+    await triggerEditorSave(mountResult)
+    expect(mocks.saveDraft).toHaveBeenNthCalledWith(
+      2, 'wf-1', expect.objectContaining({ dslVersion: '1.0' }), 'server-sum',
+    )
+    mountResult.unmount()
+  })
+
+  it('冲突时可以另存为新工作流而不覆盖原草稿', async () => {
+    const mountResult = await mountCanvas({ draftChecksum: 'sum-0' })
+    mocks.saveDraft.mockRejectedValueOnce(new ApiError({
+      status: 409,
+      title: '草稿冲突',
+      detail: 'draft was modified by another editor',
+      code: 'WF-DRAFT-CONFLICT-001',
+      currentChecksum: 'server-sum',
+    } as never))
+
+    await triggerEditorSave(mountResult)
+
+    const saveAs = mountResult.findAll('button').find((b) => b.text() === '另存为新工作流')
+    await saveAs!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.create).toHaveBeenCalledWith('demo（副本）')
+    expect(mocks.saveDraft).toHaveBeenLastCalledWith('wf-copy', expect.objectContaining({ dslVersion: '1.0' }))
+    expect(mocks.push).toHaveBeenCalledWith({ name: 'editor', params: { id: 'wf-copy' } })
+    mountResult.unmount()
   })
 })

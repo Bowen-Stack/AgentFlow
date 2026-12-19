@@ -126,7 +126,10 @@ cd frontend; npm install; cd ..
 ./scripts/start-dev.ps1
 ```
 
-打开 <http://127.0.0.1:5174> ，账号（密码统一 `agentflow123`）：
+打开 <http://127.0.0.1:5174> ，账号（密码统一 `agentflow123`；start-dev 随机口令场景以启动输出为准）：
+
+新用户可联系平台管理员或空间 OWNER/ADMIN，在「管理 → 邀请码」生成邀请码后，从登录页
+「使用邀请码注册」自助加入指定空间；登录页不再回显演示口令。
 
 > 前端固定监听 `127.0.0.1:5174`（IPv4），避开常被本机其他项目（如 DocQA）占用的 5173；端口与协议在 `frontend/vite.config.ts` 中以 `strictPort` 固定，若 5174 被占用会直接报错而非静默顺延。
 
@@ -143,7 +146,7 @@ WSL2：把第 3 步换成 `bash scripts/start-dev.sh`（先 `./scripts/stop-dev.
 
 不用自己画流程，种子数据里已有两条发布好的示例。按下面点一遍就能看到完整链路（条件 → 并行 → 人工审批 → 循环）：
 
-1. **登录**：打开 `http://127.0.0.1:5174`，用 `admin@agentflow.dev` / `agentflow123` 登录，落在「工作流」列表。
+1. **登录**：打开 `http://127.0.0.1:5174`，用 `admin@agentflow.dev` 和本次启动输出的口令（静态种子默认 `agentflow123`）登录，落在「工作流」列表。
 2. **打开画布**：点「示例：客户工单分诊」的名称，或该行的「画布」。右上角是「冻结版本 / 冻结并发布 / 运行」。「运行」按画布当前草稿生成版本快照执行，自建流程改完即可运行；只有要让正式版本对外生效时才需要「冻结并发布」。内置示例已发布 v4，模型与文档检索都走真实链路，两种方式结果一致。
 3. **运行**：点右上角「运行」，弹窗里的 `initialVariables` 是一份 JSON，**按声明类型填**（`urgent` 必须是 `true`/`false`，不能是 `"true"` 或空串）：
 
@@ -471,7 +474,8 @@ git add docs/openapi/java-*.json
 | `AF_MYSQL_USE_TLS` / `AF_MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL` | false / true | 数据库 TLS；生产守护要求前者为 true，并应显式关闭后者 |
 | `AF_SANDBOX_ALLOW_HTTP` / `AF_SANDBOX_ALLOW_LOOPBACK` | false / false | 沙箱是否允许明文 http / 环回地址（仅本地调试开启）。注意开启后实现仍只放行 **loopback 字面量**的 http 目标，非本机域名/IP 依旧拒绝（`SandboxPolicy`） |
 | `AF_MONTHLY_CALL_LIMIT` / `AF_MONTHLY_TOKEN_LIMIT` | 10000 / 50000 | 成本中心月度初始限额（子租户沿祖先链取最小） |
-| `AF_DEMO_ACCOUNTS` | **false** | 登录页是否下发演示账号提示；默认关闭，本地演示需显式设 true；生产守护开启时恒不下发 |
+| `AF_DEMO_ACCOUNTS` | **false** | 登录页是否下发演示账号提示；默认关闭，本地演示需显式设 true；生产守护开启时恒不下发；响应不含口令 |
+| `AF_INVITE_REGISTRATION_ENABLED` | true | 是否开放邀请码注册入口；关闭后 `/auth/config` 隐藏入口且 `/auth/register` 返回 `USR-REGISTER-002` |
 | `AF_CHECKPOINT_INTERVAL` | 10 | 每 N 事件一次 CheckpointCreated |
 | `AF_GATE_SWEEP_INTERVAL_S` | 15 | human_gate 超时裁决扫描间隔 |
 | `AF_LLM_BASE_URL` | 空 | 真实模型端点（OpenAI 兼容，如 `https://api.deepseek.com/v1`）；空则节点报 `LLM-NOT_CONFIGURED-001` |

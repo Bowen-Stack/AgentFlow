@@ -9,7 +9,11 @@
 
 | 方法 | 路径 | 说明 | 鉴权 |
 |---|---|---|---|
-| POST | `/auth/login` `/auth/refresh` `/auth/logout` | JWT + refresh 轮换（复用 DocQA） | 公开 |
+| POST | `/auth/login` `/auth/register` `/auth/refresh` `/auth/logout` | JWT + refresh 轮换；`/auth/register` 凭邀请码注册并自动登录 | 公开 |
+| GET | `/auth/config` | 登录页配置：是否开放邀请码注册、是否演示模式（不含任何口令） | 公开 |
+| GET | `/auth/bootstrap` | 演示账号名（仅非生产演示模式；不再回显口令） | 公开 |
+| GET/POST | `/admin/invites` | 邀请码列表 / 生成（生成响应一次性返回明文邀请码） | 平台 ADMIN 或目标空间 OWNER/ADMIN |
+| POST | `/admin/invites/{id}/revoke` | 吊销邀请码 | 平台 ADMIN 或目标空间 OWNER/ADMIN |
 | POST/GET/PATCH/DELETE | `/workflows[/{id}]` | 定义 CRUD（DELETE 为软删除） | EDITOR+ |
 | PUT | `/workflows/{id}/draft` | 保存草稿（可覆盖，服务端校验 DSL） | EDITOR+ |
 | POST | `/workflows/{id}/versions` | 冻结草稿为版本（校验 + checksum） | EDITOR+ |

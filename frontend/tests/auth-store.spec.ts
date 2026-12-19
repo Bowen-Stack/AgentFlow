@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 vi.mock('@/api', () => ({
   authApi: {
     login: vi.fn(),
+    register: vi.fn(),
     refresh: vi.fn(),
     logout: vi.fn(),
     me: vi.fn(),
@@ -44,6 +45,22 @@ describe('auth store', () => {
     expect(store.accessToken).toBe('tok')
     expect(store.currentSpaceId).toBe('s1')
     expect(store.currentSpace?.role).toBe('OWNER')
+  })
+
+  it('register 成功后直接建立会话并加载空间', async () => {
+    vi.mocked(authApi.register).mockResolvedValue(token('tok-reg'))
+    vi.mocked(authApi.me).mockResolvedValue({
+      userId: 'u2', email: 'new@example.com', displayName: 'New',
+      memberships: [{ tenantId: 's9', name: 'Space Nine', type: 'SPACE', role: 'EDITOR' }],
+    })
+    const store = useAuthStore()
+    store.signedOut = true
+    await store.register({
+      email: 'new@example.com', password: 'password1', displayName: 'New', inviteCode: 'AF-CODE',
+    })
+    expect(store.signedOut).toBe(false)
+    expect(store.accessToken).toBe('tok-reg')
+    expect(store.currentSpaceId).toBe('s9')
   })
 
   it('restore fails cleanly when refresh rejected', async () => {

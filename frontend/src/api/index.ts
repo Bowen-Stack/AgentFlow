@@ -1,5 +1,6 @@
 import { del, get, patch, post, put } from './http'
 import type {
+  AuthConfigData,
   BootstrapData,
   ConnectorDto,
   CronPreviewDto,
@@ -13,8 +14,12 @@ import type {
   NotificationDto,
   ExecutionDetail,
   ExecutionDto,
+  InviteCreateRequest,
+  InviteCreateResult,
+  InviteView,
   LoginData,
   MeData,
+  RegisterRequest,
   LlmModelsDto,
   McpPromptsDto,
   McpResourcesDto,
@@ -40,10 +45,18 @@ import type { WorkflowDsl } from '@/dsl/types'
 export const authApi = {
   login: (email: string, password: string) =>
     post<LoginData>('/auth/login', { email, password }),
+  register: (body: RegisterRequest) => post<LoginData>('/auth/register', body),
+  config: () => get<AuthConfigData>('/auth/config'),
   refresh: () => post<LoginData>('/auth/refresh'),
   logout: () => post<void>('/auth/logout'),
   me: () => get<MeData>('/auth/me'),
   bootstrap: () => get<BootstrapData>('/auth/bootstrap'),
+}
+
+export const inviteApi = {
+  list: (spaceId?: string) => get<InviteView[]>('/admin/invites', spaceId ? { spaceId } : undefined),
+  create: (body: InviteCreateRequest) => post<InviteCreateResult>('/admin/invites', body),
+  revoke: (id: string) => post<InviteView>(`/admin/invites/${id}/revoke`),
 }
 
 export const workflowApi = {
@@ -58,8 +71,13 @@ export const workflowApi = {
     body: { name?: string; description?: string; status?: string; maxConcurrent?: number },
   ) => patch<{ ok: boolean }>(`/workflows/${id}`, body),
   remove: (id: string) => del<{ ok: boolean }>(`/workflows/${id}`),
-  saveDraft: (id: string, dsl: WorkflowDsl) =>
-    put<{ ok: boolean; checksum: string }>(`/workflows/${id}/draft`, dsl),
+  saveDraft: (id: string, dsl: WorkflowDsl, expectedChecksum?: string) =>
+    put<{ ok: boolean; checksum: string }>(
+      `/workflows/${id}/draft`,
+      dsl,
+      undefined,
+      expectedChecksum ? { 'If-Match': expectedChecksum } : undefined,
+    ),
   freeze: (id: string) => post<WorkflowVersionDto>(`/workflows/${id}/versions`),
   publish: (id: string, versionId: string) =>
     post<{ ok: boolean }>(`/workflows/${id}/publish`, { versionId }),

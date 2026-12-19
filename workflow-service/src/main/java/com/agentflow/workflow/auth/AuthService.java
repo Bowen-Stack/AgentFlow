@@ -19,7 +19,7 @@ import org.springframework.stereotype.Service;
  *
  * <p>限流账本以 Redis 为主：多副本共享同一计数，滚动发布/扩容不会让攻击者
  * 按副本数翻倍尝试额度。Redis 故障时退回进程内窗口（保留原有兜底语义），
- * 限流降级为单副本口径但绝不整体失效。
+ * 限流降级为单副本口径但绝不整体失效。注册接口复用同一套按来源限流原语。
  */
 @Service
 public class AuthService {
@@ -28,8 +28,10 @@ public class AuthService {
             "$2a$12$C6UzMDM.H6dfI/f/IKcEeO7ZBUYbI2fUL5jH9hTDN6Q8eQZbB5D7K";
     private static final Logger log = LoggerFactory.getLogger(AuthService.class);
     private static final int MAX_FAILURES = 5;
+    private static final int MAX_REGISTER_ATTEMPTS = 10;
     private static final long WINDOW_MS = 60_000;
     private static final String FAIL_KEY_PREFIX = "af:login:fail:";
+    private static final String REGISTER_KEY_PREFIX = "af:register:attempt:";
     /** 计数与过期必须原子完成：incr 成功而 expire 失败会留下永久驻留的计数键。 */
     private static final DefaultRedisScript<Long> FAIL_COUNT_SCRIPT = new DefaultRedisScript<>(
             "local c = redis.call('incr', KEYS[1]) "
@@ -63,7 +65,7 @@ public class AuthService {
     public record LoginResult(String userId, String accessToken, long expiresIn) {
     }
 
-    /** 为已认证用户直接签发（refresh 路径，不走登录限流）。 */
+    /** 为已认证用户直接签发（refresh 路径与注册成功后的自动登录，不走登录限流）。 */
     public LoginResult issueFor(UserMapper.UserRow user) {
         List<String> roles = "ADMIN".equals(user.platformRole())
                 ? List.of("USER", "ADMIN") : List.of("USER");
@@ -71,18 +73,19 @@ public class AuthService {
     }
 
     public LoginResult login(String email, String password, String remoteKey) {
-        checkRateLimit(remoteKey);
+        String failKey = FAIL_KEY_PREFIX + remoteKey;
+        checkLimit(failKey, MAX_FAILURES);
         UserMapper.UserRow user = userMapper.findByEmail(email);
         // 恒定时间：账号不存在也比对一次 dummy，不产生用户枚举信号
         boolean ok = encoder.matches(password,
                 user != null ? user.passwordHash() : DUMMY_HASH);
         if (user == null || !ok || !"ACTIVE".equals(user.status())) {
-            recordFailure(remoteKey);
+            recordFailure(failKey);
             throw new BusinessException(ErrorCode.USR_AUTH_001, "invalid credentials");
         }
-        failures.remove(remoteKey);
+        failures.remove(failKey);
         try {
-            redis.delete(FAIL_KEY_PREFIX + remoteKey);
+            redis.delete(failKey);
         } catch (RuntimeException e) {
             // 成功登录已证明凭据正确；清计数失败只影响下一次失败窗口的起点。
             log.warn("login failure counter cleanup failed: {}", e.toString());
@@ -90,10 +93,31 @@ public class AuthService {
         return issueFor(user);
     }
 
-    private void checkRateLimit(String key) {
+    /**
+     * 注册限流：每个来源地址按固定窗口计数所有注册尝试（成功与失败都计入）。
+     * Redis 不可用时退回进程内窗口，行为与登录失败限流一致。
+     */
+    public void acquireRegistrationPermit(String remoteKey) {
+        String key = REGISTER_KEY_PREFIX + remoteKey;
+        long count;
         try {
-            String count = redis.opsForValue().get(FAIL_KEY_PREFIX + key);
-            if (count != null && Long.parseLong(count) >= MAX_FAILURES) {
+            Long c = redis.execute(FAIL_COUNT_SCRIPT, List.of(key),
+                    String.valueOf(WINDOW_MS / 1000));
+            count = c == null ? 0L : c;
+        } catch (RuntimeException e) {
+            log.warn("registration rate limit redis unavailable, falling back to in-process: {}",
+                    e.toString());
+            count = incrementInProcess(key);
+        }
+        if (count > MAX_REGISTER_ATTEMPTS) {
+            throw new BusinessException(ErrorCode.USR_RATE_LIMIT_001, "too many attempts");
+        }
+    }
+
+    private void checkLimit(String key, int max) {
+        try {
+            String count = redis.opsForValue().get(key);
+            if (count != null && Long.parseLong(count) >= max) {
                 throw new BusinessException(ErrorCode.USR_RATE_LIMIT_001, "too many attempts");
             }
             return;
@@ -104,28 +128,32 @@ public class AuthService {
                     e.toString());
         }
         Window w = failures.get(key);
-        if (w != null && w.inWindow() && w.count.get() >= MAX_FAILURES) {
+        if (w != null && w.inWindow() && w.count.get() >= max) {
             throw new BusinessException(ErrorCode.USR_RATE_LIMIT_001, "too many attempts");
         }
     }
 
     private void recordFailure(String key) {
         try {
-            redis.execute(FAIL_COUNT_SCRIPT, List.of(FAIL_KEY_PREFIX + key),
-                    String.valueOf(WINDOW_MS / 1000));
+            redis.execute(FAIL_COUNT_SCRIPT, List.of(key), String.valueOf(WINDOW_MS / 1000));
             return;
         } catch (RuntimeException e) {
             log.warn("login failure counter redis unavailable, falling back to in-process: {}",
                     e.toString());
         }
+        incrementInProcess(key);
+    }
+
+    private long incrementInProcess(String key) {
         pruneExpired();
-        failures.compute(key, (k, w) -> {
-            if (w == null || !w.inWindow()) {
+        Window w = failures.compute(key, (k, existing) -> {
+            if (existing == null || !existing.inWindow()) {
                 return new Window();
             }
-            w.count.incrementAndGet();
-            return w;
+            existing.count.incrementAndGet();
+            return existing;
         });
+        return w.count.get();
     }
 
     /**

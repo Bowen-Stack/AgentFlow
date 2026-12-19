@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { authApi } from '@/api'
 import { setSessionHooks } from '@/api/http'
-import type { MeData } from '@/types/api'
+import type { MeData, RegisterRequest } from '@/types/api'
 
 interface AuthState {
   accessToken: string | null
@@ -39,6 +39,13 @@ export const useAuthStore = defineStore('auth', {
       // 切换账号/重新登录：清掉上一个会话的工作空间选择，交给 loadMe 按新成员列表重选
       this.user = null
       this.currentSpaceId = null
+      await this.loadMe()
+    },
+    async register(body: RegisterRequest): Promise<void> {
+      const data = await authApi.register(body)
+      // 注册接口与登录一样签发 access token + refresh Cookie，成功后直接进入工作台。
+      this.signedOut = false
+      this.accessToken = data.accessToken
       await this.loadMe()
     },
     /**

@@ -10,11 +10,18 @@ const auth = useAuthStore()
 const router = useRouter()
 const route = useRoute()
 
+type Mode = 'login' | 'register'
+
+const mode = ref<Mode>('login')
 const email = ref('')
 const password = ref('')
+const confirmPassword = ref('')
+const displayName = ref('')
+const inviteCode = ref('')
 const errorMain = ref('')
 const errorDebug = ref('')
 const busy = ref(false)
+const inviteRegistrationEnabled = ref(false)
 const demoAccounts = ref<DemoAccount[]>([])
 
 const modules = [
@@ -24,17 +31,40 @@ const modules = [
 ] as const
 
 onMounted(async () => {
-  try {
-    const data = await authApi.bootstrap()
-    demoAccounts.value = data.demoAccounts
-  } catch {
-    // 演示账号是增强信息，取不到不影响正常登录
+  const [cfg, boot] = await Promise.allSettled([authApi.config(), authApi.bootstrap()])
+  if (cfg.status === 'fulfilled') {
+    inviteRegistrationEnabled.value = cfg.value.inviteRegistrationEnabled
+  }
+  if (boot.status === 'fulfilled') {
+    demoAccounts.value = boot.value.demoAccounts ?? []
   }
 })
 
+/** 演示账号只带回账号名；点击仅填入邮箱，口令由用户自行输入（咨询管理员或看启动输出）。 */
 function fill(account: DemoAccount): void {
   email.value = account.email
-  password.value = account.password
+}
+
+function toggleMode(): void {
+  mode.value = mode.value === 'login' ? 'register' : 'login'
+  errorMain.value = ''
+  errorDebug.value = ''
+  password.value = ''
+  confirmPassword.value = ''
+}
+
+function validateRegistration(): string | null {
+  const mail = email.value.trim()
+  if (!mail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) return '请输入有效的邮箱地址'
+  if (!displayName.value.trim()) return '请输入显示名'
+  if (!inviteCode.value.trim()) return '请输入邀请码'
+  if (password.value.length < 8) return '密码至少需要 8 位'
+  if (password.value.length > 72) return '密码不能超过 72 位'
+  if (!/[A-Za-z]/.test(password.value) || !/\d/.test(password.value)) {
+    return '密码需同时包含字母和数字'
+  }
+  if (password.value !== confirmPassword.value) return '两次输入的密码不一致'
+  return null
 }
 
 /** next 只接受站内绝对路径：必须以单个 / 开头，排除 //（协议相对外链）与反斜杠。 */
@@ -53,9 +83,25 @@ function safeNext(raw: unknown): string {
 async function submit(): Promise<void> {
   errorMain.value = ''
   errorDebug.value = ''
+  if (mode.value === 'register') {
+    const problem = validateRegistration()
+    if (problem) {
+      errorMain.value = problem
+      return
+    }
+  }
   busy.value = true
   try {
-    await auth.login(email.value, password.value)
+    if (mode.value === 'login') {
+      await auth.login(email.value, password.value)
+    } else {
+      await auth.register({
+        email: email.value.trim(),
+        password: password.value,
+        displayName: displayName.value.trim(),
+        inviteCode: inviteCode.value.trim(),
+      })
+    }
     void router.push(safeNext(route.query.next))
   } catch (e) {
     errorMain.value = errorText(e)
@@ -105,7 +151,7 @@ async function submit(): Promise<void> {
           @submit.prevent="submit"
         >
           <div class="af-mhead af-login__formhead">
-            登录 · SIGN IN
+            {{ mode === 'login' ? '登录 · SIGN IN' : '邀请码注册 · JOIN WITH INVITE' }}
           </div>
           <label
             class="af-label"
@@ -121,6 +167,38 @@ async function submit(): Promise<void> {
             placeholder="you@example.com"
           >
 
+          <template v-if="mode === 'register'">
+            <label
+              class="af-label"
+              for="register-display-name"
+            >显示名</label>
+            <input
+              id="register-display-name"
+              v-model="displayName"
+              class="af-input"
+              type="text"
+              required
+              maxlength="128"
+              autocomplete="name"
+              placeholder="团队里显示的名字"
+            >
+
+            <label
+              class="af-label"
+              for="register-invite-code"
+            >邀请码</label>
+            <input
+              id="register-invite-code"
+              v-model="inviteCode"
+              class="af-input mono"
+              type="text"
+              required
+              maxlength="256"
+              autocomplete="off"
+              placeholder="AF-..."
+            >
+          </template>
+
           <label
             class="af-label"
             for="login-password"
@@ -131,9 +209,25 @@ async function submit(): Promise<void> {
             class="af-input"
             type="password"
             required
-            autocomplete="current-password"
-            placeholder="请输入密码"
+            :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
+            :placeholder="mode === 'login' ? '请输入密码' : '至少 8 位，包含字母和数字'"
           >
+
+          <template v-if="mode === 'register'">
+            <label
+              class="af-label"
+              for="register-confirm-password"
+            >确认密码</label>
+            <input
+              id="register-confirm-password"
+              v-model="confirmPassword"
+              class="af-input"
+              type="password"
+              required
+              autocomplete="new-password"
+              placeholder="再输入一次密码"
+            >
+          </template>
 
           <div
             v-if="errorMain"
@@ -152,15 +246,28 @@ async function submit(): Promise<void> {
             :disabled="busy"
             type="submit"
           >
-            {{ busy ? '登录中…' : '登录 →' }}
+            {{
+              busy
+                ? (mode === 'login' ? '登录中…' : '注册中…')
+                : (mode === 'login' ? '登录 →' : '注册并登录 →')
+            }}
+          </button>
+
+          <button
+            v-if="inviteRegistrationEnabled"
+            class="af-btn af-btn--sm af-login__switch"
+            type="button"
+            @click="toggleMode"
+          >
+            {{ mode === 'login' ? '使用邀请码注册' : '返回登录' }}
           </button>
 
           <div
-            v-if="demoAccounts.length"
+            v-if="mode === 'login' && demoAccounts.length"
             class="af-login__demo"
           >
             <p class="af-login__demo-title">
-              演示账号（点击填入）
+              演示账号（点击填入邮箱）
             </p>
             <button
               v-for="account in demoAccounts"
@@ -172,6 +279,9 @@ async function submit(): Promise<void> {
               <span class="af-login__demo-label">{{ account.label }}</span>
               <span class="af-faint mono">{{ account.email }}</span>
             </button>
+            <p class="af-login__demo-hint">
+              演示口令请咨询管理员或查看本地启动输出。
+            </p>
           </div>
         </form>
       </div>
@@ -307,6 +417,11 @@ async function submit(): Promise<void> {
   margin-top: 18px;
 }
 
+.af-login__switch {
+  width: 100%;
+  margin-top: 10px;
+}
+
 .af-login__demo {
   margin-top: 22px;
   padding-top: 16px;
@@ -345,6 +460,12 @@ async function submit(): Promise<void> {
   color: var(--af-text);
   font-family: var(--af-font-display);
   font-weight: 700;
+}
+
+.af-login__demo-hint {
+  margin: 8px 0 0;
+  font-size: 11px;
+  color: var(--af-text-faint);
 }
 
 @media (max-width: 860px) {

@@ -100,4 +100,36 @@ class AuthServiceTest {
                 .isInstanceOf(BusinessException.class);
         Mockito.verify(redis).execute(any(), anyList(), any());
     }
+
+    @Test
+    void registrationRateLimitCountsAttemptsPerSource() {
+        var perKey = new java.util.concurrent.ConcurrentHashMap<String, AtomicLong>();
+        when(redis.execute(any(), anyList(), any())).thenAnswer(inv -> {
+            java.util.List<String> keys = inv.getArgument(1);
+            return perKey.computeIfAbsent(keys.get(0), k -> new AtomicLong())
+                    .incrementAndGet();
+        });
+        for (int i = 0; i < 10; i++) {
+            service.acquireRegistrationPermit("10.0.0.7");
+        }
+        assertThatThrownBy(() -> service.acquireRegistrationPermit("10.0.0.7"))
+                .isInstanceOf(BusinessException.class)
+                .extracting(e -> ((BusinessException) e).errorCode())
+                .isEqualTo(ErrorCode.USR_RATE_LIMIT_001);
+        // 另一个来源仍拥有独立额度
+        service.acquireRegistrationPermit("10.0.0.8");
+    }
+
+    @Test
+    void registrationRateLimitFallsBackToProcessWindowWhenRedisDown() {
+        when(redis.execute(any(), anyList(), any()))
+                .thenThrow(new RedisConnectionFailureException("redis down"));
+        for (int i = 0; i < 10; i++) {
+            service.acquireRegistrationPermit("10.0.0.7");
+        }
+        assertThatThrownBy(() -> service.acquireRegistrationPermit("10.0.0.7"))
+                .isInstanceOf(BusinessException.class)
+                .extracting(e -> ((BusinessException) e).errorCode())
+                .isEqualTo(ErrorCode.USR_RATE_LIMIT_001);
+    }
 }
