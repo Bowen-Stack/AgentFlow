@@ -17,6 +17,11 @@ class ErrorCodeTest {
     }
 
     @Test
+    void draftConflictCodeMatchesFrontendContract() {
+        assertEquals("WF-DRAFT-CONFLICT-001", ErrorCode.WF_DRAFT_CONFLICT_001.code());
+    }
+
+    @Test
     void findByCode() {
         assertEquals(ErrorCode.WF_NOT_FOUND_001, ErrorCode.find("WF-NOT_FOUND-001").orElseThrow());
         assertTrue(ErrorCode.find("NOPE").isEmpty());

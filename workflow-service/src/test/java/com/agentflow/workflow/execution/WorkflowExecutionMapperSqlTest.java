@@ -84,6 +84,26 @@ class WorkflowExecutionMapperSqlTest {
     }
 
     @Test
+    void executionRowSelectColumnOrderMatchesRecordFields() throws Exception {
+        String findOne = sql(Select.class, WorkflowExecutionMapper.class, "findByIdAndTenant",
+                String.class, String.class);
+        String findIdem = sql(Select.class, WorkflowExecutionMapper.class, "findByIdempotency",
+                String.class, String.class, String.class);
+        String list = sql(Select.class, WorkflowExecutionMapper.class, "listByTenant",
+                String.class, String.class, String.class, long.class, int.class);
+        String stale = sql(Select.class, WorkflowExecutionMapper.class, "findStale",
+                java.sql.Timestamp.class, java.sql.Timestamp.class, int.class);
+        for (String q : new String[] {findOne, findIdem, list, stale}) {
+            assertThat(q.indexOf("trace_id AS traceId"))
+                    .isPositive()
+                    .isLessThan(q.indexOf("token_budget AS tokenBudget"));
+            assertThat(q.indexOf("created_at AS createdAt"))
+                    .isPositive()
+                    .isLessThan(q.indexOf("request_digest AS requestDigest"));
+        }
+    }
+
+    @Test
     void migrationRepartitionsIdempotencyIndexAndAddsDigest() throws Exception {
         Path dir = Path.of(System.getProperty("user.dir")).toAbsolutePath();
         Path migration = null;
