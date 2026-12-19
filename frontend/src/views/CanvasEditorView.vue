@@ -50,10 +50,17 @@ import WorkflowDefaultsDialog from '@/components/canvas/WorkflowDefaultsDialog.v
 import { displayModelName } from '@/dsl/model-presets'
 import { probeErrorMessage, withProbeItems } from '@/dsl/model-connection'
 import type { ConnectModelResult } from '@/dsl/model-connection'
+import { canAdminRole, canEditRole, currentSpaceRole, isViewerRole } from '@/utils/roles'
 
 const route = useRoute()
 const router = useRouter()
 const workflowId = route.params.id as string
+
+/** 当前空间角色：VIEWER 只读；发布/回滚还要求 OWNER/ADMIN。 */
+const role = computed(() => currentSpaceRole())
+const isViewer = computed(() => isViewerRole(role.value))
+const canEdit = computed(() => canEditRole(role.value))
+const canPublish = computed(() => canAdminRole(role.value))
 
 const def = ref<WorkflowDefinitionDto | null>(null)
 const nodes = ref<FlowNodeLike[]>([])
@@ -119,6 +126,7 @@ async function loadKnowledgeBases(): Promise<void> {
 
 /** 抽屉里的「立即拉取模型」：复用连接器页同一套探测 + 写回 config 的流程。 */
 async function probeConnectionModels(id: string): Promise<void> {
+  if (!canEdit.value) return
   try {
     const probe = await connectorApi.probeModels(id)
     if (!probe.ok || !probe.models.length) {
@@ -152,6 +160,10 @@ function goKnowledge(): void {
 
 /** 内置示例的 llm 节点全是 mock：一键整层挂到第一条可用连接，不必逐节点改。 */
 function applyConnectionToAllLlm(): void {
+  if (!canEdit.value) {
+    notice.value = '当前账号没有此操作权限：只读成员不能修改工作流'
+    return
+  }
   const target = llmConnections.value[0]
   if (!target) {
     quickConnectDemoModel()
@@ -388,6 +400,11 @@ function cancelPendingConnect(): void {
 
 const hasStart = computed(() => nodes.value.some((n) => n.data.nodeType === 'start'))
 
+function updateVariables(next: Record<string, VariableSpec>): void {
+  if (!canEdit.value) return
+  variables.value = next
+}
+
 /** 模型清单：只影响配置抽屉的可选项与新建节点默认值，不参与 DSL 校验。 */
 const modelCatalog = ref<{
   loaded: boolean
@@ -477,6 +494,10 @@ function applyDsl(dsl: WorkflowDsl, options: { dirty?: boolean } = {}): void {
 
 /** DSL 源码面板点击「应用」：立即视为未保存并触发保存，避免停留在伪「已保存」状态。 */
 function applySourceDsl(dsl: WorkflowDsl): void {
+  if (!canEdit.value) {
+    notice.value = '当前账号没有此操作权限：只读成员不能编辑工作流'
+    return
+  }
   applyDsl(dsl, { dirty: true })
   void saveNow(true)
 }
@@ -575,6 +596,10 @@ function newLlmDefaults(): { model?: string; connection: { id: string; defaultMo
 }
 
 function addNode(type: NodeType): void {
+  if (!canEdit.value) {
+    notice.value = '当前账号没有此操作权限：只读成员不能编辑工作流'
+    return
+  }
   if (type === 'start' && inSubgraph.value) {
     notice.value = '子图内不能创建 start 节点：进入子图就是它的入口'
     return
@@ -617,6 +642,10 @@ function addNode(type: NodeType): void {
 }
 
 function onConnect(conn: Connection): void {
+  if (!canEdit.value) {
+    notice.value = '当前账号没有此操作权限：只读成员不能修改连线'
+    return
+  }
   const problem = connectionProblem(nodes.value, edges.value, conn, inSubgraph.value)
   if (problem) {
     notice.value = problem
@@ -669,6 +698,7 @@ function onEdgeClick(e: unknown): void {
 }
 
 function updateNode(updated: DslNode): void {
+  if (!canEdit.value) return
   nodes.value = nodes.value.map((n) =>
     n.id === updated.key
       ? {
@@ -685,6 +715,7 @@ function updateNode(updated: DslNode): void {
 
 /** 节点卡片内联编辑：只改顶层字段，不重建节点，也不触碰嵌套结构。 */
 function patchNodeConfig(id: string, patch: Record<string, unknown>): void {
+  if (!canEdit.value) return
   nodes.value = nodes.value.map((n) =>
     n.id === id
       ? { ...n, data: { ...n.data, config: { ...(n.data.config ?? {}), ...patch } } }
@@ -705,6 +736,7 @@ function currentModelLabel(id: string | null): string {
 
 /** 点卡片上的「模型」或抽屉里的快速入口，就地打开模型清单 + 连接向导。 */
 function openModelHub(id: string): void {
+  if (!canEdit.value) return
   modelHubFor.value = id
 }
 
@@ -771,6 +803,7 @@ function addFromSearch(type: NodeType, connect: boolean): void {
 }
 
 function tidyLayout(): void {
+  if (!canEdit.value) return
   nodes.value = autoLayout(nodes.value, edges.value)
   fitViewSoon()
   notice.value = '已按依赖层级整理布局'
@@ -787,6 +820,7 @@ function copySelected(): void {
 }
 
 function pasteNode(): void {
+  if (!canEdit.value) return
   const source = clipboardNode.value
   if (!source) {
     notice.value = '剪贴板里没有节点'
@@ -830,6 +864,7 @@ function closeTemplates(): void {
 
 /** 模板只替换草稿：已冻结/发布的版本是不可变的，不受影响。 */
 async function confirmTemplate(): Promise<void> {
+  if (!canEdit.value) return
   const template = pendingTemplate.value
   if (!template) return
   const dsl = JSON.parse(JSON.stringify(template.dsl)) as WorkflowDsl
@@ -849,6 +884,7 @@ async function confirmTemplate(): Promise<void> {
 }
 
 function removeNode(key: string): void {
+  if (!canEdit.value) return
   // 整图必须留一个 end 收口；子图不受此限（出口由上层 loop / parallel 决定）。
   const reason = subgraphRemovalError(
     {
@@ -876,6 +912,7 @@ function removeNode(key: string): void {
 }
 
 function removeEdge(id: string): void {
+  if (!canEdit.value) return
   edges.value = removeEdgeOp(edges.value, id)
   if (selectedEdgeId.value === id) selectedEdgeId.value = null
 }
@@ -992,6 +1029,10 @@ function isTextEntry(target: EventTarget | null): boolean {
 }
 
 function onKeydown(e: KeyboardEvent): void {
+  if (!canEdit.value) {
+    if (e.key === 'Escape') clearSelection()
+    return
+  }
   if (defaultsOpen.value) {
     if (e.key === 'Escape') defaultsOpen.value = false
     return
@@ -1042,6 +1083,10 @@ function onKeydown(e: KeyboardEvent): void {
 }
 
 async function freeze(): Promise<string | null> {
+  if (!canEdit.value) {
+    error.value = '当前账号没有此操作权限：只读成员不能冻结版本'
+    return null
+  }
   busy.value = true
   error.value = null
   notice.value = null
@@ -1061,6 +1106,14 @@ async function freeze(): Promise<string | null> {
 }
 
 async function freezeAndPublish(): Promise<void> {
+  if (!canEdit.value) {
+    error.value = '当前账号没有此操作权限：只读成员不能发布版本'
+    return
+  }
+  if (!canPublish.value) {
+    error.value = '仅空间管理员可以发布版本'
+    return
+  }
   const versionId = await freeze()
   if (!versionId) return
   busy.value = true
@@ -1076,12 +1129,17 @@ async function freezeAndPublish(): Promise<void> {
 }
 
 function openRunDialog(): void {
+  if (!canEdit.value) {
+    error.value = '当前账号没有此操作权限：只读成员不能运行工作流'
+    return
+  }
   runVariables.value = initialVariables(variables.value)
   runDialog.value = true
 }
 
 /** 试跑面板：把卡片 / 抽屉上的入口收敛到同一个状态，面板关闭即清空。 */
 function openPreview(key: string): void {
+  if (!canEdit.value) return
   previewKey.value = key
 }
 
@@ -1094,6 +1152,7 @@ const llmNodeCount = computed(() => nodes.value.filter((n) => n.data.nodeType ==
 
 /** 保存默认模型：可选同步到现有节点，避免节点一多就漏配。 */
 function saveDefaults(payload: { llm: LlmDefaults; applyAll: boolean }): void {
+  if (!canEdit.value) return
   defaultsOpen.value = false
   defaults.value = { ...defaults.value, llm: payload.llm }
   let applied = 0
@@ -1232,6 +1291,7 @@ onBeforeUnmount(() => {
       <button
         class="af-btn af-btn--sm"
         title="从常用流程骨架开始"
+        :disabled="!canEdit"
         @click="openTemplates"
       >
         模板
@@ -1239,6 +1299,7 @@ onBeforeUnmount(() => {
       <button
         class="af-btn af-btn--sm"
         title="新建 llm 节点继承的模型"
+        :disabled="!canEdit"
         @click="defaultsOpen = true"
       >
         默认模型
@@ -1246,6 +1307,7 @@ onBeforeUnmount(() => {
       <button
         class="af-btn af-btn--sm"
         title="双击画布或按空格唤起"
+        :disabled="!canEdit"
         @click="searchOpen = true"
       >
         搜索节点
@@ -1253,6 +1315,7 @@ onBeforeUnmount(() => {
       <button
         class="af-btn af-btn--sm"
         title="按依赖层级自动排布"
+        :disabled="!canEdit"
         @click="tidyLayout"
       >
         整理布局
@@ -1260,6 +1323,7 @@ onBeforeUnmount(() => {
       <button
         class="af-btn af-btn--sm"
         title="Ctrl+C 复制选中节点"
+        :disabled="!canEdit"
         @click="copySelected"
       >
         复制
@@ -1267,12 +1331,14 @@ onBeforeUnmount(() => {
       <button
         class="af-btn af-btn--sm"
         title="Ctrl+V 粘贴"
+        :disabled="!canEdit"
         @click="pasteNode"
       >
         粘贴
       </button>
       <button
         class="af-btn af-btn--sm"
+        :disabled="!canEdit"
         @click="sourceMode = !sourceMode"
       >
         DSL
@@ -1286,27 +1352,44 @@ onBeforeUnmount(() => {
           title="Webhook 与定时触发"
         >触发</button>
       </router-link>
+      <span
+        v-if="canEdit && !canPublish"
+        class="af-faint"
+        style="font-size: 11px"
+        title="发布类操作需要空间管理员角色"
+      >发布需管理员</span>
       <button
         class="af-btn af-btn--sm"
-        :disabled="busy"
+        :disabled="busy || !canEdit"
+        :title="!canEdit ? '只读成员不能冻结版本' : undefined"
         @click="freeze"
       >
         冻结版本
       </button>
       <button
         class="af-btn af-btn--sm af-btn--primary"
-        :disabled="busy"
+        :disabled="busy || !canEdit || !canPublish"
+        :title="!canEdit ? '只读成员不能发布' : !canPublish ? '仅空间管理员可发布' : undefined"
         @click="freezeAndPublish"
       >
         冻结并发布
       </button>
       <button
         class="af-btn af-btn--sm af-btn--primary"
-        :disabled="busy"
+        :disabled="busy || !canEdit"
+        :title="!canEdit ? '只读成员不能运行工作流' : undefined"
         @click="openRunDialog"
       >
         运行
       </button>
+    </div>
+
+    <div
+      v-if="isViewer"
+      class="af-panel"
+      style="margin: 8px 12px 0; padding: 8px 12px; border-color: var(--af-accent-border)"
+    >
+      <span class="af-accent">只读成员</span> · 当前为只读成员：可以查看画布，不能编辑、冻结、发布或运行；需要编辑权限才能修改工作流。
     </div>
 
     <div
@@ -1363,28 +1446,30 @@ onBeforeUnmount(() => {
       style="margin: 8px 12px 0; padding: 8px 12px; border-color: var(--af-accent-border); font-size: 12px; line-height: 1.6"
     >
       <span class="af-accent">旧版配置</span> · {{ legacyState.summary }}
-      <button
-        v-if="llmConnections.length"
-        class="af-btn af-btn--sm af-btn--primary"
-        style="margin-left: 8px"
-        @click="applyConnectionToAllLlm"
-      >
-        一键切到「{{ llmConnections[0].name }}」
-      </button>
-      <button
-        class="af-btn af-btn--sm"
-        style="margin-left: 8px"
-        @click="quickConnectDemoModel"
-      >
-        接入真实模型
-      </button>
-      <button
-        class="af-btn af-btn--sm"
-        style="margin-left: 6px"
-        @click="goKnowledge"
-      >
-        导入文档
-      </button>
+      <template v-if="canEdit">
+        <button
+          v-if="llmConnections.length"
+          class="af-btn af-btn--sm af-btn--primary"
+          style="margin-left: 8px"
+          @click="applyConnectionToAllLlm"
+        >
+          一键切到「{{ llmConnections[0].name }}」
+        </button>
+        <button
+          class="af-btn af-btn--sm"
+          style="margin-left: 8px"
+          @click="quickConnectDemoModel"
+        >
+          接入真实模型
+        </button>
+        <button
+          class="af-btn af-btn--sm"
+          style="margin-left: 6px"
+          @click="goKnowledge"
+        >
+          导入文档
+        </button>
+      </template>
       <div
         class="af-faint"
         style="margin-top: 6px"
@@ -1395,6 +1480,7 @@ onBeforeUnmount(() => {
 
     <div style="flex: 1; display: flex; min-height: 0; position: relative">
       <NodePalette
+        v-if="canEdit"
         :start-taken="hasStart"
         :in-subgraph="inSubgraph"
         @add="addNode"
@@ -1413,6 +1499,9 @@ onBeforeUnmount(() => {
           :multi-selection-key-code="'Control'"
           :connection-radius="26"
           :fit-view-on-init="true"
+          :nodes-draggable="canEdit"
+          :nodes-connectable="canEdit"
+          :edges-updatable="canEdit"
           @nodes-initialized="fitViewSoon"
           @connect="onConnect"
           @node-click="onNodeClick"
@@ -1450,6 +1539,7 @@ onBeforeUnmount(() => {
               :value="selectedEdgeBranch"
               placeholder="选择分支"
               :title="`必填：${edgeBranchOptions.join(' / ')}`"
+              :disabled="!canEdit"
               @input="setSelectedEdgeBranch(($event.target as HTMLInputElement).value)"
             >
             <span
@@ -1467,6 +1557,7 @@ onBeforeUnmount(() => {
           </template>
           <button
             class="af-btn af-btn--sm af-btn--danger"
+            :disabled="!canEdit"
             @click="removeSelected"
           >
             删除
@@ -1483,7 +1574,7 @@ onBeforeUnmount(() => {
             v-for="opt in pendingBranchChoices"
             :key="opt.branch"
             class="af-btn af-btn--sm"
-            :disabled="opt.used"
+            :disabled="opt.used || !canEdit"
             :title="opt.used ? '该分支已经有出边' : `使用分支 ${opt.branch}`"
             @click="choosePendingBranch(opt.branch)"
           >
@@ -1516,6 +1607,7 @@ onBeforeUnmount(() => {
         />
       </div>
       <ConfigDrawer
+        v-if="canEdit"
         :node="selectedNode"
         :issues="issues"
         :model-catalog="modelCatalog"
@@ -1532,13 +1624,15 @@ onBeforeUnmount(() => {
       />
     </div>
 
-    <VariablesPanel
-      :variables="variables"
-      @update="variables = $event"
-    />
+    <div :style="!canEdit ? 'pointer-events: none; opacity: 0.6' : undefined">
+      <VariablesPanel
+        :variables="variables"
+        @update="updateVariables"
+      />
+    </div>
 
     <ModelHub
-      v-if="modelHubFor"
+      v-if="canEdit && modelHubFor"
       :current-model="currentModelLabel(modelHubFor)"
       @connected="onModelConnected"
       @builtin="useBuiltinModel"
@@ -1608,7 +1702,7 @@ onBeforeUnmount(() => {
     </div>
 
     <WorkflowDefaultsDialog
-      v-if="defaultsOpen"
+      v-if="canEdit && defaultsOpen"
       :current="defaults.llm"
       :catalog="modelCatalog"
       :connections="llmConnections"
@@ -1618,7 +1712,7 @@ onBeforeUnmount(() => {
     />
 
     <NodePreviewPanel
-      v-if="previewNode"
+      v-if="canEdit && previewNode"
       :workflow-id="workflowId"
       :node-key="previewNode.key"
       :node-type="previewNode.type"

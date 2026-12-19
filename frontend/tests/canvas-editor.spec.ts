@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   models: vi.fn(),
   connections: vi.fn(),
   leaveGuard: null as null | (() => boolean | Promise<boolean> | void),
+  role: null as string | null,
 }))
 
 vi.mock('@/api', async (importOriginal) => {
@@ -30,6 +31,15 @@ vi.mock('@/api', async (importOriginal) => {
     connectorApi: { ...actual.connectorApi, list: mocks.connections },
   }
 })
+
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: () => ({
+    user: mocks.role
+      ? { memberships: [{ tenantId: 's1', name: 'Space One', type: 'SPACE', role: mocks.role }] }
+      : null,
+    currentSpaceId: 's1',
+  }),
+}))
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: { id: 'wf-1' } }),
@@ -125,6 +135,7 @@ function flow(wrapper: Awaited<ReturnType<typeof mountCanvas>>) {
 describe('画布交互', () => {
   beforeEach(() => {
     mocks.leaveGuard = null
+    mocks.role = null
     mocks.detail.mockReset()
     mocks.saveDraft.mockReset()
     mocks.saveDraft.mockResolvedValue({ ok: true, checksum: 'sum-draft' })
@@ -538,6 +549,44 @@ describe('画布交互', () => {
     expect(wrapper.text()).toContain('template draft rejected')
     expect(wrapper.text()).not.toContain('草稿已保存')
     expect(wrapper.text()).toContain('确认替换')
+  })
+
+  it('只读成员看到无权限说明，编辑/冻结/发布/运行按钮均禁用且画布连接不生效', async () => {
+    mocks.role = 'VIEWER'
+    const wrapper = await mountCanvas()
+    expect(wrapper.text()).toContain('只读成员')
+    expect(wrapper.find('.af-palette').exists()).toBe(false)
+    for (const label of ['模板', '默认模型', '搜索节点', '整理布局', '复制', '粘贴', 'DSL', '冻结版本', '冻结并发布', '运行']) {
+      const btn = wrapper.findAll('button').find((b) => b.text() === label)
+      expect(btn, label).toBeTruthy()
+      expect(btn!.attributes('disabled'), label).toBeDefined()
+    }
+    flow(wrapper).vm.$emit('connect', { source: 'start', target: 'end' })
+    await flushPromises()
+    const edges = flow(wrapper).props('edges') as { id: string }[]
+    expect(edges.map((e) => e.id)).toEqual(['start->draft', 'draft->end'])
+  })
+
+  it('编辑成员可以冻结与运行，但发布按钮禁用并提示需要管理员', async () => {
+    mocks.role = 'EDITOR'
+    const wrapper = await mountCanvas()
+    expect(wrapper.text()).toContain('发布需管理员')
+    const freezeBtn = wrapper.findAll('button').find((b) => b.text() === '冻结版本')
+    const publishBtn = wrapper.findAll('button').find((b) => b.text() === '冻结并发布')
+    const runBtn = wrapper.findAll('button').find((b) => b.text() === '运行')
+    expect(freezeBtn!.attributes('disabled')).toBeUndefined()
+    expect(runBtn!.attributes('disabled')).toBeUndefined()
+    expect(publishBtn!.attributes('disabled')).toBeDefined()
+    await publishBtn!.trigger('click')
+    await flushPromises()
+    expect(mocks.freeze).not.toHaveBeenCalled()
+  })
+
+  it('管理员可以冻结并发布', async () => {
+    mocks.role = 'ADMIN'
+    const wrapper = await mountCanvas()
+    const publishBtn = wrapper.findAll('button').find((b) => b.text() === '冻结并发布')
+    expect(publishBtn!.attributes('disabled')).toBeUndefined()
   })
 
   it('有未保存修改时离开会确认，卸载前会尽量保存一次', async () => {
