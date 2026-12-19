@@ -44,13 +44,29 @@ describe('落线前即时校验', () => {
     expect(connectionProblem(graph, [], { source: 'a', target: 'missing' })).toContain('当前画布')
   })
 
-  it('分支节点可以连到同一目标的不同分支，但非分支节点仍按 source→target 去重', () => {
-    const nodes = [node('start', 'start'), node('gate', 'condition'), node('end', 'end')]
+  it('分支节点必须选择分支；不同分支可指向同一目标，非分支节点仍按 source→target 去重', () => {
+    const gate = node('gate', 'condition')
+    gate.data.config = { cases: [{ name: 'yes', when: 'True' }], elseBranch: 'default' }
+    const nodes = [node('start', 'start'), gate, node('end', 'end')]
     const existing: FlowEdgeLike[] = [
       { id: 'gate->end#yes', source: 'gate', target: 'end', label: 'yes' },
     ]
-    expect(nodeRequiresBranch(nodes[1])).toBe(true)
-    expect(connectionProblem(nodes, existing, { source: 'gate', target: 'end' })).toBeNull()
+    expect(nodeRequiresBranch(gate)).toBe(true)
+    expect(connectionProblem(nodes, existing, { source: 'gate', target: 'end' })).toContain('必须选择分支')
+    expect(
+      connectionProblem(nodes, existing, { source: 'gate', target: 'end', branch: 'default' }),
+    ).toBeNull()
+    expect(
+      connectionProblem(nodes, existing, { source: 'gate', target: 'end', branch: 'yes' }),
+    ).toContain('已经有出边')
+    expect(
+      connectionProblem(nodes, existing, { source: 'gate', target: 'end', branch: 'nope' }),
+    ).toContain('不在')
+    expect(
+      connectionProblem(nodes, existing, { source: 'gate', target: 'end' }, false, {
+        allowUnlabeledBranch: true,
+      }),
+    ).toBeNull()
     expect(connectionProblem(graph, [edge('start', 'a')], { source: 'start', target: 'a' })).toContain('已经存在')
   })
 

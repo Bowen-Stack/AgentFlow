@@ -457,20 +457,22 @@ onUnmounted(() => {
             :value="secretText ?? ''"
             readonly
           >
-          <button
-            class="af-btn af-btn--sm"
-            :disabled="!canManage || secretText === null"
-            @click="showSecret = !showSecret"
-          >
-            {{ showSecret ? '隐藏' : '显示' }}
-          </button>
-          <button
-            class="af-btn af-btn--sm"
-            :disabled="!canManage || !secretText"
-            @click="copy(secretText ?? '', '密钥')"
-          >
-            复制
-          </button>
+          <template v-if="canManage">
+            <button
+              class="af-btn af-btn--sm"
+              :disabled="secretText === null"
+              @click="showSecret = !showSecret"
+            >
+              {{ showSecret ? '隐藏' : '显示' }}
+            </button>
+            <button
+              class="af-btn af-btn--sm"
+              :disabled="!secretText"
+              @click="copy(secretText ?? '', '密钥')"
+            >
+              复制
+            </button>
+          </template>
         </div>
         <p
           class="af-faint"

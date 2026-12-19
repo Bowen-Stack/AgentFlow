@@ -646,7 +646,9 @@ function onConnect(conn: Connection): void {
     notice.value = '当前账号没有此操作权限：只读成员不能修改连线'
     return
   }
-  const problem = connectionProblem(nodes.value, edges.value, conn, inSubgraph.value)
+  const problem = connectionProblem(nodes.value, edges.value, conn, inSubgraph.value, {
+    allowUnlabeledBranch: true,
+  })
   if (problem) {
     notice.value = problem
     return
@@ -791,6 +793,7 @@ function addFromSearch(type: NodeType, connect: boolean): void {
       edges.value,
       { source: anchor, target: created },
       inSubgraph.value,
+      { allowUnlabeledBranch: true },
     )
     if (problem) {
       notice.value = problem
