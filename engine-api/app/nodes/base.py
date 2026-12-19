@@ -98,6 +98,22 @@ class NodeContext:
             },
         }
 
+    async def emit_side_effect(
+        self,
+        event_type: Any,
+        payload: dict[str, Any],
+        *,
+        node_key: str | None = None,
+    ) -> Any:
+        """落副作用事件，成功后同步更新进程内幂等账本（同一进程重试也能识别）。"""
+        if node_key is None:
+            event = await self.emit(event_type, payload)
+        else:
+            event = await self.emit(event_type, payload, node_key=node_key)
+        if self.idempotency_ledger is not None:
+            self.idempotency_ledger.apply_payload(event_type, payload)
+        return event
+
     def derived_seed(self) -> str:
         """确定性随机种子：executionSeed + nodeKey + attempt。"""
         return hashlib.sha256(f"{self.seed}|{self.node_key}|{self.attempt}".encode()).hexdigest()

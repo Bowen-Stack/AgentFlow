@@ -207,7 +207,7 @@ class LlmExecutor:
                     await settle_budget_quietly(
                         ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
                     )
-                await ctx.emit(
+                await ctx.emit_side_effect(
                     EventType.SIDE_EFFECT_COMPLETED,
                     {
                         "operationId": operation_id,
@@ -231,7 +231,7 @@ class LlmExecutor:
 
         # 意图先行：外部调用发出前先落 SIDE_EFFECT_INTENDED（write-ahead intent）。
         if ledger is not None:
-            await ctx.emit(
+            await ctx.emit_side_effect(
                 EventType.SIDE_EFFECT_INTENDED,
                 {
                     "operationId": operation_id,
@@ -408,7 +408,7 @@ class LlmExecutor:
         # 成功结果落幂等账本：崩溃恢复时若 NODE_COMPLETED 未落库，
         # 用 SIDE_EFFECT_COMPLETED 的结果直接复用，避免重复计费。
         if ledger is not None:
-            await ctx.emit(
+            await ctx.emit_side_effect(
                 EventType.SIDE_EFFECT_COMPLETED,
                 {
                     "operationId": operation_id,
@@ -452,7 +452,7 @@ class LlmExecutor:
         """外部结果未知（超时/断连/5xx）：落账本供恢复决策，绝不在此自动重放。"""
         if ctx.idempotency_ledger is None:
             return
-        await ctx.emit(
+        await ctx.emit_side_effect(
             EventType.SIDE_EFFECT_UNKNOWN,
             {
                 "operationId": operation_id,

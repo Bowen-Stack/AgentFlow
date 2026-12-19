@@ -1,7 +1,7 @@
 """单节点执行：调度事件 + 重试 + 超时 + checkpoint 触发。
 
 错误分类：瞬时（超时/限流/5xx）指数退避 ≤ maxAttempts；永久（DSL/参数/权限/PII/
-表达式）不重试。tool 节点 idempotent=false 时强制不重试。
+表达式）不重试。tool/mcp 节点按 idempotency 枚举判定：NONE / QUERYABLE 不自动重试。
 """
 
 from __future__ import annotations
@@ -42,6 +42,14 @@ logger = logging.getLogger(__name__)
 
 RETRYABLE_NODE_TYPES = frozenset(
     {"llm", "retrieval", "tool", "mcp", "agent", "loop", "parallel", "subworkflow"}
+)
+_SIDE_EFFECT_EVENTS = frozenset(
+    {
+        EventType.SIDE_EFFECT_INTENDED,
+        EventType.SIDE_EFFECT_IN_PROGRESS,
+        EventType.SIDE_EFFECT_COMPLETED,
+        EventType.SIDE_EFFECT_UNKNOWN,
+    }
 )
 
 
@@ -101,8 +109,12 @@ class NodeRunner:
             deadline_at = deadline_at_monotonic(state, policy)
         retry = node.retry or dsl.defaults.retry
         retryable = node.type in RETRYABLE_NODE_TYPES
-        if node.type in ("tool", "mcp") and not node.config.idempotent:  # type: ignore[attr-defined]
-            retryable = False
+        if node.type in ("tool", "mcp"):
+            capability = getattr(node.config, "idempotency", "KEY_BASED")
+            # NONE（非幂等不可查）与 QUERYABLE（尚无先查询协议）在结果未知时
+            # 不得自动重放，因此只允许可安全重放的能力自动重试。
+            if capability not in ("IDEMPOTENT", "KEY_BASED"):
+                retryable = False
         max_attempts = retry.max_attempts if retryable else 1
         timeout_ms = node.timeout_ms or dsl.defaults.timeout_ms
         # 崩溃恢复重放时从事件折叠恢复 attempt 计数：上一个 attempt 已开始但未
@@ -143,6 +155,12 @@ class NodeRunner:
                 fencing_token=state.fencing_token,
                 apply=state.apply,
             )
+            try:
+                et = event_type if isinstance(event_type, EventType) else EventType(event_type)
+            except ValueError:
+                et = None
+            if et in _SIDE_EFFECT_EVENTS:
+                ledger.apply_payload(et, payload)
             if state.events_since_checkpoint >= self._checkpoint_interval:
                 await self._event_log.append(
                     execution_id,

@@ -119,7 +119,7 @@ class ToolExecutor:
                 if cached is None or cached.result is None:
                     # 账本与决策不自洽：宁可硬失败，也不要把「无结果」当成成功返回
                     raise RuntimeError("REUSE_RESULT without a cached result")
-                await ctx.emit(
+                await ctx.emit_side_effect(
                     EventType.SIDE_EFFECT_COMPLETED,
                     {
                         "operationId": operation_id,
@@ -160,7 +160,7 @@ class ToolExecutor:
 
         # 意图先行（write-ahead intent）：落库成功后才允许发出外部调用。
         # 这是「任何已发生的外部调用都有稳定意图记录」的关键保证。
-        await ctx.emit(
+        await ctx.emit_side_effect(
             EventType.SIDE_EFFECT_INTENDED,
             {
                 "operationId": operation_id,
@@ -202,7 +202,7 @@ class ToolExecutor:
                 space_id=ctx.space_id,
             )
         except TransientNodeError as exc:
-            await ctx.emit(
+            await ctx.emit_side_effect(
                 EventType.SIDE_EFFECT_UNKNOWN,
                 {
                     "operationId": operation_id,
@@ -217,7 +217,7 @@ class ToolExecutor:
 
         if not result.ok:
             error_code = result.error_code or "TOOL-UNKNOWN"
-            await ctx.emit(
+            await ctx.emit_side_effect(
                 EventType.SIDE_EFFECT_UNKNOWN if result.transient else EventType.COMMAND_FAILED,
                 {
                     "operationId": operation_id,
@@ -232,7 +232,7 @@ class ToolExecutor:
             error_cls = TransientNodeError if result.transient else PermanentNodeError
             raise error_cls(error_code, "tool command failed")
 
-        await ctx.emit(
+        await ctx.emit_side_effect(
             EventType.SIDE_EFFECT_COMPLETED,
             {
                 "operationId": operation_id,

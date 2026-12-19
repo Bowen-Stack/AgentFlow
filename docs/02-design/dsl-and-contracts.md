@@ -142,7 +142,10 @@
               "paramsMapping": { "type": "object",
                 "additionalProperties": { "type": "string" } },
               "idempotent": { "type": "boolean", "default": true,
-                "description": "false 时禁止重试" }
+                "description": "旧字段：false 映射为 idempotency=NONE" },
+              "idempotency": { "enum": ["IDEMPOTENT","KEY_BASED","QUERYABLE","NONE"],
+                "default": "KEY_BASED",
+                "description": "重试与恢复策略；NONE / QUERYABLE 不自动重试" }
             } } } } },
         { "if": { "properties": { "type": { "const": "mcp" } } },
           "then": { "properties": { "config": {
@@ -156,7 +159,10 @@
               "argumentsMapping": { "type": "object",
                 "additionalProperties": { "type": "string" } },
               "idempotent": { "type": "boolean", "default": true,
-                "description": "false 时禁止重试" }
+                "description": "旧字段：false 映射为 idempotency=NONE" },
+              "idempotency": { "enum": ["IDEMPOTENT","KEY_BASED","QUERYABLE","NONE"],
+                "default": "KEY_BASED",
+                "description": "重试与恢复策略；NONE / QUERYABLE 不自动重试" }
             } } } } },
         { "if": { "properties": { "type": { "const": "condition" } } },
           "then": { "properties": { "config": {
@@ -304,7 +310,7 @@
 | end | `{ result }` | — |
 | llm | `{ text, parsed?, tokenUsage{prompt,completion,total}, model, latencyMs }` | 瞬时 |
 | retrieval | `{ chunks[{id,score,snippet,citation}], query, tookMs }` | 瞬时 |
-| tool | `{ result, callId, latencyMs }` 或 `{ error }` | 视 connector.idempotent |
+| tool | `{ result, callId, latencyMs }` 或 `{ error }` | 按 `idempotency` 枚举；仅 IDEMPOTENT / KEY_BASED 自动重试 |
 | condition | `{ matchedBranch, evaluated[] }` | — |
 | loop | `{ items[], completed, limitExceeded? }` | 瞬时 |
 | parallel | `{ branches{ <name>: output }, join }` | 瞬时 |

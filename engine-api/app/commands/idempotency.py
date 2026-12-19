@@ -64,8 +64,12 @@ class IdempotencyLedger:
         return ledger
 
     def apply(self, event: Event) -> None:
-        payload = event.payload if isinstance(event.payload, dict) else {}
-        et = event.event_type
+        self.apply_payload(event.event_type, event.payload)
+
+    def apply_payload(self, event_type: EventType | str, payload: Any) -> None:
+        """按事件类型+载荷更新账本；节点每次落副作用事件后同步调用。"""
+        payload = payload if isinstance(payload, dict) else {}
+        et = event_type if isinstance(event_type, EventType) else EventType(event_type)
         if et == EventType.SIDE_EFFECT_INTENDED:
             op = str(payload.get("operationId", ""))
             fp = str(payload.get("fingerprint", ""))

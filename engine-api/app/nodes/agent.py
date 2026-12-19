@@ -563,7 +563,7 @@ class AgentExecutor:
                 record = ledger.lookup(stable_key)
                 if record is None or record.result is None:
                     raise RuntimeError("REUSE_RESULT without a cached result")
-                await ctx.emit(
+                await ctx.emit_side_effect(
                     EventType.SIDE_EFFECT_COMPLETED,
                     {
                         "operationId": operation_id,
@@ -589,7 +589,7 @@ class AgentExecutor:
             if decision == "HALT":
                 raise NeedsReconciliationError(operation_id, f"capability={capability.value}")
 
-        await ctx.emit(
+        await ctx.emit_side_effect(
             EventType.SIDE_EFFECT_INTENDED,
             {
                 "operationId": operation_id,
@@ -631,7 +631,7 @@ class AgentExecutor:
                 space_id=ctx.space_id,
             )
         except TransientNodeError as exc:
-            await ctx.emit(
+            await ctx.emit_side_effect(
                 EventType.SIDE_EFFECT_UNKNOWN,
                 {
                     "operationId": operation_id,
@@ -657,7 +657,7 @@ class AgentExecutor:
                 json.dumps({"ok": False, "errorCode": exc.code}, ensure_ascii=False),
             )
         except Exception as exc:
-            await ctx.emit(
+            await ctx.emit_side_effect(
                 EventType.SIDE_EFFECT_UNKNOWN,
                 {
                     "operationId": operation_id,
@@ -688,7 +688,7 @@ class AgentExecutor:
 
         if not result.ok:
             code = result.error_code or "TOOL-UNKNOWN"
-            await ctx.emit(
+            await ctx.emit_side_effect(
                 EventType.SIDE_EFFECT_UNKNOWN if result.transient else EventType.COMMAND_FAILED,
                 {
                     "operationId": operation_id,
@@ -713,7 +713,7 @@ class AgentExecutor:
                 json.dumps({"ok": False, "errorCode": code}, ensure_ascii=False),
             )
 
-        await ctx.emit(
+        await ctx.emit_side_effect(
             EventType.SIDE_EFFECT_COMPLETED,
             {
                 "operationId": operation_id,
