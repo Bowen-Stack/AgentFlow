@@ -69,9 +69,18 @@ let suppressWatch = true
 let lastSavedJson = ''
 /** 保存进行中又有改动时置位，落盘完成后补排一次，避免丢草稿。 */
 let savePending = false
+/** 最近一次已知的服务端草稿校验值：保存时作为 If-Match 发送，成功后更新。 */
+let draftChecksum: string | null = null
 const sourceMode = ref(false)
 const issues = ref<ValidationIssue[]>([])
 const saveState = ref<'saved' | 'saving' | 'error'>('saved')
+/** 服务端已有更新版本（If-Match 失败）：暂停自动保存，等待用户选择重新加载或另存。 */
+const draftConflict = ref<{ currentChecksum: string | null } | null>(null)
+const saveLabel = computed(() => {
+  if (draftConflict.value) return '草稿冲突'
+  if (saveState.value === 'saved') return '已保存'
+  return saveState.value === 'saving' ? '保存中…' : '保存失败'
+})
 const notice = ref<string | null>(null)
 const error = ref<string | null>(null)
 const runDialog = ref(false)
@@ -359,6 +368,7 @@ async function loadModelCatalog(): Promise<void> {
 async function load(): Promise<void> {
   const detail = await workflowApi.detail(workflowId)
   def.value = detail.definition
+  draftChecksum = detail.definition.draftChecksum ?? null
   const dslText = detail.definition.draftDsl
     ?? detail.versions.find((v) => v.id === detail.definition.currentVersionId)?.dslJson
   if (dslText) {
@@ -782,30 +792,105 @@ function scheduleSave(): void {
   saveTimer = setTimeout(() => void saveNow(), 1000)
 }
 
-async function saveNow(): Promise<void> {
+function isDraftConflict(e: unknown): e is ApiError {
+  return e instanceof ApiError && e.code === 'WF-DRAFT-CONFLICT-001'
+}
+
+function handleDraftConflict(e: ApiError): void {
+  if (saveTimer) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
+  savePending = false
+  saveState.value = 'error'
+  draftConflict.value = { currentChecksum: e.currentChecksum ?? null }
+  error.value = null
+}
+
+/**
+ * 保存草稿：本地有服务端校验值时带 If-Match，旧版后端会忽略该头保持覆盖行为；
+ * 新版后端发现冲突返回 409 WF-DRAFT-CONFLICT-001，此时绝不覆盖服务端草稿。
+ */
+async function persistDraft(dsl: WorkflowDsl): Promise<{ ok: boolean; checksum: string }> {
+  const saved = draftChecksum
+    ? await workflowApi.saveDraft(workflowId, dsl, draftChecksum)
+    : await workflowApi.saveDraft(workflowId, dsl)
+  if (saved?.checksum) draftChecksum = saved.checksum
+  return saved
+}
+
+async function saveNow(): Promise<boolean> {
+  if (draftConflict.value) return false
   if (saveState.value === 'saving') {
     savePending = true
-    return
+    return false
   }
   saveState.value = 'saving'
   error.value = null
   const dsl = toDsl()
   issues.value = validateDslLocal(dsl)
+  let saved = false
   try {
-    await workflowApi.saveDraft(workflowId, dsl)
+    await persistDraft(dsl)
     lastSavedJson = JSON.stringify(dsl)
     saveState.value = 'saved'
+    saved = true
   } catch (e) {
     saveState.value = 'error'
-    if (e instanceof ApiError && e.fieldErrors.length) {
-      issues.value = e.fieldErrors.map((f) => ({ nodeKey: f.field, message: f.message }))
+    if (isDraftConflict(e)) {
+      handleDraftConflict(e)
+    } else {
+      if (e instanceof ApiError && e.fieldErrors.length) {
+        issues.value = e.fieldErrors.map((f) => ({ nodeKey: f.field, message: f.message }))
+      }
+      error.value = errorText(e)
     }
-    error.value = errorText(e)
   } finally {
-    if (savePending) {
+    if (savePending && !draftConflict.value) {
       savePending = false
       if (dslSnapshot() !== lastSavedJson) scheduleSave()
+    } else if (draftConflict.value) {
+      savePending = false
     }
+  }
+  return saved
+}
+
+async function reloadServerDraft(): Promise<void> {
+  error.value = null
+  notice.value = null
+  if (saveTimer) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
+  savePending = false
+  try {
+    await load()
+    draftConflict.value = null
+    saveState.value = 'saved'
+    notice.value = '已重新加载服务端版本，本地未保存的改动已丢弃'
+  } catch (e) {
+    saveState.value = 'error'
+    error.value = errorText(e)
+  }
+}
+
+/** 冲突时保留本地改动：新建一条工作流写入当前草稿，再跳转过去继续编辑。 */
+async function saveAsNewWorkflow(): Promise<void> {
+  if (!draftConflict.value) return
+  busy.value = true
+  error.value = null
+  notice.value = null
+  const dsl = toDsl()
+  try {
+    const created = await workflowApi.create(`${def.value?.name ?? '未命名工作流'}（副本）`)
+    await workflowApi.saveDraft(created.id, dsl)
+    draftConflict.value = null
+    void router.push({ name: 'editor', params: { id: created.id } })
+  } catch (e) {
+    error.value = errorText(e)
+  } finally {
+    busy.value = false
   }
 }
 
@@ -814,6 +899,7 @@ watch(
   () => {
     if (suppressWatch) return
     issues.value = validateDslLocal(toDsl())
+    if (draftConflict.value) return
     if (dslSnapshot() === lastSavedJson) return
     scheduleSave()
   },
@@ -886,7 +972,7 @@ async function freeze(): Promise<string | null> {
   error.value = null
   notice.value = null
   try {
-    await saveNow()
+    if (!(await saveNow())) return null
     const version = await workflowApi.freeze(workflowId)
     notice.value = `已冻结版本 v${version.versionNo}`
     await load()
@@ -980,7 +1066,7 @@ async function run(): Promise<void> {
   try {
     const variables = runVariables.value
     const dsl = toDsl()
-    const saved = await workflowApi.saveDraft(workflowId, dsl)
+    const saved = await persistDraft(dsl)
     if (saveTimer) {
       clearTimeout(saveTimer)
       saveTimer = null
@@ -995,7 +1081,11 @@ async function run(): Promise<void> {
     })
     void router.push({ name: 'execution-detail', params: { id: result.executionId } })
   } catch (e) {
-    error.value = errorText(e)
+    if (isDraftConflict(e)) {
+      handleDraftConflict(e)
+    } else {
+      error.value = errorText(e)
+    }
   } finally {
     busy.value = false
   }
@@ -1052,7 +1142,7 @@ onUnmounted(() => {
         class="af-faint mono"
         style="font-size: 11px"
       >
-        {{ saveState === 'saved' ? '已保存' : saveState === 'saving' ? '保存中…' : '保存失败' }}
+        {{ saveLabel }}
       </span>
       <button
         class="af-btn af-btn--sm"
@@ -1165,6 +1255,37 @@ onUnmounted(() => {
         class="mono af-faint"
         style="font-size: 11px"
       >{{ layerTitle }}</span>
+    </div>
+
+    <div
+      v-if="draftConflict"
+      class="af-panel af-conflict"
+      role="alert"
+    >
+      <strong class="af-danger">草稿已被他人在别处修改</strong>
+      <div
+        class="af-faint"
+        style="margin-top: 4px; font-size: 12px; line-height: 1.6"
+      >
+        当前本地改动尚未保存，不会覆盖服务端版本。可以重新加载服务端版本（丢弃本地改动），
+        或把本地草稿另存为新工作流。
+      </div>
+      <div style="display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap">
+        <button
+          class="af-btn af-btn--sm af-btn--primary"
+          :disabled="busy"
+          @click="reloadServerDraft"
+        >
+          重新加载服务端版本
+        </button>
+        <button
+          class="af-btn af-btn--sm"
+          :disabled="busy"
+          @click="saveAsNewWorkflow"
+        >
+          另存为新工作流
+        </button>
+      </div>
     </div>
 
     <div
@@ -1501,6 +1622,12 @@ onUnmounted(() => {
 
 .af-flow {
   background: var(--af-bg);
+}
+
+.af-conflict {
+  margin: 8px 12px 0;
+  padding: 10px 12px;
+  border-color: var(--af-danger);
 }
 
 .af-flow .vue-flow__edge-path {

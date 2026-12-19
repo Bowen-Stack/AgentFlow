@@ -14,6 +14,7 @@ export interface ProblemDetail {
   detail?: string
   code?: string
   traceId?: string
+  currentChecksum?: string
   errors?: { field: string; message: string }[]
 }
 

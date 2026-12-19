@@ -21,6 +21,7 @@ export class ApiError extends Error {
   readonly status: number
   readonly code: string
   readonly traceId: string | undefined
+  readonly currentChecksum: string | undefined
   readonly fieldErrors: { field: string; message: string }[]
 
   constructor(pd: ProblemDetail) {
@@ -28,6 +29,7 @@ export class ApiError extends Error {
     this.status = pd.status
     this.code = pd.code ?? `HTTP-${pd.status}`
     this.traceId = pd.traceId
+    this.currentChecksum = pd.currentChecksum
     this.fieldErrors = pd.errors ?? []
   }
 }
@@ -91,8 +93,13 @@ export async function post<T>(url: string, body?: unknown, signal?: AbortSignal)
   return resp.data.data
 }
 
-export async function put<T>(url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const resp = await http.put<{ data: T }>(url, body, { signal })
+export async function put<T>(
+  url: string,
+  body?: unknown,
+  signal?: AbortSignal,
+  headers?: Record<string, string>,
+): Promise<T> {
+  const resp = await http.put<{ data: T }>(url, body, { signal, headers })
   return resp.data.data
 }
 

@@ -71,8 +71,13 @@ export const workflowApi = {
     body: { name?: string; description?: string; status?: string; maxConcurrent?: number },
   ) => patch<{ ok: boolean }>(`/workflows/${id}`, body),
   remove: (id: string) => del<{ ok: boolean }>(`/workflows/${id}`),
-  saveDraft: (id: string, dsl: WorkflowDsl) =>
-    put<{ ok: boolean; checksum: string }>(`/workflows/${id}/draft`, dsl),
+  saveDraft: (id: string, dsl: WorkflowDsl, expectedChecksum?: string) =>
+    put<{ ok: boolean; checksum: string }>(
+      `/workflows/${id}/draft`,
+      dsl,
+      undefined,
+      expectedChecksum ? { 'If-Match': expectedChecksum } : undefined,
+    ),
   freeze: (id: string) => post<WorkflowVersionDto>(`/workflows/${id}/versions`),
   publish: (id: string, versionId: string) =>
     post<{ ok: boolean }>(`/workflows/${id}/publish`, { versionId }),

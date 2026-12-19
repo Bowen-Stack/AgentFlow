@@ -37,6 +37,10 @@ const MESSAGES: Record<string, { text: string; hint?: string }> = {
   'COM-NOT_FOUND-001': { text: '请求的资源不存在' },
   'COM-VALIDATION-001': { text: '提交的内容不符合要求', hint: '请按提示修改后重试' },
   'COM-CONFLICT-001': { text: '数据已被其他人修改', hint: '刷新页面后重新提交' },
+  'WF-DRAFT-CONFLICT-001': {
+    text: '草稿已被他人在别处修改',
+    hint: '重新加载服务端版本，或另存为新工作流',
+  },
   'COM-INTERNAL-001': { text: '服务暂时不可用', hint: '请稍后重试' },
   'AGT-RATE_LIMIT-001': { text: '操作过于频繁', hint: '请稍候再试' },
   'AGT-UPSTREAM-001': { text: '下游服务无响应', hint: '请稍后重试' },
