@@ -28,8 +28,6 @@
         <rocketmq.version>5.5.1</rocketmq.version>
         <mybatis.version>3.0.5</mybatis.version>
         <jjwt.version>0.12.7</jjwt.version>
-        <!-- 必须与 Boot 3.5 BOM 的 flyway.version 一致，否则 flyway-core 与 flyway-mysql 错配 -->
-        <flyway.version>11.20.3</flyway.version>
         <!-- 与 Boot 3.5 BOM 对齐；Connector/J 9.x 向后兼容 8.x API 且要求 Java 17+ -->
         <mysql.version>9.7.0</mysql.version>
         <archunit.version>1.5.1</archunit.version>
@@ -87,11 +85,6 @@
                 <groupId>io.jsonwebtoken</groupId>
                 <artifactId>jjwt-jackson</artifactId>
                 <version>${jjwt.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>org.flywaydb</groupId>
-                <artifactId>flyway-mysql</artifactId>
-                <version>${flyway.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.mysql</groupId>
