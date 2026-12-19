@@ -62,6 +62,11 @@ export function openSse(
       for (const frame of drainFrames(true)) {
         if (frame) handlers.onFrame(frame)
       }
+      // 服务端/反代正常关闭连接（如 10 分钟超时）也必须交给调用方重连，
+      // 否则页面会一直显示「实时推送中」却再也收不到新事件。
+      if (!controller.signal.aborted) {
+        handlers.onError?.(new Error('SSE 连接已正常结束，需要重新连接'))
+      }
 
       function drainFrames(flush = false): (SseFrame | null)[] {
         const frames: (SseFrame | null)[] = []
