@@ -18,32 +18,34 @@ public interface WorkflowTriggerMapper {
      *
      * <p>注解里的字符串必须是编译期常量，所以它是接口常量而不是私有常量。
      */
-    String COLUMNS = "SELECT id, definition_id AS definitionId, tenant_id AS tenantId,"
-            + " trigger_type AS triggerType, token, secret, cron_expr AS cronExpr,"
-            + " timezone, variables_json AS variablesJson, version_id AS versionId,"
-            + " enabled, misfire_policy AS misfirePolicy, last_fired_at AS lastFiredAt,"
-            + " last_slot_at AS lastSlotAt, last_outcome AS lastOutcome,"
-            + " created_by AS createdBy, created_at AS createdAt, updated_at AS updatedAt"
-            + " FROM workflow_trigger";
+    String COLUMNS = "SELECT t.id, t.definition_id AS definitionId, t.tenant_id AS tenantId,"
+            + " t.trigger_type AS triggerType, t.token, t.secret, t.cron_expr AS cronExpr,"
+            + " t.timezone, t.variables_json AS variablesJson, t.version_id AS versionId,"
+            + " t.enabled, t.require_signature AS requireSignature,"
+            + " t.misfire_policy AS misfirePolicy, t.last_fired_at AS lastFiredAt,"
+            + " t.last_slot_at AS lastSlotAt, t.last_outcome AS lastOutcome,"
+            + " t.created_by AS createdBy, t.created_at AS createdAt, t.updated_at AS updatedAt"
+            + " FROM workflow_trigger t";
 
     @Insert("INSERT INTO workflow_trigger"
             + " (id, definition_id, tenant_id, trigger_type, token, secret, cron_expr,"
-            + " timezone, variables_json, version_id, enabled, misfire_policy, created_by)"
+            + " timezone, variables_json, version_id, enabled, require_signature,"
+            + " misfire_policy, created_by)"
             + " VALUES (#{id}, #{definitionId}, #{tenantId}, #{triggerType}, #{token},"
             + " #{secret}, #{cronExpr}, #{timezone}, #{variablesJson}, #{versionId},"
-            + " #{enabled}, #{misfirePolicy}, #{createdBy})")
+            + " #{enabled}, #{requireSignature}, #{misfirePolicy}, #{createdBy})")
     int insert(Row row);
 
-    @Select(COLUMNS + " WHERE definition_id = #{definitionId}"
-            + " AND tenant_id = #{tenantId} ORDER BY created_at")
+    @Select(COLUMNS + " WHERE t.definition_id = #{definitionId}"
+            + " AND t.tenant_id = #{tenantId} ORDER BY t.created_at")
     List<Row> listByDefinition(@Param("definitionId") String definitionId,
                                @Param("tenantId") String tenantId);
 
-    @Select(COLUMNS + " WHERE id = #{id} AND tenant_id = #{tenantId}")
+    @Select(COLUMNS + " WHERE t.id = #{id} AND t.tenant_id = #{tenantId}")
     Row findByIdAndTenant(@Param("id") String id, @Param("tenantId") String tenantId);
 
     /** 公开入口按 token 反查：token 唯一，不带租户条件（调用方还没有租户上下文）。 */
-    @Select(COLUMNS + " WHERE token = #{token}")
+    @Select(COLUMNS + " WHERE t.token = #{token}")
     Row findByToken(@Param("token") String token);
 
     @Update("UPDATE workflow_trigger SET enabled = #{enabled}, cron_expr = #{cronExpr},"
@@ -79,13 +81,30 @@ public interface WorkflowTriggerMapper {
     @Delete("DELETE FROM workflow_trigger WHERE id = #{id} AND tenant_id = #{tenantId}")
     int delete(@Param("id") String id, @Param("tenantId") String tenantId);
 
-    @Select(COLUMNS + " WHERE trigger_type = 'SCHEDULE' AND enabled = 1")
+    /** 调度扫描只返回所属工作流未删除的启用触发器（AF3-20）。 */
+    @Select(COLUMNS + " JOIN workflow_definition d"
+            + " ON d.id = t.definition_id AND d.tenant_id = t.tenant_id"
+            + " AND d.deleted_at IS NULL"
+            + " WHERE t.trigger_type = 'SCHEDULE' AND t.enabled = 1")
     List<Row> listEnabledSchedules();
 
     record Row(String id, String definitionId, String tenantId, String triggerType,
                String token, String secret, String cronExpr, String timezone,
-               String variablesJson, String versionId, boolean enabled, String misfirePolicy,
+               String variablesJson, String versionId, boolean enabled,
+               boolean requireSignature, String misfirePolicy,
                Timestamp lastFiredAt, Timestamp lastSlotAt, String lastOutcome,
                String createdBy, Timestamp createdAt, Timestamp updatedAt) {
+
+        /** 兼容既有测试/调用：未提供该列时按历史行为「签名可选」。 */
+        public Row(String id, String definitionId, String tenantId, String triggerType,
+                   String token, String secret, String cronExpr, String timezone,
+                   String variablesJson, String versionId, boolean enabled,
+                   String misfirePolicy, Timestamp lastFiredAt, Timestamp lastSlotAt,
+                   String lastOutcome, String createdBy, Timestamp createdAt,
+                   Timestamp updatedAt) {
+            this(id, definitionId, tenantId, triggerType, token, secret, cronExpr, timezone,
+                    variablesJson, versionId, enabled, false, misfirePolicy, lastFiredAt,
+                    lastSlotAt, lastOutcome, createdBy, createdAt, updatedAt);
+        }
     }
 }
