@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { VueFlow } from '@vue-flow/core'
 import type { Connection, Edge as FlowEdge, Node as FlowNode } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
 import { Controls } from '@vue-flow/controls'
 import { workflowApi, executionApi, llmApi, connectorApi, knowledgeApi } from '@/api'
 import { ApiError } from '@/api/http'
-import { errorText } from '@/api/errors'
+import { describeError, errorText } from '@/api/errors'
 import { bindConnectionToLlmNodes, inspectLegacyDsl } from '@/dsl/legacy-dsl'
 import { flowToDsl, dslToFlow, newNodeConfig, AF_NODE_TYPE } from '@/dsl/flow-convert'
 import { addEdge, removeEdge as removeEdgeOp, removeNode as removeNodeOp, markSelectedEdge, setEdgeBranch } from '@/dsl/graph-ops'
@@ -69,11 +69,21 @@ let saveTimer: ReturnType<typeof setTimeout> | null = null
 let suppressWatch = true
 /** 最近一次落盘的 DSL 快照；选中态变化不进 DSL，不应触发保存。 */
 let lastSavedJson = ''
-/** 保存进行中又有改动时置位，落盘完成后补排一次，避免丢草稿。 */
-let savePending = false
+/** 最近一次落盘返回的 checksum，供「运行」复用同内容版本快照。 */
+let lastSavedChecksum: string | undefined
+/** 串行化保存：自动保存与冻结/发布/运行并发时，每次都保存调用时刻的最新草稿。 */
+let saveQueue: Promise<boolean> = Promise.resolve(true)
 const sourceMode = ref(false)
 const issues = ref<ValidationIssue[]>([])
-const saveState = ref<'saved' | 'saving' | 'error'>('saved')
+/** 有未保存修改（防抖等待中、保存进行中或保存失败都保持 true）。 */
+const dirty = ref(false)
+const saveState = ref<'saved' | 'dirty' | 'saving' | 'error'>('saved')
+const saveLabel = computed(() => {
+  if (saveState.value === 'saving') return '保存中…'
+  if (saveState.value === 'error') return '保存失败'
+  if (dirty.value || saveState.value === 'dirty') return '有未保存修改'
+  return '已保存'
+})
 const notice = ref<string | null>(null)
 const error = ref<string | null>(null)
 const runDialog = ref(false)
@@ -439,6 +449,7 @@ async function loadModelCatalog(): Promise<void> {
 async function load(): Promise<void> {
   const detail = await workflowApi.detail(workflowId)
   def.value = detail.definition
+  lastSavedChecksum = detail.definition.draftChecksum ?? undefined
   const dslText = detail.definition.draftDsl
     ?? detail.versions.find((v) => v.id === detail.definition.currentVersionId)?.dslJson
   if (dslText) {
@@ -446,11 +457,28 @@ async function load(): Promise<void> {
   }
 }
 
-function applyDsl(dsl: WorkflowDsl): void {
+function applyDsl(dsl: WorkflowDsl, options: { dirty?: boolean } = {}): void {
   rootDsl.value = dsl
   path.value = []
   loadLayer()
+  if (options.dirty) {
+    markDirty()
+    scheduleSave()
+    return
+  }
+  if (saveTimer) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
   lastSavedJson = JSON.stringify(toDsl())
+  dirty.value = false
+  saveState.value = 'saved'
+}
+
+/** DSL 源码面板点击「应用」：立即视为未保存并触发保存，避免停留在伪「已保存」状态。 */
+function applySourceDsl(dsl: WorkflowDsl): void {
+  applyDsl(dsl, { dirty: true })
+  void saveNow(true)
 }
 
 /** 从 rootDsl 重新装载当前层；路径失效（例如 JSON 里删掉了 body）时退回根层。 */
@@ -801,7 +829,7 @@ function closeTemplates(): void {
 }
 
 /** 模板只替换草稿：已冻结/发布的版本是不可变的，不受影响。 */
-function confirmTemplate(): void {
+async function confirmTemplate(): Promise<void> {
   const template = pendingTemplate.value
   if (!template) return
   const dsl = JSON.parse(JSON.stringify(template.dsl)) as WorkflowDsl
@@ -810,8 +838,9 @@ function confirmTemplate(): void {
   const bound = conn
     ? bindConnectionToLlmNodes(dsl, { id: conn.id, defaultModel: conn.defaultModel })
     : 0
-  applyDsl(dsl)
-  void saveNow()
+  applyDsl(dsl, { dirty: true })
+  // 应用模板以「草稿确实落盘」为前提：保存失败时保留提示与未保存状态，不关闭弹窗
+  if (!(await saveNow(true))) return
   closeTemplates()
   notice.value = bound
     ? `已应用模板「${template.name}」，并把 ${bound} 个 llm 节点接到「${conn?.name}」`
@@ -863,35 +892,68 @@ function dslSnapshot(): string {
   return JSON.stringify(toDsl())
 }
 
-function scheduleSave(): void {
-  if (saveTimer) clearTimeout(saveTimer)
-  saveTimer = setTimeout(() => void saveNow(), 1000)
+function markDirty(): void {
+  dirty.value = true
+  if (saveState.value !== 'saving') saveState.value = 'dirty'
 }
 
-async function saveNow(): Promise<void> {
-  if (saveState.value === 'saving') {
-    savePending = true
-    return
+function scheduleSave(): void {
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => {
+    saveTimer = null
+    void saveNow()
+  }, 1000)
+}
+
+/** 保存当前草稿；返回是否确实落盘。force 用于冻结/发布/运行/手动保存等必须确认的动作。 */
+function saveNow(force = false): Promise<boolean> {
+  if (saveTimer) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
+  const task = saveQueue.then(
+    () => performSave(force),
+    () => performSave(force),
+  )
+  saveQueue = task.then(() => true, () => false)
+  return task
+}
+
+async function performSave(force: boolean): Promise<boolean> {
+  const dsl = toDsl()
+  const snapshot = JSON.stringify(dsl)
+  issues.value = validateDslLocal(dsl)
+  if (!force && snapshot === lastSavedJson) {
+    dirty.value = false
+    if (saveState.value !== 'saving') saveState.value = 'saved'
+    return true
   }
   saveState.value = 'saving'
   error.value = null
-  const dsl = toDsl()
-  issues.value = validateDslLocal(dsl)
   try {
-    await workflowApi.saveDraft(workflowId, dsl)
-    lastSavedJson = JSON.stringify(dsl)
-    saveState.value = 'saved'
+    const saved = await workflowApi.saveDraft(workflowId, dsl)
+    lastSavedChecksum = saved?.checksum
+    lastSavedJson = snapshot
+    const remaining = dslSnapshot() !== lastSavedJson
+    dirty.value = remaining
+    if (remaining) {
+      saveState.value = 'dirty'
+      scheduleSave()
+    } else {
+      saveState.value = 'saved'
+    }
+    return true
   } catch (e) {
+    dirty.value = true
     saveState.value = 'error'
     if (e instanceof ApiError && e.fieldErrors.length) {
       issues.value = e.fieldErrors.map((f) => ({ nodeKey: f.field, message: f.message }))
     }
-    error.value = errorText(e)
-  } finally {
-    if (savePending) {
-      savePending = false
-      if (dslSnapshot() !== lastSavedJson) scheduleSave()
-    }
+    const described = describeError(e)
+    error.value = described.detail
+      ? `${described.text}：${described.detail}`
+      : (described.hint ? `${described.text}，${described.hint}` : described.text)
+    return false
   }
 }
 
@@ -900,7 +962,18 @@ watch(
   () => {
     if (suppressWatch) return
     issues.value = validateDslLocal(toDsl())
-    if (dslSnapshot() === lastSavedJson) return
+    if (dslSnapshot() === lastSavedJson) {
+      if (saveState.value !== 'saving') {
+        dirty.value = false
+        saveState.value = 'saved'
+      }
+      if (saveTimer) {
+        clearTimeout(saveTimer)
+        saveTimer = null
+      }
+      return
+    }
+    markDirty()
     scheduleSave()
   },
   { deep: true },
@@ -942,7 +1015,7 @@ function onKeydown(e: KeyboardEvent): void {
   const mod = e.ctrlKey || e.metaKey
   if (mod && e.key === 's') {
     e.preventDefault()
-    void saveNow()
+    void saveNow(true)
   } else if (mod && e.key.toLowerCase() === 'c' && !isTextEntry(e.target)) {
     e.preventDefault()
     copySelected()
@@ -973,7 +1046,8 @@ async function freeze(): Promise<string | null> {
   error.value = null
   notice.value = null
   try {
-    await saveNow()
+    // 冻结的是服务端草稿：保存失败或未完成时绝不继续，避免冻结上一版合法草稿
+    if (!(await saveNow(true))) return null
     const version = await workflowApi.freeze(workflowId)
     notice.value = `已冻结版本 v${version.versionNo}`
     await load()
@@ -1066,15 +1140,8 @@ async function run(): Promise<void> {
   error.value = null
   try {
     const variables = runVariables.value
-    const dsl = toDsl()
-    const saved = await workflowApi.saveDraft(workflowId, dsl)
-    if (saveTimer) {
-      clearTimeout(saveTimer)
-      saveTimer = null
-    }
-    lastSavedJson = JSON.stringify(dsl)
-    saveState.value = 'saved'
-    const versionId = await draftRunVersionId(saved?.checksum)
+    if (!(await saveNow(true))) return
+    const versionId = await draftRunVersionId(lastSavedChecksum)
     const result = await executionApi.trigger(workflowId, {
       idempotencyKey: crypto.randomUUID(),
       ...(versionId ? { versionId } : {}),
@@ -1088,6 +1155,20 @@ async function run(): Promise<void> {
   }
 }
 
+/** 关闭标签页 / 刷新 / 跳转前：有未保存修改时交给浏览器弹出离开确认。 */
+function onBeforeUnload(e: BeforeUnloadEvent): void {
+  if (!dirty.value) return
+  e.preventDefault()
+  e.returnValue = ''
+}
+
+if (typeof onBeforeRouteLeave === 'function') {
+  onBeforeRouteLeave(() => {
+    if (!dirty.value) return true
+    return window.confirm('当前有未保存的修改，确定离开吗？')
+  })
+}
+
 onMounted(async () => {
   void loadModelCatalog()
   void loadLlmConnections()
@@ -1097,16 +1178,22 @@ onMounted(async () => {
   } catch (e) {
     error.value = errorText(e)
   } finally {
-    setTimeout(() => {
-      suppressWatch = false
-    }, 0)
+    // 首屏装载同步写完 lastSavedJson 后立即放开监听：无需等定时器，后续任何改动都能马上标记未保存
+    suppressWatch = false
   }
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('beforeunload', onBeforeUnload)
 })
 
-onUnmounted(() => {
+onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
-  if (saveTimer) clearTimeout(saveTimer)
+  window.removeEventListener('beforeunload', onBeforeUnload)
+  if (saveTimer) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
+  // 离开页面前尽量再落一次盘；失败时组件已卸载，无法再提示
+  if (dirty.value) void saveNow()
 })
 </script>
 
@@ -1138,8 +1225,9 @@ onUnmounted(() => {
       <span
         class="af-faint mono"
         style="font-size: 11px"
+        :title="dirty ? '当前修改尚未保存到服务端' : undefined"
       >
-        {{ saveState === 'saved' ? '已保存' : saveState === 'saving' ? '保存中…' : '保存失败' }}
+        {{ saveLabel }}
       </span>
       <button
         class="af-btn af-btn--sm"
@@ -1415,7 +1503,7 @@ onUnmounted(() => {
         <DslSourcePanel
           v-if="sourceMode"
           :dsl="dslForSource"
-          @apply="applyDsl"
+          @apply="applySourceDsl"
           @close="sourceMode = false"
         />
         <NodeSearch

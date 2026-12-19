@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { ApiError } from '@/api/http'
 import type * as ApiModule from '@/api'
 import CanvasEditorView from '@/views/CanvasEditorView.vue'
 
@@ -11,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   models: vi.fn(),
   connections: vi.fn(),
+  leaveGuard: null as null | (() => boolean | Promise<boolean> | void),
 }))
 
 vi.mock('@/api', async (importOriginal) => {
@@ -32,6 +34,9 @@ vi.mock('@/api', async (importOriginal) => {
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: { id: 'wf-1' } }),
   useRouter: () => ({ push: mocks.push }),
+  onBeforeRouteLeave: (fn: () => boolean | Promise<boolean> | void) => {
+    mocks.leaveGuard = fn
+  },
 }))
 
 // Vue Flow 依赖真实尺寸与坐标系统，jsdom 下不渲染；这里替身只保留事件契约，
@@ -119,6 +124,7 @@ function flow(wrapper: Awaited<ReturnType<typeof mountCanvas>>) {
 
 describe('画布交互', () => {
   beforeEach(() => {
+    mocks.leaveGuard = null
     mocks.detail.mockReset()
     mocks.saveDraft.mockReset()
     mocks.saveDraft.mockResolvedValue({ ok: true, checksum: 'sum-draft' })
@@ -422,5 +428,135 @@ describe('画布交互', () => {
     await flushPromises()
     expect(mocks.trigger).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('还差必填项')
+  })
+
+  it('修改草稿后防抖期间顶栏显示有未保存修改，手动保存成功后才显示已保存', async () => {
+    const wrapper = await mountCanvas()
+    const llmBtn = wrapper
+      .find('.af-palette')
+      .findAll('button')
+      .find((b) => b.find('.af-palette__type').text() === 'llm')
+    await llmBtn!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.af-topbar').text()).toContain('有未保存修改')
+    expect(wrapper.find('.af-topbar').text()).not.toContain('已保存')
+    expect(mocks.saveDraft).not.toHaveBeenCalled()
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+    // 之前用例挂载的画布仍监听 window（既有测试模式），只需确认本次保存已成功落盘
+    expect(mocks.saveDraft).toHaveBeenCalled()
+    expect(wrapper.find('.af-topbar').text()).toContain('已保存')
+  })
+
+  it('应用 DSL 源码会立即标记未保存并触发保存', async () => {
+    const wrapper = await mountCanvas()
+    const dslBtn = wrapper.findAll('button').find((b) => b.text() === 'DSL')
+    await dslBtn!.trigger('click')
+    await flushPromises()
+    const textarea = wrapper.find('.af-source textarea')
+    const edited = JSON.parse(String((textarea.element as HTMLTextAreaElement).value))
+    edited.nodes[1].config.model = 'changed-model'
+    await textarea.setValue(JSON.stringify(edited))
+    const apply = wrapper.findAll('button').find((b) => b.text() === '应用')
+    await apply!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.saveDraft).toHaveBeenCalledTimes(1)
+    const saved = mocks.saveDraft.mock.calls[0][1] as { nodes: { key: string; config: { model?: string } }[] }
+    expect(saved.nodes.find((n) => n.key === 'draft')?.config.model).toBe('changed-model')
+    expect(wrapper.find('.af-topbar').text()).toContain('已保存')
+  })
+
+  it('保存失败时冻结与冻结并发布都中止，并显示原因', async () => {
+    mocks.saveDraft.mockRejectedValue(new ApiError({
+      status: 422,
+      title: 'Unprocessable Entity',
+      detail: 'branch gate is missing an edge for low',
+      code: 'DSL-BRANCH-001',
+      traceId: 'trace-1',
+      errors: [],
+    } as never))
+    const wrapper = await mountCanvas()
+    const freezeBtn = wrapper.findAll('button').find((b) => b.text() === '冻结版本')
+    await freezeBtn!.trigger('click')
+    await flushPromises()
+    expect(mocks.freeze).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('branch gate is missing an edge for low')
+
+    const publishBtn = wrapper.findAll('button').find((b) => b.text() === '冻结并发布')
+    await publishBtn!.trigger('click')
+    await flushPromises()
+    expect(mocks.freeze).not.toHaveBeenCalled()
+  })
+
+  it('保存失败时运行中止，不触发执行', async () => {
+    mocks.saveDraft.mockRejectedValue(new ApiError({
+      status: 422,
+      title: 'Unprocessable Entity',
+      detail: 'save failed reason',
+      code: 'DSL-VALIDATION-001',
+      traceId: 'trace-2',
+      errors: [],
+    } as never))
+    const wrapper = await mountCanvas()
+    const open = wrapper.findAll('button').find((b) => b.text() === '运行')
+    await open!.trigger('click')
+    await flushPromises()
+    await wrapper.find('.af-modal .af-input').setValue('退款怎么申请')
+    const confirm = wrapper.findAll('button').find((b) => b.text() === '触发执行')
+    await confirm!.trigger('click')
+    await flushPromises()
+    expect(mocks.trigger).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('save failed reason')
+  })
+
+  it('应用模板必须等保存成功：失败时保留弹窗并提示原因，不宣称已保存', async () => {
+    mocks.saveDraft.mockRejectedValue(new ApiError({
+      status: 422,
+      title: 'Unprocessable Entity',
+      detail: 'template draft rejected',
+      code: 'DSL-VALIDATION-001',
+      traceId: 'trace-3',
+      errors: [],
+    } as never))
+    const wrapper = await mountCanvas()
+    const open = wrapper.findAll('button').find((b) => b.text() === '模板')
+    await open!.trigger('click')
+    await flushPromises()
+    const first = wrapper.find('.af-modal button')
+    expect(first.exists()).toBe(true)
+    await first.trigger('click')
+    await flushPromises()
+    const confirm = wrapper.findAll('button').find((b) => b.text() === '确认替换')
+    expect(confirm).toBeTruthy()
+    await confirm!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.saveDraft).toHaveBeenCalled()
+    expect(wrapper.text()).toContain('template draft rejected')
+    expect(wrapper.text()).not.toContain('草稿已保存')
+    expect(wrapper.text()).toContain('确认替换')
+  })
+
+  it('有未保存修改时离开会确认，卸载前会尽量保存一次', async () => {
+    const wrapper = await mountCanvas()
+    const llmBtn = wrapper
+      .find('.af-palette')
+      .findAll('button')
+      .find((b) => b.find('.af-palette__type').text() === 'llm')
+    await llmBtn!.trigger('click')
+    await flushPromises()
+
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    expect(mocks.leaveGuard).toBeTypeOf('function')
+    expect(await mocks.leaveGuard!()).toBe(false)
+    expect(confirm).toHaveBeenCalled()
+    confirm.mockRestore()
+
+    wrapper.unmount()
+    await flushPromises()
+    expect(mocks.saveDraft).toHaveBeenCalledTimes(1)
   })
 })
