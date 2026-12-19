@@ -34,6 +34,8 @@
 | GET/POST | `/internal/connectors` `/internal/connectors/{id}/invoke` | 引擎侧目录与调用（X-Internal-Token） | 服务间 |
 | GET | `/admin/usage` `/admin/audit` | 复用 DocQA 管理端 | 平台 ADMIN |
 
+连接器更新（PATCH `/connectors/{id}`）的 `config` 合并规则：`config.headers` 按键合并——请求中出现的键覆盖对应请求头，值为 `null` 或空字符串表示显式删除该请求头；请求中未出现但库内存在的敏感请求头自动保留（前端回传脱敏配置不会清掉隐藏凭据头），非敏感头以请求为准（未给出即删除）。顶层认证相关字段（`auth`/`oauth`/`apiKey` 等名称命中敏感词的字段）同理：请求缺省时沿用库内值，传 `null` 或空字符串表示显式删除，传其他值则以请求为准。请求完全省略 `config.headers` 时沿用库内整张表（保持向后兼容）。
+
 横切规则：跨租户访问一律 404 `WF-NOT_FOUND-001`；`policy` 超租户上限时 gateway 钳制到上限并写审计 `WF-POLICY-CLAMPED`（请求被下调）；Kill Switch 开启时执行类请求 503 `AGT-UPSTREAM-003`。
 
 ### 4.2 内部契约（gateway `/engine/**` → engine-api，全部要求 `X-Internal-Token` + `traceparent`）

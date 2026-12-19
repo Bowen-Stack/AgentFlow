@@ -511,8 +511,18 @@ public class ConnectorService {
     }
 
     /**
-     * 更新时前端拿不到被脱敏的 headers/auth，回传的 config 里自然也没有这些键；
-     * 请求里显式给了某个字段才视为要改它，没给就沿用库里的值，避免「刷新模型」把凭据头清空。
+     * 更新时前端拿不到被脱敏的 headers/auth，回传的 config 里自然也没有这些键。
+     *
+     * <p>合并规则：
+     * <ul>
+     * <li>{@code headers}：按键合并——请求里出现的键以请求为准（值为 {@code null}
+     * 或空白字符串表示显式删除该请求头）；请求里没有出现、但库里存在的<b>敏感</b>
+     * 请求头自动保留；非敏感请求头以请求为准（请求未给出即删除）。请求完全省略
+     * {@code headers} 时沿用库内整张表（向后兼容旧行为）。</li>
+     * <li>顶层认证相关字段（{@code auth}/{@code oauth}/名称命中敏感词的字段）：
+     * 请求未给出时沿用库内值；请求给出 {@code null} 或空白字符串表示显式删除；
+     * 给出其他值则以请求为准。</li>
+     * </ul>
      */
     private static Map<String, Object> preserveHiddenConfig(Map<String, Object> existing,
                                                             Map<String, Object> incoming) {
@@ -520,13 +530,86 @@ public class ConnectorService {
         if (existing == null) {
             return merged;
         }
+        // 1) 顶层认证相关字段：缺省保留，null/空白字符串表示显式删除
         for (Map.Entry<String, Object> entry : existing.entrySet()) {
             String key = entry.getKey();
-            if (isHiddenConfigKey(key) && !merged.containsKey(key)) {
+            if ("headers".equalsIgnoreCase(key) || !isSensitiveKey(key)) {
+                continue;
+            }
+            if (!merged.containsKey(key)) {
                 merged.put(key, entry.getValue());
+            } else if (isDeletionMarker(merged.get(key))) {
+                merged.remove(key);
             }
         }
+        for (String key : new java.util.ArrayList<>(merged.keySet())) {
+            if (!"headers".equalsIgnoreCase(key) && isSensitiveKey(key)
+                    && isDeletionMarker(merged.get(key))) {
+                merged.remove(key);
+            }
+        }
+
+        // 2) headers 按键合并
+        String existingHeadersKey = null;
+        for (String key : existing.keySet()) {
+            if ("headers".equalsIgnoreCase(key)) {
+                existingHeadersKey = key;
+                break;
+            }
+        }
+        if (existingHeadersKey == null) {
+            return merged;
+        }
+        String incomingHeadersKey = null;
+        for (String key : merged.keySet()) {
+            if ("headers".equalsIgnoreCase(key)) {
+                incomingHeadersKey = key;
+                break;
+            }
+        }
+        Object existingRaw = existing.get(existingHeadersKey);
+        if (incomingHeadersKey == null) {
+            // 请求完全省略 headers：沿用库内整张表（含非敏感头），与历史一致
+            merged.put(existingHeadersKey, existingRaw);
+            return merged;
+        }
+        Object incomingRaw = merged.get(incomingHeadersKey);
+        if (isDeletionMarker(incomingRaw)) {
+            // headers: null / "" 表示清空全部请求头
+            merged.remove(incomingHeadersKey);
+            return merged;
+        }
+        if (!(incomingRaw instanceof Map<?, ?> incomingHeaders)) {
+            return merged; // 非 Map 值保持原样，交给后续校验/调用方
+        }
+        Set<String> requestNames = new LinkedHashSet<>();
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : incomingHeaders.entrySet()) {
+            String name = String.valueOf(entry.getKey());
+            requestNames.add(name.toLowerCase(java.util.Locale.ROOT));
+            if (isDeletionMarker(entry.getValue())) {
+                // 显式删除标记：不写入，也阻止库内同名敏感头被保留
+                continue;
+            }
+            out.put(name, entry.getValue());
+        }
+        if (existingRaw instanceof Map<?, ?> existingHeaders) {
+            for (Map.Entry<?, ?> entry : existingHeaders.entrySet()) {
+                String name = String.valueOf(entry.getKey());
+                if (isSensitiveKey(name)
+                        && !requestNames.contains(name.toLowerCase(java.util.Locale.ROOT))) {
+                    out.put(name, entry.getValue());
+                }
+            }
+        }
+        merged.remove(incomingHeadersKey);
+        merged.put(incomingHeadersKey, out);
         return merged;
+    }
+
+    /** 更新接口的显式删除标记：JSON null 或空白字符串。 */
+    private static boolean isDeletionMarker(Object value) {
+        return value == null || (value instanceof String text && text.isBlank());
     }
 
     private static void warnSensitiveHeaders(String connectorId, Map<String, Object> config) {
@@ -545,10 +628,6 @@ public class ConnectorService {
             log.warn("connector {} config contains sensitive header(s) {}, values omitted",
                     connectorId, sensitive);
         }
-    }
-
-    private static boolean isHiddenConfigKey(String key) {
-        return "headers".equalsIgnoreCase(key) || isSensitiveKey(key);
     }
 
     private static boolean isSensitiveKey(String key) {

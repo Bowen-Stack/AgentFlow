@@ -372,7 +372,9 @@ class ConnectorServiceTest {
         Map<String, Object> existingConfig = new java.util.LinkedHashMap<>();
         existingConfig.put("baseUrl", "https://api.example.com");
         existingConfig.put("allowedHosts", List.of("api.example.com"));
-        existingConfig.put("headers", Map.of("Authorization", "Bearer secret"));
+        existingConfig.put("headers", Map.of(
+                "Authorization", "Bearer secret",
+                "X-Custom-Trace", "visible"));
         existingConfig.put("auth", Map.of("headerName", "Authorization"));
         var existing = new ConnectorRow("conn-h", "space-a", "c-h", "HTTP", "API_KEY",
                 JSON.valueToTree(existingConfig), true, "u-admin");
@@ -387,7 +389,97 @@ class ConnectorServiceTest {
         var captor = org.mockito.ArgumentCaptor.forClass(String.class);
         verify(repo).updateConfig(eq("conn-h"), eq("space-a"), eq("c-h"), eq("API_KEY"),
                 captor.capture(), eq(true));
-        assertThat(captor.getValue()).contains("Authorization").contains("secret");
+        assertThat(captor.getValue()).contains("Authorization").contains("secret")
+                .contains("X-Custom-Trace").contains("visible");
+    }
+
+    @Test
+    void updatePreservesSensitiveHeadersWhenIncomingContainsRedactedHeaders() {
+        Map<String, Object> existingConfig = new java.util.LinkedHashMap<>();
+        existingConfig.put("baseUrl", "https://api.example.com");
+        existingConfig.put("allowedHosts", List.of("api.example.com"));
+        existingConfig.put("headers", Map.of(
+                "Authorization", "Bearer secret",
+                "X-Api-Key", "api-key-1",
+                "X-Custom-Trace", "old-visible",
+                "X-Old-Visible", "drop-me"));
+        existingConfig.put("auth", Map.of("headerName", "Authorization", "valuePrefix", "Bearer "));
+        existingConfig.put("apiKey", "top-secret");
+        var existing = new ConnectorRow("conn-redacted", "space-a", "c-r", "HTTP", "API_KEY",
+                JSON.valueToTree(existingConfig), true, "u-admin");
+        when(repo.findById("conn-redacted")).thenReturn(Optional.of(existing));
+
+        service.update(tenant("space-a", "u-admin", "ADMIN"), "conn-redacted",
+                new UpdateRequest(null, null, Map.of(
+                        "baseUrl", "https://api.example.com",
+                        "allowedHosts", List.of("api.example.com"),
+                        // 模拟前端把列表返回的脱敏配置原样回传：只剩非敏感头
+                        "headers", Map.of("X-Custom-Trace", "new-visible")), null), "t");
+
+        var captor = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(repo).updateConfig(eq("conn-redacted"), eq("space-a"), eq("c-r"), eq("API_KEY"),
+                captor.capture(), eq(true));
+        Map<String, Object> persisted = readMap(captor.getValue());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> headers = (Map<String, Object>) persisted.get("headers");
+        assertThat(headers)
+                .containsEntry("Authorization", "Bearer secret")
+                .containsEntry("X-Api-Key", "api-key-1")
+                .containsEntry("X-Custom-Trace", "new-visible")
+                .doesNotContainKey("X-Old-Visible");
+        assertThat(persisted).containsKey("auth").containsEntry("apiKey", "top-secret");
+    }
+
+    @Test
+    void updateExplicitlyDeletesSensitiveHeaderAndAuthConfigWithMarkers() {
+        Map<String, Object> existingConfig = new java.util.LinkedHashMap<>();
+        existingConfig.put("baseUrl", "https://api.example.com");
+        existingConfig.put("allowedHosts", List.of("api.example.com"));
+        Map<String, Object> existingHeaders = new java.util.LinkedHashMap<>();
+        existingHeaders.put("Authorization", "Bearer secret");
+        existingHeaders.put("X-Api-Key", "key-1");
+        existingHeaders.put("X-Visible", "yes");
+        existingConfig.put("headers", existingHeaders);
+        existingConfig.put("auth", Map.of("headerName", "Authorization"));
+        existingConfig.put("apiKey", "top-secret");
+        existingConfig.put("oauth", Map.of("clientId", "cid"));
+        var existing = new ConnectorRow("conn-del", "space-a", "c-d", "HTTP", "API_KEY",
+                JSON.valueToTree(existingConfig), true, "u-admin");
+        when(repo.findById("conn-del")).thenReturn(Optional.of(existing));
+
+        Map<String, Object> incomingHeaders = new java.util.LinkedHashMap<>();
+        incomingHeaders.put("x-api-key", "");      // 空字符串 + 大小写不同也视为删除
+        incomingHeaders.put("Authorization", null); // null 也视为删除
+        incomingHeaders.put("X-Visible", "yes");
+        Map<String, Object> incomingConfig = new java.util.LinkedHashMap<>();
+        incomingConfig.put("baseUrl", "https://api.example.com");
+        incomingConfig.put("allowedHosts", List.of("api.example.com"));
+        incomingConfig.put("headers", incomingHeaders);
+        incomingConfig.put("auth", "");
+        incomingConfig.put("apiKey", null);
+        service.update(tenant("space-a", "u-admin", "ADMIN"), "conn-del",
+                new UpdateRequest(null, null, incomingConfig, null), "t");
+
+        var captor = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(repo).updateConfig(eq("conn-del"), eq("space-a"), eq("c-d"), eq("API_KEY"),
+                captor.capture(), eq(true));
+        Map<String, Object> persisted = readMap(captor.getValue());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> headers = (Map<String, Object>) persisted.get("headers");
+        assertThat(headers)
+                .containsEntry("X-Visible", "yes")
+                .doesNotContainKeys("Authorization", "X-Api-Key");
+        assertThat(persisted).doesNotContainKeys("auth", "apiKey")
+                .containsKey("oauth");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> readMap(String json) {
+        try {
+            return JSON.readValue(json, Map.class);
+        } catch (Exception e) {
+            throw new AssertionError("invalid persisted config json", e);
+        }
     }
 
     @Test
