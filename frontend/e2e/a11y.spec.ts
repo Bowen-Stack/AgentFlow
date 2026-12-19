@@ -48,6 +48,9 @@ async function mockApi(page: Page): Promise<void> {
   await page.route('**/api/v1/auth/bootstrap', (route) =>
     route.fulfill(envelope({ demoMode: false, demoAccounts: [] })),
   )
+  await page.route('**/api/v1/auth/config', (route) =>
+    route.fulfill(envelope({ inviteRegistrationEnabled: true, demoMode: false })),
+  )
   await page.route('**/api/v1/auth/login', (route) =>
     route.fulfill(
       envelope({ accessToken: 'e2e-token', tokenType: 'Bearer', expiresIn: 900 }),

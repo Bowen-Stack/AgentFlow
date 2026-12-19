@@ -27,6 +27,9 @@ const MESSAGES: Record<string, { text: string; hint?: string }> = {
   'USR-TOKEN-001': { text: '登录状态已过期', hint: '请重新登录' },
   'AGT-AUTH-001': { text: '请先登录', hint: '登录后可继续操作' },
   'USR-RATE_LIMIT-001': { text: '尝试次数过多', hint: '请稍候一分钟再试' },
+  'USR-INVITE-001': { text: '邀请码无效或已失效', hint: '请向管理员确认邀请码是否过期或已用完' },
+  'USR-REGISTER-001': { text: '注册未完成', hint: '请检查填写的信息后重试，或联系管理员' },
+  'USR-REGISTER-002': { text: '邀请码注册暂未开放', hint: '请联系管理员获取账号' },
 
   // ---- 权限与资源 ----
   'WF-FORBIDDEN-001': { text: '当前账号没有此操作权限', hint: '请联系空间管理员开通' },

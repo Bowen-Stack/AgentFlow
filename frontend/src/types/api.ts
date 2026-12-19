@@ -44,7 +44,6 @@ export interface MeData {
 
 export interface DemoAccount {
   email: string
-  password: string
   label: string
   role: string
 }
@@ -52,6 +51,56 @@ export interface DemoAccount {
 export interface BootstrapData {
   demoMode: boolean
   demoAccounts: DemoAccount[]
+}
+
+export interface AuthConfigData {
+  inviteRegistrationEnabled: boolean
+  demoMode: boolean
+}
+
+export interface RegisterRequest {
+  email: string
+  password: string
+  displayName: string
+  inviteCode: string
+}
+
+export type InviteRole = 'OWNER' | 'ADMIN' | 'EDITOR' | 'VIEWER'
+
+export interface InviteView {
+  id: string
+  codeMask: string
+  spaceId: string
+  spaceName: string | null
+  role: InviteRole
+  maxUses: number
+  usedCount: number
+  expiresAt: string
+  createdBy: string
+  creatorEmail: string | null
+  creatorName: string | null
+  revoked: boolean
+  revokedAt: string | null
+  createdAt: string
+  status: 'ACTIVE' | 'EXPIRED' | 'EXHAUSTED' | 'REVOKED'
+}
+
+export interface InviteCreateRequest {
+  spaceId: string
+  role: InviteRole
+  maxUses: number
+  expiresInDays: number
+}
+
+export interface InviteCreateResult {
+  id: string
+  code: string
+  codeMask: string
+  spaceId: string
+  role: InviteRole
+  maxUses: number
+  expiresAt: string
+  createdAt: string
 }
 
 export interface WorkflowDefinitionDto {

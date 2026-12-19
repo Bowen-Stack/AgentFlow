@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { authApi } from '@/api'
 import { setSessionHooks } from '@/api/http'
-import type { MeData } from '@/types/api'
+import type { MeData, RegisterRequest } from '@/types/api'
 
 interface AuthState {
   accessToken: string | null
@@ -34,6 +34,13 @@ export const useAuthStore = defineStore('auth', {
     async login(email: string, password: string): Promise<void> {
       const data = await authApi.login(email, password)
       // 重新登录成功后恢复正常的 401 自动续期；失败时保持原状态不误清。
+      this.signedOut = false
+      this.accessToken = data.accessToken
+      await this.loadMe()
+    },
+    async register(body: RegisterRequest): Promise<void> {
+      const data = await authApi.register(body)
+      // 注册接口与登录一样签发 access token + refresh Cookie，成功后直接进入工作台。
       this.signedOut = false
       this.accessToken = data.accessToken
       await this.loadMe()
