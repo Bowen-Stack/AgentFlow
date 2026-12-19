@@ -96,6 +96,8 @@ class NodeRunner:
         variables_override: dict[str, Any] | None = None,
         outputs_override: dict[str, dict[str, Any]] | None = None,
         deadline_at: float | None = None,
+        subgraph_depth: int = 0,
+        subgraph_call_stack: tuple[str, ...] = (),
     ) -> None:
         """成功返回；最终失败抛 EngineError 交给调度器。
 
@@ -237,7 +239,14 @@ class NodeRunner:
                     idempotency_ledger=ledger,
                     resumed=resumed,
                 )
-                ctx.subgraph = SubgraphRunner(self, state, ctx, dsl)
+                ctx.subgraph = SubgraphRunner(
+                    self,
+                    state,
+                    ctx,
+                    dsl,
+                    depth=subgraph_depth,
+                    call_stack=subgraph_call_stack,
+                )
                 await emit(EventType.NODE_STARTED, {"attempt": attempt})
                 started = time.monotonic()
                 result: NodeResult | None = None
