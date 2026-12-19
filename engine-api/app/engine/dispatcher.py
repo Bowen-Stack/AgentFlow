@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import secrets
+import time
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -63,6 +64,10 @@ class Dispatcher:
         self._tasks: dict[uuid.UUID, asyncio.Task] = {}
         self._sweep_task: asyncio.Task | None = None
         self._gate_task: asyncio.Task | None = None
+        self._recovery_task: asyncio.Task | None = None
+        # executionId -> (due_monotonic, attempts_left)；启动恢复只做非阻塞扫描，
+        # 租约未过期的执行按到期时间挂起重试，绝不原地等待 TTL。
+        self._recovery_pending: dict[uuid.UUID, tuple[float, int]] = {}
         self._stopping = False  # 关停第一级：停止接收（submit / 扫描不再派发）
 
     async def submit(self, req: ExecuteRequest) -> dict[str, Any]:
@@ -385,15 +390,141 @@ class Dispatcher:
             return {"ok": True, "status": "CANCELLED"}
         return {"ok": True, "status": "CANCELLING"}
 
+    def start_recovery(self) -> None:
+        """启动后台恢复任务；不阻塞应用启动与健康检查。"""
+        if self._stopping:
+            return
+        if self._recovery_task is not None and not self._recovery_task.done():
+            return
+        self._recovery_task = asyncio.create_task(self._recovery_loop())
+
+    async def _recovery_loop(self) -> None:
+        try:
+            await self._recover_startup_once()
+            if self._recovery_pending:
+                await self._recovery_retry_loop()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("background recovery failed")
+
     async def recover_on_startup(self) -> None:
-        """扫描未达终态的执行并接管续跑。"""
+        """启动扫描：立即恢复租约已过期的执行，其余按租约到期时间安排重试。
+
+        兼容直接 await 的调用方：扫描本身不等待租约过期，需重试的执行交给
+        后台任务调度；main 通过 start_recovery() 让扫描也在后台进行。
+        """
+        await self._recover_startup_once()
+        if self._recovery_pending:
+            self._ensure_retry_task()
+
+    async def _recover_startup_once(self) -> None:
         try:
             open_ids = await self._store.open_executions()
         except Exception:
             logger.exception("recovery scan failed")
             return
+        if not open_ids:
+            return
+        expired: list[tuple[uuid.UUID, dict[str, Any]]] = []
+        leased: list[tuple[int, uuid.UUID]] = []
         for execution_id in open_ids:
-            await self._recover_one(execution_id, attempts=3)
+            try:
+                spec = await self._store.get_spec(execution_id)
+            except Exception:
+                logger.exception("recovery spec read failed for %s", execution_id)
+                continue
+            if spec is None:
+                logger.error("open execution %s has no spec; skipping", execution_id)
+                continue
+            if spec.get("preview") is True:
+                logger.info(
+                    "preview execution %s is not recoverable; forcing terminal", execution_id
+                )
+                await self.finalize_preview(execution_id)
+                continue
+            ttl_ms = await self._lease_ttl_ms(execution_id)
+            if ttl_ms <= 0:
+                expired.append((execution_id, spec))
+            else:
+                leased.append((ttl_ms, execution_id))
+        # 优先恢复租约已过期 / 无租约的执行。
+        for execution_id, spec in expired:
+            if self._stopping:
+                return
+            await self._recover_one(execution_id, attempts=3, spec=spec)
+        for ttl_ms, execution_id in sorted(leased):
+            if self._stopping:
+                return
+            logger.info(
+                "execution %s lease still held for %dms; deferring recovery",
+                execution_id,
+                ttl_ms,
+            )
+            self._schedule_recovery(execution_id, ttl_ms, attempts=3)
+
+    async def _recovery_retry_loop(self) -> None:
+        while not self._stopping and self._recovery_pending:
+            due_eid = min(self._recovery_pending, key=lambda key: self._recovery_pending[key][0])
+            due, _ = self._recovery_pending[due_eid]
+            wait_s = due - time.monotonic()
+            if wait_s > 0:
+                await asyncio.sleep(wait_s)
+            if self._stopping:
+                return
+            now = time.monotonic()
+            due_ids = [
+                eid
+                for eid, (when, _attempts) in list(self._recovery_pending.items())
+                if when <= now
+            ]
+            for execution_id in due_ids:
+                entry = self._recovery_pending.pop(execution_id, None)
+                if entry is None or self._stopping:
+                    continue
+                attempts = entry[1]
+                try:
+                    spec = await self._store.get_spec(execution_id)
+                except Exception:
+                    logger.exception("recovery spec read failed for %s", execution_id)
+                    continue
+                if spec is None:
+                    logger.error("open execution %s has no spec; skipping", execution_id)
+                    continue
+                if spec.get("preview") is True:
+                    await self.finalize_preview(execution_id)
+                    continue
+                await self._recover_one(execution_id, attempts=attempts, spec=spec)
+
+    async def _lease_ttl_ms(self, execution_id: uuid.UUID) -> int:
+        """租约剩余毫秒；无租约/已过期/查询失败均返回 0（立即可尝试恢复）。"""
+        try:
+            ttl = await asyncio.wait_for(
+                self._redis.pttl(f"af:lease:{execution_id}"),
+                timeout=min(self._settings.redis_socket_timeout_s, 2.0),
+            )
+            value = int(ttl)
+        except Exception:
+            return 0
+        return value if value > 0 else 0
+
+    def _schedule_recovery(self, execution_id: uuid.UUID, ttl_ms: int, *, attempts: int) -> None:
+        if self._stopping or attempts <= 0:
+            return
+        due = time.monotonic() + max(int(ttl_ms), 1) / 1000
+        existing = self._recovery_pending.get(execution_id)
+        if existing is not None:
+            due = min(due, existing[0])
+            attempts = max(attempts, existing[1])
+        self._recovery_pending[execution_id] = (due, attempts)
+        self._ensure_retry_task()
+
+    def _ensure_retry_task(self) -> None:
+        if self._stopping or not self._recovery_pending:
+            return
+        if self._recovery_task is not None and not self._recovery_task.done():
+            return
+        self._recovery_task = asyncio.create_task(self._recovery_retry_loop())
 
     async def finalize_preview(self, execution_id: uuid.UUID) -> None:
         """试跑无条件收口 —— 正常结束 / 超时 / 异常 / 恢复扫描都要走这里。
@@ -448,28 +579,44 @@ class Dispatcher:
         except Exception:
             logger.exception("failed to delete spec for preview %s", execution_id)
 
-    async def _recover_one(self, execution_id: uuid.UUID, *, attempts: int) -> None:
-        spec = await self._store.get_spec(execution_id)
+    async def _recover_one(
+        self,
+        execution_id: uuid.UUID,
+        *,
+        attempts: int = 1,
+        spec: dict[str, Any] | None = None,
+    ) -> str:
+        """尝试恢复一个执行；租约被占时返回 DEFERRED，绝不原地长睡眠。
+
+        只有还有下一次尝试（attempts > 1）时才按当前租约到期时间挂起重试；
+        最后一次尝试直接交给下一轮周期扫描。
+        """
+        if spec is None:
+            spec = await self._store.get_spec(execution_id)
         if spec is None:
             logger.error("open execution %s has no spec; skipping", execution_id)
-            return
+            return "MISSING"
         if spec.get("preview") is True:
             logger.info("preview execution %s is not recoverable; forcing terminal", execution_id)
             await self.finalize_preview(execution_id)
-            return
-        for i in range(attempts):
-            result = await self.submit(ExecuteRequest.model_validate(spec))
-            if "note" not in result:
-                logger.info(
-                    "recovered execution %s (resumed=%s)", execution_id, result.get("resumed")
-                )
-                return
-            # 租约可能尚未过期：等 TTL 后重试
-            await asyncio.sleep(self._settings.lease_ttl_ms / 1000 + 1)
-            if i == attempts - 1:
-                logger.warning(
-                    "execution %s still leased elsewhere; next sweep will retry", execution_id
-                )
+            return "PREVIEW"
+        result = await self.submit(ExecuteRequest.model_validate(spec))
+        if "note" not in result:
+            logger.info("recovered execution %s (resumed=%s)", execution_id, result.get("resumed"))
+            return "RECOVERED"
+        if attempts > 1 and not self._stopping:
+            ttl_ms = await self._lease_ttl_ms(execution_id)
+            self._schedule_recovery(
+                execution_id, ttl_ms if ttl_ms > 0 else 50, attempts=attempts - 1
+            )
+            logger.info(
+                "execution %s still leased elsewhere; retry scheduled in ~%dms",
+                execution_id,
+                ttl_ms,
+            )
+            return "DEFERRED"
+        logger.warning("execution %s still leased elsewhere; next sweep will retry", execution_id)
+        return "DEFERRED"
 
     async def resolve_gate(
         self,
@@ -702,14 +849,18 @@ class Dispatcher:
         # 兜底：即使某个任务超时未收口，也不把幽灵条目留给恢复扫描判断。
         self._tasks.clear()
 
-        # 第三级：停后台扫描
-        tasks = [t for t in (self._sweep_task, self._gate_task) if t is not None]
+        # 第三级：停后台扫描 / 后台恢复，不能留下悬挂任务
+        tasks = [
+            t for t in (self._sweep_task, self._gate_task, self._recovery_task) if t is not None
+        ]
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._sweep_task = None
         self._gate_task = None
+        self._recovery_task = None
+        self._recovery_pending.clear()
 
 
 def _gate_for(events: list[Any], node_key: str) -> dict[str, Any] | None:
