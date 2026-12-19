@@ -29,9 +29,9 @@ public class ExecutionSlotClaimer {
         this.executions = executions;
     }
 
-    /** 领取结果：INSERTED=新占坑成功；REPLAY=幂等命中；LIMIT_REACHED=并发已满。 */
+    /** 领取结果：INSERTED=新占坑；REPLAY=幂等命中；CONFLICT=同键不同参数；LIMIT_REACHED=并发已满。 */
     public enum Outcome {
-        INSERTED, REPLAY, LIMIT_REACHED
+        INSERTED, REPLAY, CONFLICT, LIMIT_REACHED
     }
 
     public record ClaimResult(Outcome outcome, WorkflowExecutionMapper.ExecutionRow row) {
@@ -46,6 +46,10 @@ public class ExecutionSlotClaimer {
         static ClaimResult limitReached() {
             return new ClaimResult(Outcome.LIMIT_REACHED, null);
         }
+
+        static ClaimResult conflict() {
+            return new ClaimResult(Outcome.CONFLICT, null);
+        }
     }
 
     /**
@@ -59,11 +63,13 @@ public class ExecutionSlotClaimer {
         // 1. 锁定义行：同一工作流的派发在此排队，锁持有到本方法提交。
         definitions.lockForUpdate(candidate.definitionId());
 
-        // 2. 锁内重查幂等：等锁期间同键请求可能已插入并提交，必须让位给原结果。
+        // 2. 锁内重查幂等：等锁期间同键请求可能已插入并提交，必须让位给原结果；
+        //    同键但请求参数摘要不同则是冲突（409），不能把旧结果当成本次请求的结果。
         var replayed = executions.findByIdempotency(
-                candidate.tenantId(), candidate.idempotencyKey());
+                candidate.tenantId(), candidate.definitionId(), candidate.idempotencyKey());
         if (replayed != null) {
-            return ClaimResult.replay(replayed);
+            return digestConflict(candidate, replayed)
+                    ? ClaimResult.conflict() : ClaimResult.replay(replayed);
         }
 
         // 3. 锁内 count：此刻同一 definition 的其它派发都在锁外等待，数字稳定。
@@ -72,14 +78,33 @@ public class ExecutionSlotClaimer {
             return ClaimResult.limitReached();
         }
 
-        // 4. 插入；唯一键 uq_we_tenant_idem 是并发同键的最后兜底。
+        // 4. 插入；唯一键 uq_we_tenant_def_idem（租户+工作流+幂等键）是并发同键的最后兜底。
         try {
             executions.insert(candidate);
         } catch (DuplicateKeyException e) {
             var existing = executions.findByIdempotency(
-                    candidate.tenantId(), candidate.idempotencyKey());
-            return ClaimResult.replay(existing);
+                    candidate.tenantId(), candidate.definitionId(), candidate.idempotencyKey());
+            if (existing == null) {
+                throw e;
+            }
+            return digestConflict(candidate, existing)
+                    ? ClaimResult.conflict() : ClaimResult.replay(existing);
         }
         return ClaimResult.inserted();
+    }
+
+    /**
+     * 迁移前的历史执行没有摘要（null），不能拿来判冲突，继续按幂等回放兼容；
+     * 只有双方都有摘要且不一致才是同键不同参数。
+     */
+    static boolean digestConflict(WorkflowExecutionMapper.ExecutionRow candidate,
+                                  WorkflowExecutionMapper.ExecutionRow existing) {
+        return digestConflict(existing, candidate.requestDigest());
+    }
+
+    static boolean digestConflict(WorkflowExecutionMapper.ExecutionRow existing,
+                                  String candidateDigest) {
+        return candidateDigest != null && existing != null && existing.requestDigest() != null
+                && !candidateDigest.equals(existing.requestDigest());
     }
 }

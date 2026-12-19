@@ -73,6 +73,11 @@ public interface AuditOutboxMapper {
     int markDead(@Param("id") String id, @Param("reason") String reason,
                  @Param("lastError") String lastError);
 
+    /** 本轮时间预算用尽：把尚未处理的已领取行退回 PENDING，下一轮立即可捞。 */
+    @Update("UPDATE audit_outbox SET status = 'PENDING', claimed_at = NULL,"
+            + " next_attempt_at = NOW(3) WHERE id = #{id} AND status = 'PROCESSING'")
+    int releaseClaim(@Param("id") String id);
+
     /** 人工重放：清掉退避与隔离标记，下一轮 relay 会重新捞到这一行。 */
     @Update("UPDATE audit_outbox SET status = 'PENDING', attempts = 0,"
             + " next_attempt_at = NOW(3), last_error = NULL, dead_at = NULL,"

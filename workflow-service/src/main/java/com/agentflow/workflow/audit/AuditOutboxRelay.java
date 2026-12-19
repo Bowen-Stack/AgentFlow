@@ -31,7 +31,10 @@ import org.springframework.stereotype.Component;
 public class AuditOutboxRelay {
 
     private static final Logger log = LoggerFactory.getLogger(AuditOutboxRelay.class);
-    private static final int BATCH = 200;
+    /** 单轮默认最多处理的 outbox 行数：积压时分多轮消化，避免一轮长时间占住调度线程。 */
+    private static final int DEFAULT_BATCH = 20;
+    /** 单轮默认最长耗时；超过后未处理的行退回 PENDING，下一轮继续。 */
+    private static final long DEFAULT_MAX_ROUND_MS = 2_000L;
 
     private final AuditOutboxMapper outbox;
     private final OutboxClaimer claimer;
@@ -40,6 +43,8 @@ public class AuditOutboxRelay {
     private static final int CLAIM_LEASE_SECONDS = 120;
     private final int degradeAfter;
     private final int deadAfter;
+    private final int batchSize;
+    private final long maxRoundDurationMs;
     private final ObjectMapper json = new ObjectMapper();
     /** 已送达 outbox 的保留天数：由配置注入，不再写死 7；单测默认 7。 */
     @Value("${agentflow.audit.purge-days:7}")
@@ -53,29 +58,51 @@ public class AuditOutboxRelay {
                             @Value("${agentflow.audit.degrade-after-attempts:3}")
                             int degradeAfter,
                             @Value("${agentflow.audit.dead-after-attempts:24}")
-                            int deadAfter) {
+                            int deadAfter,
+                            @Value("${agentflow.audit.relay-batch:20}") int batchSize,
+                            @Value("${agentflow.audit.relay-max-round-duration-ms:2000}")
+                            long maxRoundDurationMs) {
         this.outbox = outbox;
         this.claimer = claimer;
         this.delivery = delivery;
         this.degradeAfter = Math.max(1, degradeAfter);
         // 至少给降级通道几次机会，不能刚降级就隔离
         this.deadAfter = Math.max(this.degradeAfter + 1, deadAfter);
+        this.batchSize = Math.max(1, batchSize);
+        this.maxRoundDurationMs = Math.max(1L, maxRoundDurationMs);
+    }
+
+    /** 兼容既有构造（Spring 之外）：使用默认批次与时间预算。 */
+    public AuditOutboxRelay(AuditOutboxMapper outbox, OutboxClaimer claimer,
+                            AuditDelivery delivery, int degradeAfter, int deadAfter) {
+        this(outbox, claimer, delivery, degradeAfter, deadAfter, DEFAULT_BATCH,
+                DEFAULT_MAX_ROUND_MS);
     }
 
     /** 测试构造：claimer 直接包同一次 mapper，无 Spring 代理需求。 */
     AuditOutboxRelay(AuditOutboxMapper outbox, AuditDelivery delivery,
                      int degradeAfter, int deadAfter) {
-        this(outbox, new OutboxClaimer(outbox), delivery, degradeAfter, deadAfter);
+        this(outbox, new OutboxClaimer(outbox), delivery, degradeAfter, deadAfter,
+                DEFAULT_BATCH, DEFAULT_MAX_ROUND_MS);
     }
 
-    @Scheduled(fixedDelayString = "${agentflow.audit.relay-interval-ms:2000}",
+    /** 测试构造：可调批次与单轮耗时上限。 */
+    AuditOutboxRelay(AuditOutboxMapper outbox, AuditDelivery delivery,
+                     int degradeAfter, int deadAfter, int batchSize,
+                     long maxRoundDurationMs) {
+        this(outbox, new OutboxClaimer(outbox), delivery, degradeAfter, deadAfter,
+                batchSize, maxRoundDurationMs);
+    }
+
+    @Scheduled(scheduler = "auditTaskScheduler",
+            fixedDelayString = "${agentflow.audit.relay-interval-ms:2000}",
             initialDelayString = "${agentflow.audit.relay-initial-delay-ms:4000}")
     public void relay() {
         List<AuditOutboxMapper.OutboxRow> rows;
         try {
             // 短事务领取：FOR UPDATE SKIP LOCKED + claim 成 PROCESSING 后提交，
             // 本批行由当前副本独占；网络投递在事务外完成，不拉长事务。
-            rows = claimer.claim(BATCH);
+            rows = claimer.claim(batchSize);
             // 崩溃残留的 PROCESSING 超过租约后回收，避免永久卡在领取态。
             outbox.reclaimExpired(CLAIM_LEASE_SECONDS);
         } catch (RuntimeException e) {
@@ -86,7 +113,18 @@ public class AuditOutboxRelay {
         int sent = 0;
         int retried = 0;
         int dead = 0;
-        for (AuditOutboxMapper.OutboxRow row : rows) {
+        long startedNanos = System.nanoTime();
+        int limit = Math.min(rows.size(), batchSize);
+        for (int index = 0; index < limit; index++) {
+            if (index > 0 && elapsedMs(startedNanos) >= maxRoundDurationMs) {
+                // 时间预算用尽：本轮不再发起新的网络投递，把未处理行退回 PENDING。
+                for (int rest = index; rest < rows.size(); rest++) {
+                    safeRelease(rows.get(rest).id());
+                }
+                log.debug("audit relay round budget exhausted after {} rows", index);
+                break;
+            }
+            AuditOutboxMapper.OutboxRow row = rows.get(index);
             AuditMessage msg;
             try {
                 msg = json.readValue(row.messageJson(), AuditMessage.class);
@@ -134,10 +172,25 @@ public class AuditOutboxRelay {
             log.debug("audit relay sent={} retried={} isolated={} sink={}", sent, retried,
                     dead, delivery.primary().name());
         }
-        if (rows.size() >= BATCH) {
-            log.warn("audit outbox backlog: scanned a full batch ({}), pending={}", BATCH,
+        for (int rest = limit; rest < rows.size(); rest++) {
+            safeRelease(rows.get(rest).id());
+        }
+        if (rows.size() >= batchSize) {
+            log.warn("audit outbox backlog: scanned a full batch ({}), pending={}", batchSize,
                     safePending());
         }
+    }
+
+    private void safeRelease(String id) {
+        try {
+            outbox.releaseClaim(id);
+        } catch (RuntimeException e) {
+            log.debug("audit outbox release failed id={}: {}", id, e.toString());
+        }
+    }
+
+    private static long elapsedMs(long startedNanos) {
+        return (System.nanoTime() - startedNanos) / 1_000_000L;
     }
 
     /**
@@ -146,7 +199,8 @@ public class AuditOutboxRelay {
      * <p>DEAD 非空或最老 PENDING 超过 10 分钟时升到 WARN——只靠人主动打开管理端
      * 水位页，等于没有告警。
      */
-    @Scheduled(fixedDelayString = "${agentflow.audit.report-interval-ms:300000}",
+    @Scheduled(scheduler = "auditTaskScheduler",
+            fixedDelayString = "${agentflow.audit.report-interval-ms:300000}",
             initialDelayString = "${agentflow.audit.report-initial-delay-ms:60000}")
     public void report() {
         try {
@@ -170,7 +224,8 @@ public class AuditOutboxRelay {
     }
 
     /** 已投递行定期清理：outbox 只是投递队列，审计本体在 audit_event。DEAD 行不清理。 */
-    @Scheduled(cron = "${agentflow.audit.purge-cron:0 30 4 * * *}")
+    @Scheduled(scheduler = "auditTaskScheduler",
+            cron = "${agentflow.audit.purge-cron:0 30 4 * * *}")
     public void purge() {
         int days = Math.max(1, purgeDays);
         int total = 0;

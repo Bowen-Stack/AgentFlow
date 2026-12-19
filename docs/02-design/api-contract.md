@@ -23,10 +23,10 @@
 | POST | `/executions/{id}/cancel` | 取消 | EDITOR+ |
 | POST | `/executions/{id}/gates/{nodeKey}/resolve` | 审批 approve/reject（P3） | 审批人 |
 | GET | `/executions` | 列表（状态/时间/触发人筛选） | 租户成员 |
-| CRUD | `/connectors` | 连接器增删改查（列表对成员可见，写操作 ADMIN+） | ADMIN+ |
+| CRUD | `/connectors` | 连接器增删改查（列表对成员可见，敏感请求头与认证配置字段不返回，写操作 ADMIN+） | ADMIN+ |
 | PUT | `/connectors/{id}/authorize` | 保存凭据密文（API_KEY/BASIC/OAUTH2 client_secret） | ADMIN+ |
 | POST | `/connectors/{id}/oauth/authorize-url` `/oauth/callback` | OAuth2 授权码流程（state 防伪 10 分钟） | ADMIN+ |
-| POST | `/connectors/{id}/models/probe` `/connectors/{id}/mcp/tools` `/mcp/resources` `/mcp/prompts` | 模型清单 / MCP 工具·资源·提示清单探测（服务端解密凭据后出网） | 租户成员 |
+| POST | `/connectors/{id}/models/probe` `/connectors/{id}/mcp/tools` `/mcp/resources` `/mcp/prompts` | 模型清单 / MCP 工具·资源·提示清单探测（服务端解密凭据后出网） | EDITOR+ |
 | GET/POST | `/internal/connectors` `/internal/connectors/{id}/invoke` | 引擎侧目录与调用（X-Internal-Token） | 服务间 |
 | GET | `/admin/usage` `/admin/audit` | 复用 DocQA 管理端 | 平台 ADMIN |
 

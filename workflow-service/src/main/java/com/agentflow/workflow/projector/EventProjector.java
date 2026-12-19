@@ -46,6 +46,10 @@ public class EventProjector {
     private final ProjectorWriter writer;
     private final LeaderLease lease;
     private final int pageSize;
+    /** 单轮最多读取的页数：事件积压时给调度线程一个确定的上界，下一轮继续追。 */
+    private final int maxBatchesPerPoll;
+    /** 单轮最长耗时（毫秒）：与页数上限共同防止投影独占调度线程。 */
+    private final long maxPollDurationMs;
     /** 非空时把投影范围下推到指定 space；空（默认）为系统级全局投影。 */
     private final String spaceId;
     /** 投影可观测性：事件积压延迟（秒）与是否疑似仍有积压（整页命中）。 */
@@ -61,11 +65,17 @@ public class EventProjector {
                           LeaderLease lease,
                           @Value("${agentflow.engine.poll-interval-ms:500}") int pollIntervalMs,
                           @Value("${agentflow.projector.space-id:}") String spaceId,
-                          MeterRegistry meters) {
+                          MeterRegistry meters,
+                          @Value("${agentflow.engine.projector-max-batches:10}")
+                          int maxBatchesPerPoll,
+                          @Value("${agentflow.engine.projector-max-duration-ms:5000}")
+                          long maxPollDurationMs) {
         this.engine = engine;
         this.writer = writer;
         this.lease = lease;
         this.pageSize = 500;
+        this.maxBatchesPerPoll = Math.max(1, maxBatchesPerPoll);
+        this.maxPollDurationMs = Math.max(1L, maxPollDurationMs);
         this.spaceId = spaceId;
         String tag = spaceId == null || spaceId.isBlank() ? "global" : spaceId;
         this.projectedEvents = Counter.builder("af_projector_projected_events_total")
@@ -92,7 +102,14 @@ public class EventProjector {
         this(engine, writer, lease, pollIntervalMs, spaceId, new SimpleMeterRegistry());
     }
 
-    @Scheduled(fixedDelayString = "${agentflow.engine.poll-interval-ms:500}",
+    /** 测试构造：默认单轮上限。 */
+    EventProjector(EngineGatewayClient engine, ProjectorWriter writer, LeaderLease lease,
+                   int pollIntervalMs, String spaceId, MeterRegistry meters) {
+        this(engine, writer, lease, pollIntervalMs, spaceId, meters, 10, 5_000);
+    }
+
+    @Scheduled(scheduler = "projectorTaskScheduler",
+            fixedDelayString = "${agentflow.engine.poll-interval-ms:500}",
             initialDelay = 3000)
     public void poll() {
         // 定时任务没有入站请求，MDC 里没有 traceId：不主动建一个的话，本轮的
@@ -120,7 +137,16 @@ public class EventProjector {
         }
         try {
             long cursor = writer.currentCursor();
+            long startedNanos = System.nanoTime();
+            int batches = 0;
             while (true) {
+                if (batches >= maxBatchesPerPoll
+                        || (batches > 0 && elapsedMs(startedNanos) >= maxPollDurationMs)) {
+                    backlogSuspected.set(1);
+                    log.debug("projector poll cap reached: batches={} elapsedMs={}",
+                            batches, elapsedMs(startedNanos));
+                    return;
+                }
                 EngineGatewayClient.EventsPage page;
                 try {
                     page = engine.tailEvents(cursor, pageSize, spaceId);
@@ -137,6 +163,7 @@ public class EventProjector {
                     return;
                 }
                 long next = writer.writeBatch(page.events());
+                batches++;
                 if (next <= cursor) {
                     // 游标未前进（重复页/写入幂等命中）：立即退出，避免死循环空转
                     log.warn("projector cursor did not advance at seq={}, stop this round", cursor);
@@ -156,6 +183,10 @@ public class EventProjector {
             pollErrors.increment();
             log.error("projector poll failed", e);
         }
+    }
+
+    private static long elapsedMs(long startedNanos) {
+        return (System.nanoTime() - startedNanos) / 1_000_000L;
     }
 
     /** 最新已处理事件的时间与当前时间的差（秒）；解析失败时保持上一次值。 */

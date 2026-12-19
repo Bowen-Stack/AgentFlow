@@ -126,10 +126,13 @@ public class WorkflowService {
                 "WORKFLOW_ARCHIVED", Map.of("definitionId", id)));
     }
 
+    @Transactional
     public void delete(TenantInfo tenant, String id) {
         requireRole(tenant, "ADMIN", null);
         load(tenant, id);
         definitions.softDelete(id, tenant.tenantId());
+        // 同一事务里停用全部触发器：公开 webhook / 定时扫描不能继续触发已删除的工作流。
+        definitions.disableTriggers(id, tenant.tenantId());
         audit.publish(AuditMessage.of(tenant.tenantId(), null, tenant.userId(),
                 "WORKFLOW_DELETED", Map.of("definitionId", id)));
     }

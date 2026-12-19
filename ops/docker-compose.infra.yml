@@ -120,10 +120,13 @@ services:
       - "127.0.0.1:10909:10909"
     environment:
       NAMESRV_ADDR: rocketmq-namesrv:9876
+    # brokerIP1 默认 127.0.0.1：宿主机直连（dev 模式）通过端口映射可达。
+    # 全容器模式在 app.yml 覆盖层把 AF_MQ_BROKER_IP1 设为 compose 服务名，让同网络
+    # 内的 Java/Python 服务拿到可解析的 broker 地址；不覆盖时行为与历史完全一致。
     command:
       - sh
       - -c
-      - "echo 'brokerIP1: 127.0.0.1' > /tmp/broker.conf && echo 'autoCreateTopicEnable: true' >> /tmp/broker.conf && sh mqbroker -n rocketmq-namesrv:9876 -c /tmp/broker.conf"
+      - "BROKER_IP=$${AF_MQ_BROKER_IP1:-127.0.0.1}; echo \"brokerIP1: $$BROKER_IP\" > /tmp/broker.conf && echo 'autoCreateTopicEnable: true' >> /tmp/broker.conf && sh mqbroker -n rocketmq-namesrv:9876 -c /tmp/broker.conf"
     volumes:
       - rmq-broker:/home/rocketmq/logs
     # 没有健康检查就没人等它：服务连上去才发现 broker 还在启动，

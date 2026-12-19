@@ -30,6 +30,8 @@ public enum ErrorCode {
     WF_STATE_001("WF-STATE-001", HttpStatus.CONFLICT, "state", "非法状态转移"),
     WF_CONCURRENCY_001("WF-CONCURRENCY-001", HttpStatus.TOO_MANY_REQUESTS, "concurrency",
             "并发执行已达上限"),
+    WF_IDEMPOTENCY_CONFLICT_001("WF-IDEMPOTENCY_CONFLICT-001", HttpStatus.CONFLICT,
+            "idempotency-conflict", "幂等键已用于不同的请求参数"),
     WF_BUDGET_001("WF-BUDGET-001", HttpStatus.TOO_MANY_REQUESTS, "budget-exceeded",
             "月度调用/额度已用尽，新的执行被拒绝"),
     WF_POLICY_CLAMPED_001("WF-POLICY_CLAMPED-001", HttpStatus.OK, "policy-clamped", "policy 被下调至租户上限"),

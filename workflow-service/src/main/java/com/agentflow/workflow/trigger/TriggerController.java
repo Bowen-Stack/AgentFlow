@@ -24,11 +24,19 @@ public class TriggerController {
     }
 
     public record CreateRequest(String type, String cron, String misfirePolicy,
-                                Map<String, Object> variables) {
+                                Map<String, Object> variables, Boolean requireSignature) {
+        public CreateRequest(String type, String cron, String misfirePolicy,
+                             Map<String, Object> variables) {
+            this(type, cron, misfirePolicy, variables, null);
+        }
     }
 
     public record PatchRequest(Boolean enabled, String cron, String misfirePolicy,
-                               Map<String, Object> variables) {
+                               Map<String, Object> variables, Boolean requireSignature) {
+        public PatchRequest(Boolean enabled, String cron, String misfirePolicy,
+                            Map<String, Object> variables) {
+            this(enabled, cron, misfirePolicy, variables, null);
+        }
     }
 
     public record CronPreviewRequest(String cron, String timezone, Integer count) {
@@ -55,7 +63,8 @@ public class TriggerController {
         CreateRequest request = body == null
                 ? new CreateRequest("WEBHOOK", null, null, null) : body;
         return ApiResponse.ok(service.create(TenantContext.require(), id, request.type(),
-                request.cron(), request.misfirePolicy(), request.variables()));
+                request.cron(), request.misfirePolicy(), request.variables(),
+                request.requireSignature()));
     }
 
     @PatchMapping("/api/v1/triggers/{triggerId}")
@@ -63,7 +72,8 @@ public class TriggerController {
                                                          @Validated @RequestBody
                                                          PatchRequest body) {
         return ApiResponse.ok(service.patch(TenantContext.require(), triggerId, body.enabled(),
-                body.cron(), body.misfirePolicy(), body.variables()));
+                body.cron(), body.misfirePolicy(), body.variables(),
+                body.requireSignature()));
     }
 
     @PostMapping("/api/v1/triggers/{triggerId}/rotate")

@@ -7,6 +7,8 @@ import com.agentflow.workflow.workflow.WorkflowVersionMapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.util.concurrent.ThreadLocalRandom;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -21,6 +23,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class CanaryService {
 
+    private static final Logger log = LoggerFactory.getLogger(CanaryService.class);
     private static final String KEY_PREFIX = "af:canary:";
     private static final Duration TTL = Duration.ofDays(30);
 
@@ -97,7 +100,15 @@ public class CanaryService {
     }
 
     private Config read(String definitionId) {
-        String json = redis.opsForValue().get(KEY_PREFIX + definitionId);
+        String json;
+        try {
+            json = redis.opsForValue().get(KEY_PREFIX + definitionId);
+        } catch (RuntimeException e) {
+            // 灰度配置是可选路由层：Redis 不可用时回退到 current 版本，不能阻断派发。
+            log.warn("canary config unavailable, falling back to current version: {}",
+                    e.toString());
+            return null;
+        }
         if (json == null) {
             return null;
         }

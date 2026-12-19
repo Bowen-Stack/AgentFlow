@@ -131,6 +131,7 @@ CREATE TABLE workflow_execution (
   status          ENUM('PENDING','RUNNING','SUCCEEDED','FAILED','CANCELLED','TIMED_OUT')
                   NOT NULL DEFAULT 'PENDING',
   idempotency_key VARCHAR(128) NOT NULL,
+  request_digest  CHAR(64)     NULL,                     -- V027 请求参数 SHA-256 摘要
   trace_id        VARCHAR(64)  NOT NULL,
   token_budget    INT NULL,
   max_steps       INT NULL,
@@ -143,7 +144,7 @@ CREATE TABLE workflow_execution (
   created_at      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
-  UNIQUE KEY uq_we_tenant_idem (tenant_id, idempotency_key),
+  UNIQUE KEY uq_we_tenant_def_idem (tenant_id, definition_id, idempotency_key), -- V027 按工作流限定幂等键
   KEY idx_we_tenant_status (tenant_id, status, seq),
   KEY idx_we_def (definition_id, seq),
   KEY idx_we_trace (trace_id)

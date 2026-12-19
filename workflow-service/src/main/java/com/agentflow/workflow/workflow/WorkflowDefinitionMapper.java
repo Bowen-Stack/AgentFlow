@@ -75,6 +75,16 @@ public interface WorkflowDefinitionMapper {
             + " WHERE id = #{id} AND tenant_id = #{tenantId} AND deleted_at IS NULL")
     int softDelete(@Param("id") String id, @Param("tenantId") String tenantId);
 
+    /**
+     * 删除工作流时同步停用其外部触发器（AF3-20）。
+     * 放在本 mapper 而非注入 trigger 包的 mapper，避免 workflow ↔ trigger 包依赖成环；
+     * 调用方与 softDelete 处于同一事务。
+     */
+    @Update("UPDATE workflow_trigger SET enabled = 0"
+            + " WHERE definition_id = #{definitionId} AND tenant_id = #{tenantId}")
+    int disableTriggers(@Param("definitionId") String definitionId,
+                        @Param("tenantId") String tenantId);
+
     @Update("UPDATE workflow_definition"
             + " SET draft_dsl = #{draftDsl}, draft_checksum = #{checksum},"
             + " draft_updated_at = NOW(3)"
