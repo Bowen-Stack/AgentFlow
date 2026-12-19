@@ -353,6 +353,7 @@ export const triggerApi = {
       cron?: string
       misfirePolicy?: MisfirePolicy
       variables?: Record<string, unknown>
+      requireSignature?: boolean
     },
   ) => post<TriggerDto>(`/workflows/${definitionId}/triggers`, body),
   patch: (
@@ -362,6 +363,7 @@ export const triggerApi = {
       cron?: string
       misfirePolicy?: MisfirePolicy
       variables?: Record<string, unknown>
+      requireSignature?: boolean
     },
   ) => patch<TriggerDto>(`/triggers/${triggerId}`, body),
   rotate: (triggerId: string) => post<TriggerDto>(`/triggers/${triggerId}/rotate`),

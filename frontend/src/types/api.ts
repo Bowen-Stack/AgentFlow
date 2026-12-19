@@ -445,6 +445,8 @@ export interface TriggerDto {
   cron: string | null
   timezone: string
   enabled: boolean
+  /** 是否强制校验 X-AF-Signature；旧版后端不下发该字段，按默认开启处理。 */
+  requireSignature?: boolean
   /** 老数据可能缺失这个键（后端 `non_null` 序列化），回落到默认策略。 */
   misfirePolicy?: MisfirePolicy
   variables: Record<string, unknown>
