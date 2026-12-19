@@ -132,6 +132,20 @@ class WorkflowServiceTest {
     }
 
     @Test
+    void deleteDisablesTriggersInSameTransaction() throws Exception {
+        when(definitions.findByIdAndTenant("d1", "space-1")).thenReturn(defRow("d1", "{}"));
+        var admin = new TenantInfo("space-1", "admin-1", "ADMIN");
+
+        service.delete(admin, "d1");
+
+        verify(definitions).softDelete("d1", "space-1");
+        verify(definitions).disableTriggers("d1", "space-1");
+        var method = WorkflowService.class.getMethod("delete", TenantInfo.class, String.class);
+        assertTrue(method.isAnnotationPresent(
+                org.springframework.transaction.annotation.Transactional.class));
+    }
+
+    @Test
     void crossTenantDefinitionIs404() {
         when(definitions.findByIdAndTenant("d1", "space-1")).thenReturn(null);
         var ex = assertThrows(BusinessException.class,
