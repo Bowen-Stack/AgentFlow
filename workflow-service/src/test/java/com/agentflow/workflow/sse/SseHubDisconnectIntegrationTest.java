@@ -11,10 +11,12 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import org.apache.catalina.Context;
 import org.apache.catalina.Wrapper;
 import org.apache.catalina.startup.Tomcat;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.MapPropertySource;
@@ -34,6 +36,9 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 class SseHubDisconnectIntegrationTest {
 
     private static final String USER = "user-1";
+
+    @TempDir
+    Path tempDir;
 
     @Configuration
     @EnableWebMvc
@@ -76,9 +81,10 @@ class SseHubDisconnectIntegrationTest {
                         "agentflow.sse.heartbeat-interval-ms", "1000")));
         wac.register(Config.class);
         Tomcat tomcat = new Tomcat();
-        tomcat.setBaseDir(Files.createTempDirectory("sse-tc").toString());
+        tomcat.setBaseDir(Files.createDirectories(tempDir.resolve("base")).toString());
         tomcat.setPort(0);
-        Context ctx = tomcat.addContext("", Files.createTempDirectory("sse-web").toString());
+        Context ctx = tomcat.addContext("",
+                Files.createDirectories(tempDir.resolve("web")).toString());
         Wrapper wrapper = Tomcat.addServlet(ctx, "dispatcher", new DispatcherServlet(wac));
         wrapper.setAsyncSupported(true);
         wrapper.setLoadOnStartup(1);
