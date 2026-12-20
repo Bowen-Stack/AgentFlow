@@ -272,6 +272,26 @@
         },
         "type": "object"
       },
+      "ApiResponseListCleanupRow": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/CleanupRow"
+            },
+            "type": "array"
+          },
+          "msg": {
+            "type": "string"
+          },
+          "traceId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ApiResponseListDatasetRow": {
         "properties": {
           "code": {
@@ -711,6 +731,44 @@
           "ordinal": {
             "format": "int32",
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "CleanupRow": {
+        "properties": {
+          "attempts": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "documentId": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kbId": {
+            "type": "string"
+          },
+          "lastError": {
+            "type": "string"
+          },
+          "nextAttemptAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "tenantId": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -1961,6 +2019,9 @@
             },
             "type": "array"
           },
+          "requireSignature": {
+            "type": "boolean"
+          },
           "secret": {
             "type": "string"
           },
@@ -2384,6 +2445,7 @@
             "required": false,
             "schema": {
               "default": 100,
+              "format": "int32",
               "type": "integer"
             }
           }
@@ -2393,7 +2455,7 @@
             "content": {
               "*/*": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiResponseListMapStringObject"
+                  "$ref": "#/components/schemas/ApiResponseListCleanupRow"
                 }
               }
             },

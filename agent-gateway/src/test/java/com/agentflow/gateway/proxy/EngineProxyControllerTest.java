@@ -1,6 +1,8 @@
 package com.agentflow.gateway.proxy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import org.junit.jupiter.api.Test;
@@ -44,5 +46,13 @@ class EngineProxyControllerTest {
         assertEquals(1, out.get("X-Internal-Token").size());
         assertNull(out.getFirst("Content-Length"));
         assertNull(out.getFirst("Host"));
+    }
+
+    @Test
+    void connectTimeoutIsNotReadTimeout() {
+        assertFalse(EngineProxyController.isReadTimeout(
+                new java.net.SocketTimeoutException("Connect timed out")));
+        assertTrue(EngineProxyController.isReadTimeout(
+                new java.net.SocketTimeoutException("Read timed out")));
     }
 }

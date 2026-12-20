@@ -27,9 +27,9 @@ MAX_VERSION_SNAPSHOT_BYTES = 2 * 1024 * 1024
 
 class PolicyIn(CamelModel):
     # 负数/0 不再被静默归一为 1：边界不合法直接由请求校验返回 COM-VALIDATION-001。
-    token_budget: int | None = Field(None, ge=1, le=MAX_TOKEN_BUDGET)
-    max_steps: int | None = Field(None, ge=1, le=MAX_STEPS)
-    deadline_ms: int | None = Field(None, ge=1, le=MAX_DEADLINE_MS)
+    token_budget: int | None = Field(default=None, ge=1, le=MAX_TOKEN_BUDGET)
+    max_steps: int | None = Field(default=None, ge=1, le=MAX_STEPS)
+    deadline_ms: int | None = Field(default=None, ge=1, le=MAX_DEADLINE_MS)
 
 
 class ExecuteRequest(CamelModel):
@@ -47,7 +47,7 @@ class ExecuteRequest(CamelModel):
     initial_variables: dict[str, Any] = Field(default_factory=dict)
     policy: PolicyIn = PolicyIn()
     trace_id: str = Field(min_length=1, max_length=128)
-    execution_seed: str | None = Field(None, max_length=256)
+    execution_seed: str | None = Field(default=None, max_length=256)
     # 试跑与真实执行共用 dispatcher，但绝不能被崩溃恢复扫描当成
     # 「未跑完的业务执行」续跑（会重复调用模型、重复计费）。该标记随 spec
     # 一起持久化，恢复扫描据此直接强制落终态并清理，不派发任何节点。

@@ -163,4 +163,4 @@ echo "[postgres-restore] 恢复 ${dump_file} -> ${PGHOST}:${PGPORT}/${target_db}
 echo "[postgres-restore] 完成。扩展状态："
 "$PSQL_BIN" -X --dbname="$target_db" -v ON_ERROR_STOP=1 \
   -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector'"
-echo "[postgres-restore] 建议核对：SELECT count(*) FROM event_log; 以及 engine-api 启动迁移版本。"
+echo "[postgres-restore] 建议核对：SELECT count(*) FROM execution_event; 以及 engine-api 启动迁移版本。"

@@ -9,7 +9,7 @@
 | 执行记录 `workflow_execution` | `agentflow.retention.execution-days`（`AF_RETENTION_EXECUTION_DAYS`） | 90 天 | 仅归档**终态**（`SUCCEEDED/FAILED/CANCELLED/TIMED_OUT`）且 `created_at` 早于阈值的行：先写 `workflow_execution_archive`，再删在线行；`0` = 不清理 |
 | 节点索引 `node_execution` | 同上（随所属执行） | 90 天 | 归档到 `node_execution_archive` 后删除；每批 500（`AF_RETENTION_BATCH_SIZE`） |
 | 审计记录 `audit_event` | `agentflow.retention.audit-days`（`AF_RETENTION_AUDIT_DAYS`） | **0（永久保留）** | 保守策略：默认完全不清理；仅当显式设为正整数时尝试按 `occurred_at` 分批清理（见第 4 节） |
-| 引擎事件 `execution_event` | `agentflow.retention.event-days`（`AF_RETENTION_EVENT_DAYS`） | 90 天 | **由 engine-api 执行**（PG 侧已有 `V005__event_archive.sql`）；Java 只暴露配置，不跨库删除 |
+| 引擎事件 `execution_event` | `agentflow.retention.event-days`（`AF_RETENTION_EVENT_DAYS`） | 90 天 | **由 engine-api 执行**（PG 侧迁移 `V005__event_archive.sql` / `V006__event_overflow_and_vector_scope.sql`，后台任务间隔 `AF_RETENTION_SWEEP_INTERVAL_S` 默认 21600 秒）；Java 只暴露配置，不跨库删除 |
 | 节点输入输出（node I/O） | `agentflow.retention.node-io-days`（`AF_RETENTION_NODE_IO_DAYS`） | 90 天 | **由 engine-api 执行**；Java 侧不持有节点 I/O 原文 |
 
 其他配置：
@@ -51,4 +51,4 @@
 
 - 演练：先在测试库调用 `POST /api/v1/admin/retention/run`（或把 `AF_RETENTION_EXECUTION_DAYS` 临时设小），核对 `*_archive` 行数与在线表减少量一致、`workflow_execution` 中不再有被删 id、接口列表/统计不受异常影响。
 - 回滚：归档表数据可回灌到在线表（按列 `INSERT IGNORE INTO workflow_execution SELECT ... FROM workflow_execution_archive WHERE ...`）；清理任务本身无不可逆 DDL。
-- 引擎侧事件/节点 I/O 的保留与归档需按 engine-api 分支配置与文档执行；本服务不触碰 PG。
+- 引擎侧事件/节点 I/O/溢出事件/副作用账本由 engine-api 的 `RetentionWorker` 按 `AF_RETENTION_EVENT_DAYS` / `AF_RETENTION_NODE_IO_DAYS`（默认 90，0 = 不清理）定期归档到 `*_archive` 表，只处理已终态且超期的执行；Java 服务不触碰 PG。

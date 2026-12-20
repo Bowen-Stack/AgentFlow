@@ -378,12 +378,35 @@ const flowRef = ref<{ fitView?: (opts?: { padding?: number }) => Promise<boolean
  * 前几个节点，末尾的 end 被裁在视口外（看起来像“图坏了”）。等一帧再 fit：节点尺寸
  * 要等组件渲染完才量得到，早一拍 fit 会按 0 尺寸算，结果仍是歪的。
  */
+let fitPending = false
+let fitPendingTimer: ReturnType<typeof setTimeout> | null = null
+
 function fitViewSoon(): void {
+  fitPending = true
+  if (fitPendingTimer !== null) clearTimeout(fitPendingTimer)
+  // 只在一小段时间内接受 nodes-initialized 触发的补一次 fit：初次装载时节点尺寸要等
+  // 渲染后才量得到；但之后拖拽/新增节点也会再发 nodes-initialized，若无条件 fit 会把
+  // 用户刚拖到指定位置的节点重新居中移走。
+  fitPendingTimer = setTimeout(() => {
+    fitPending = false
+    fitPendingTimer = null
+  }, 400)
   void nextTick(() => {
     requestAnimationFrame(() => {
       void flowRef.value?.fitView?.({ padding: 0.15 })
     })
   })
+}
+
+/** 节点尺寸就绪事件：只在最近一次 fitViewSoon 请求的窗口内补一次 fit。 */
+function onNodesInitialized(): void {
+  if (!fitPending) return
+  fitPending = false
+  if (fitPendingTimer !== null) {
+    clearTimeout(fitPendingTimer)
+    fitPendingTimer = null
+  }
+  void flowRef.value?.fitView?.({ padding: 0.15 })
 }
 
 const dslForSource = computed<WorkflowDsl>(() => toDsl())
@@ -2102,6 +2125,10 @@ onBeforeUnmount(() => {
     clearTimeout(saveTimer)
     saveTimer = null
   }
+  if (fitPendingTimer !== null) {
+    clearTimeout(fitPendingTimer)
+    fitPendingTimer = null
+  }
   // 离开页面前尽量再落一次盘；失败时组件已卸载，无法再提示
   if (dirty.value) void saveNow()
 })
@@ -2441,7 +2468,7 @@ onBeforeUnmount(() => {
           :edges-updatable="canvasEditable"
           @init="onFlowInit"
           @move="onFlowMove"
-          @nodes-initialized="fitViewSoon"
+          @nodes-initialized="onNodesInitialized"
           @connect="onConnect"
           @edge-update="onEdgeUpdate"
           @node-click="onNodeClick"

@@ -377,8 +377,12 @@ public class KnowledgeService {
                     break;
                 }
             }
-            int next = Math.max(start + 1, end - CHUNK_OVERLAP);
-            start = next >= length ? length : next;
+            // 已切到文末就结束：end == length 时再按重叠回退会从只剩一小段的
+            // 尾部反复前移 1 个字符，短文档会切出几十段重复切片。
+            if (end >= length) {
+                break;
+            }
+            start = Math.max(start + 1, end - CHUNK_OVERLAP);
         }
         return chunks;
     }

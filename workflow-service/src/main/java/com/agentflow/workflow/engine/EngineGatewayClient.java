@@ -160,10 +160,17 @@ public class EngineGatewayClient {
     }
 
     /** 判断是否为「连接已建立但读取响应超时」——此时引擎可能已写入 ExecutionCreated 事件。 */
-    private static boolean isReadTimeout(ResourceAccessException e) {
+    static boolean isReadTimeout(ResourceAccessException e) {
         Throwable cause = e.getCause();
         while (cause != null) {
             if (cause instanceof java.net.SocketTimeoutException) {
+                // 连接阶段的超时（"Connect timed out"）请求还没发出，引擎不可能收到，
+                // 不能归入 DISPATCH_UNKNOWN；只有连接建立后的读超时才可能是「已收到」。
+                String message = cause.getMessage();
+                if (message != null
+                        && message.toLowerCase(java.util.Locale.ROOT).contains("connect")) {
+                    return false;
+                }
                 return true;
             }
             cause = cause.getCause();

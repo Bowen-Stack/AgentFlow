@@ -106,4 +106,36 @@ class SseHubTest {
         // 首次投递失败即从订阅表移除，后续不再尝试
         verify(emitter, times(1)).send(any(SseEmitter.SseEventBuilder.class));
     }
+
+    @Test
+    void failedHeartbeatReleasesUserQuota() throws Exception {
+        SseHub hub = new SseHub(1);
+        SseEmitter emitter = mock(SseEmitter.class);
+        doThrow(new IOException("client gone"))
+                .when(emitter).send(any(SseEmitter.SseEventBuilder.class));
+        var conn = hub.open("user-1", emitter);
+        conn.attach("exec-1");
+        assertEquals(1, hub.connectionsForUser("user-1"));
+
+        hub.heartbeat();
+
+        assertEquals(0, hub.connectionsForUser("user-1"));
+        // 配额已归还：同一用户可重新占位
+        assertDoesNotThrow(() -> hub.open("user-1", mock(SseEmitter.class)));
+    }
+
+    @Test
+    void failedDispatchReleasesUserQuota() throws Exception {
+        SseHub hub = new SseHub(1);
+        SseEmitter emitter = mock(SseEmitter.class);
+        doThrow(new IOException("client gone"))
+                .when(emitter).send(any(SseEmitter.SseEventBuilder.class));
+        var conn = hub.open("user-1", emitter);
+        conn.attach("exec-1");
+
+        hub.dispatch(payload("exec-1"));
+
+        assertEquals(0, hub.connectionsForUser("user-1"));
+        assertEquals(0, hub.activeConnections());
+    }
 }

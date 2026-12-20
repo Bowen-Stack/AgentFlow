@@ -1205,6 +1205,12 @@ export interface components {
             msg?: string;
             traceId?: string;
         };
+        ApiResponseListCleanupRow: {
+            code?: string;
+            data?: components["schemas"]["CleanupRow"][];
+            msg?: string;
+            traceId?: string;
+        };
         ApiResponseListDatasetRow: {
             code?: string;
             data?: components["schemas"]["DatasetRow"][];
@@ -1355,6 +1361,21 @@ export interface components {
             kbId?: string;
             /** Format: int32 */
             ordinal?: number;
+        };
+        CleanupRow: {
+            /** Format: int32 */
+            attempts?: number;
+            /** Format: date-time */
+            createdAt?: string;
+            documentId?: string;
+            id?: string;
+            kbId?: string;
+            lastError?: string;
+            /** Format: date-time */
+            nextAttemptAt?: string;
+            reason?: string;
+            status?: string;
+            tenantId?: string;
         };
         Config: {
             canaryVersionId?: string;
@@ -1792,6 +1813,7 @@ export interface components {
             misfirePolicy?: string;
             nextFireAt?: string;
             nextFireTimes?: string[];
+            requireSignature?: boolean;
             secret?: string;
             timezone?: string;
             token?: string;
@@ -2090,7 +2112,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "*/*": components["schemas"]["ApiResponseListMapStringObject"];
+                    "*/*": components["schemas"]["ApiResponseListCleanupRow"];
                 };
             };
         };

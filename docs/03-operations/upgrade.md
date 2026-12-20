@@ -251,7 +251,7 @@ Flyway validate 通过；validate 被 checksum 阻断时先完成一次确认过
 - [ ] 登录、创建工作流、发布、触发执行、审批、SSE 事件流抽查通过
 - [ ] `python scripts/check_migration_immutability.py` 通过（未修改已发布迁移）
 - [ ] 审计继续写入、事件投影延迟正常（`af_projector_lag_seconds` 不持续增长）
-- [ ] PostgreSQL 侧 `engine-api` 启动迁移正常，`event_log` 可追加
+- [ ] PostgreSQL 侧 `engine-api` 启动迁移正常，`execution_event` 可追加
 - [ ] 升级窗口内如有结构差异补偿，已把补偿 SQL/版本号记录到变更单
 
 ## 7. 常见问题

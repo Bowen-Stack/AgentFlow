@@ -68,7 +68,7 @@ public class AccountService {
                 userId));
         out.put("workflowVersions", jdbc.queryForList(
                 "SELECT v.id, v.definition_id AS definitionId, v.version_no AS versionNo,"
-                        + " v.dsl_json AS dslJson, v.checksum, v.created_at AS createdAt"
+                        + " v.dsl_json AS dslJson, v.dsl_checksum AS checksum, v.created_at AS createdAt"
                         + " FROM workflow_version v JOIN workflow_definition d"
                         + " ON d.id = v.definition_id WHERE v.created_by = ?"
                         + " ORDER BY v.created_at", userId));

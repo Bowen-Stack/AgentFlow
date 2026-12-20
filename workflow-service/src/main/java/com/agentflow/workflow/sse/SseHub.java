@@ -40,6 +40,8 @@ public class SseHub implements MessageListener {
 
     private final Map<String, CopyOnWriteArrayList<SseEmitter>> emitters =
             new ConcurrentHashMap<>();
+    /** emitter -> 连接句柄：剔除失效订阅者时一并释放每用户配额，避免配额泄漏。 */
+    private final Map<SseEmitter, Connection> connections = new ConcurrentHashMap<>();
     /** 每用户当前连接数（含补发中的占位连接）。 */
     private final Map<String, AtomicInteger> perUser = new ConcurrentHashMap<>();
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -59,6 +61,7 @@ public class SseHub implements MessageListener {
     public final class Connection {
         private final String userId;
         private final SseEmitter emitter;
+        private volatile String executionId;
         private volatile boolean registered;
         private volatile boolean closed;
 
@@ -72,19 +75,26 @@ public class SseHub implements MessageListener {
             if (closed) {
                 return;
             }
+            this.executionId = executionId;
             registered = true;
             emitters.computeIfAbsent(executionId, k -> new CopyOnWriteArrayList<>()).add(emitter);
-            emitter.onCompletion(() -> remove(executionId, emitter, userId, this));
-            emitter.onTimeout(() -> remove(executionId, emitter, userId, this));
-            emitter.onError(e -> remove(executionId, emitter, userId, this));
+            connections.put(emitter, this);
+            emitter.onCompletion(() -> remove(executionId, emitter));
+            emitter.onTimeout(() -> remove(executionId, emitter));
+            emitter.onError(e -> remove(executionId, emitter));
         }
 
-        /** 补发失败或取消时释放配额（幂等）。 */
+        /** 补发失败、取消或订阅者失效时释放配额（幂等）。 */
         public void close() {
             if (closed) {
                 return;
             }
             closed = true;
+            connections.remove(emitter, this);
+            String exec = executionId;
+            if (exec != null) {
+                removeFromList(exec, emitter);
+            }
             releaseUser(userId);
         }
 
@@ -158,12 +168,21 @@ public class SseHub implements MessageListener {
             try {
                 emitter.send(SseEmitter.event().name("engine-event").data(message));
             } catch (IOException | IllegalStateException e) {
-                list.remove(emitter);
+                // 剔除失效订阅者并释放其用户配额（只从 list 移除会让 perUser 永久泄漏）。
+                remove(executionId, emitter);
             }
         }
     }
 
     private void remove(String executionId, SseEmitter emitter) {
+        removeFromList(executionId, emitter);
+        Connection connection = connections.remove(emitter);
+        if (connection != null) {
+            connection.close();
+        }
+    }
+
+    private void removeFromList(String executionId, SseEmitter emitter) {
         var list = emitters.get(executionId);
         if (list != null) {
             list.remove(emitter);
@@ -171,11 +190,6 @@ public class SseHub implements MessageListener {
                 emitters.remove(executionId);
             }
         }
-    }
-
-    private void remove(String executionId, SseEmitter emitter, String userId, Connection connection) {
-        remove(executionId, emitter);
-        connection.close();
     }
 
     /** 心跳：15s 一次注释帧，防代理断连。 */
@@ -186,7 +200,8 @@ public class SseHub implements MessageListener {
                 try {
                     emitter.send(SseEmitter.event().comment("ka"));
                 } catch (IOException | IllegalStateException e) {
-                    list.remove(emitter);
+                    // 写失败说明客户端已断开：摘除并释放配额，否则该用户名下名额永不归还。
+                    remove(id, emitter);
                 }
             }
         });

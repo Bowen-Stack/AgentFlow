@@ -16,6 +16,17 @@ import org.springframework.web.client.RestClient;
 /** EngineGatewayClient 必须把 spaceId 下推到 /internal/events 的查询串。 */
 class EngineGatewayClientTest {
 
+
+    @Test
+    void connectTimeoutIsNotClassifiedAsReadTimeout() {
+        var connect = new org.springframework.web.client.ResourceAccessException(
+                "connect", new java.net.SocketTimeoutException("Connect timed out"));
+        var read = new org.springframework.web.client.ResourceAccessException(
+                "read", new java.net.SocketTimeoutException("Read timed out"));
+        assertFalse(EngineGatewayClient.isReadTimeout(connect));
+        assertTrue(EngineGatewayClient.isReadTimeout(read));
+    }
+
     @Test
     void eventsUriTemplatePushesSpaceIdOnlyWhenPresent() {
         assertEquals("/events?after_seq={a}&limit={l}&spaceId={s}",

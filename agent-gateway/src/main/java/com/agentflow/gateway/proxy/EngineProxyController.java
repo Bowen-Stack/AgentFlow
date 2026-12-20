@@ -6,6 +6,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.util.Locale;
 import java.util.Set;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -47,6 +48,7 @@ public class EngineProxyController {
     private final String engineToken;
     private final EngineCircuitBreaker circuitBreaker;
 
+    @Autowired
     public EngineProxyController(
             @Value("${agentflow.engine.base-url:http://127.0.0.1:8000}") String engineBase,
             @Value("${agentflow.engine.internal-token}") String engineToken,
@@ -141,10 +143,16 @@ public class EngineProxyController {
         }
     }
 
-    private static boolean isReadTimeout(Throwable error) {
+    static boolean isReadTimeout(Throwable error) {
         Throwable cause = error;
         while (cause != null) {
             if (cause instanceof java.net.SocketTimeoutException) {
+                // 连接阶段超时（"Connect timed out"）请求尚未发出，引擎不可能收到，
+                // 应返回统一的 502 服务不可用而不是「派发结果未知」。
+                String message = cause.getMessage();
+                if (message != null && message.toLowerCase(Locale.ROOT).contains("connect")) {
+                    return false;
+                }
                 return true;
             }
             cause = cause.getCause();

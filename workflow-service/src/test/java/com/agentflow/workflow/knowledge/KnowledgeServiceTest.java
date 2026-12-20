@@ -61,6 +61,14 @@ class KnowledgeServiceTest {
     }
 
     @Test
+    void shortDocumentProducesSingleChunkInsteadOfDuplicatedSuffixes() {
+        String text = "退款政策：七天内可申请全额退款，请在订单页提交申请。";
+        List<String> chunks = KnowledgeService.split(text);
+        assertEquals(1, chunks.size());
+        assertEquals(text, chunks.get(0));
+    }
+
+    @Test
     void tokenizeProducesChineseUnigramsBigramsAndAsciiWords() {
         List<String> terms = KnowledgeService.tokenize("退款 Refund2026");
         assertTrue(terms.contains("退"));

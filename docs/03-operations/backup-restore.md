@@ -9,7 +9,7 @@
 | 组件 | 数据性质 | 是否由本方案备份 | 说明 |
 |---|---|---|---|
 | MySQL `agentflow` | 控制面业务库：租户/用户、工作流定义与版本、执行索引/投影、连接器密文、审计 outbox 与审计事件、邀请码、预算账本 | **是**（`mysqldump` 逻辑备份） | 迁移历史表 `flyway_schema_history` 也在库内，随库恢复 |
-| PostgreSQL `agentflow_events` | 执行真相：`event_log`（追加写）、向量检索表（pgvector `vector` 扩展） | **是**（`pg_dump -Fc` 自定义格式） | 事件流是执行状态的唯一权威，优先级最高 |
+| PostgreSQL `agentflow_events` | 执行真相：`execution_event`（追加写，旧文档称 event_log）、向量检索表（pgvector `vector` 扩展） | **是**（`pg_dump -Fc` 自定义格式） | 事件流是执行状态的唯一权威，优先级最高 |
 | Redis | 租约、预算在途键、幂等键、nonce、限流计数、SSE 频道 | 否 | 运行期状态，设计上可由事件流/预算对账重建；不单独备份 |
 | RocketMQ | 审计/裁决消息中转 | 否 | 审计有 `audit_outbox` + 直写库降级与死信区，不依赖 MQ 持久化 |
 | 连接器主密钥 `AF_CRED_MASTER_KEY` | 环境变量/密钥管理系统 | 否 | 不在数据库内；**丢失将导致连接器密文凭据无法解密**，必须随密钥管理系统单独备份 |
@@ -160,8 +160,8 @@ DUMP=backups/postgres/agentflow_events-20260101T030000Z.dump
 
 ```sql
 SELECT extname, extversion FROM pg_extension WHERE extname = 'vector';
-SELECT count(*) FROM event_log;
-SELECT max(seq) FROM event_log;
+SELECT count(*) FROM execution_event;
+SELECT max(seq) FROM execution_event;
 ```
 
 `engine-api` 启动时会执行 `db/postgres/migration`（按文件校验和记录）；从旧备份恢复后
@@ -191,7 +191,7 @@ SELECT max(seq) FROM event_log;
    - 抽样核对 `tenant`、`workflow_definition`、`workflow_version`、`execution` 行数。
 3. **恢复 PostgreSQL 到临时库**：执行 5.2 的 `--target-db agentflow_events_restore_check`，预期：
    - 命令退出码 0，且 `SELECT extname FROM pg_extension WHERE extname='vector'` 有返回；
-   - `event_log` 行数与源库备份时点一致，`max(seq)` 连续（允许备份时间点之后的增量差异）；
+   - `execution_event` 行数与源库备份时点一致，`max(seq)` 连续（允许备份时间点之后的增量差异）；
    - `engine-api` 连接到临时库可启动（或至少启动期迁移检查通过）。
 4. **记录**：把执行时间、备份文件名、恢复耗时（RTO）、备份时点到恢复完成的间隔（RPO
    实测）、校验结果填进下表，并归档到运维记录。
@@ -205,7 +205,7 @@ SELECT max(seq) FROM event_log;
 | PostgreSQL 备份文件 / 大小 / 恢复耗时 | |
 | `flyway_schema_history` 最大版本 / 失败行数 | |
 | MySQL 关键表行数核对 | |
-| `event_log` 行数与 `max(seq)` | |
+| `execution_event` 行数与 `max(seq)` | |
 | pgvector 扩展版本 | |
 | 结论与问题 | |
 

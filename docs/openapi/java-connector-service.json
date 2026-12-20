@@ -65,12 +65,12 @@
           },
           "data": {
             "items": {
-              "type": "object"
+              "$ref": "#/components/schemas/SideEffectView"
             },
             "type": "array"
           },
-          "success": {
-            "type": "boolean"
+          "msg": {
+            "type": "string"
           },
           "traceId": {
             "type": "string"
@@ -527,9 +527,41 @@
             "type": "string"
           }
         },
-        "required": [
-          "idempotencyKey"
-        ],
+        "type": "object"
+      },
+      "SideEffectView": {
+        "properties": {
+          "connectorId": {
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "errorCode": {
+            "type": "string"
+          },
+          "idempotencyKey": {
+            "type": "string"
+          },
+          "leaseExpiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "tenantId": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "ToolItem": {
@@ -599,6 +631,7 @@
             "required": false,
             "schema": {
               "default": 100,
+              "format": "int32",
               "type": "integer"
             }
           }
@@ -630,8 +663,7 @@
                 "$ref": "#/components/schemas/SideEffectActionRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -660,8 +692,7 @@
                 "$ref": "#/components/schemas/SideEffectActionRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {

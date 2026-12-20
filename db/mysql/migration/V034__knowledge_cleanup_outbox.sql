@@ -3,7 +3,7 @@
 --
 -- 引擎侧（PostgreSQL knowledge_chunk_embedding）按 content hash 懒索引；旧行为只在下次
 -- 检索同一知识库时才对账，删除后原文与向量长期残留。现在删除时在同一事务里写一条
--- outbox，由后台 relay 调用引擎清理接口（POST /engine/internal/knowledge/cleanup），
+-- outbox，由后台 relay 调用引擎清理接口（POST /engine/internal/knowledge/vectors/delete），
 -- 失败按退避重试；管理员可查询与手动重试。
 CREATE TABLE IF NOT EXISTS knowledge_cleanup_outbox (
   id             CHAR(36)     NOT NULL,
