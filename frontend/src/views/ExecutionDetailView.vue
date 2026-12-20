@@ -2,8 +2,8 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { executionApi, workflowApi } from '@/api'
-import { openSse } from '@/api/sse'
-import type { SseSession } from '@/api/sse'
+import { isRealtimeConnectionLimitError, openSse } from '@/api/sse'
+import type { SseHttpError, SseSession } from '@/api/sse'
 import { useAuthStore } from '@/stores/auth'
 import { errorText } from '@/api/errors'
 import type { EngineEvent, ExecutionDetail, NodeExecutionDto, NodeIo } from '@/types/api'
@@ -23,6 +23,8 @@ const canCancel = computed(() => canEditRole(role.value))
 const retryBusy = ref(false)
 const actionNotice = ref<string | null>(null)
 const actionError = ref<string | null>(null)
+/** 每用户实时连接数超限：停止自动重连，给出明确提示与手动重试入口。 */
+const realtimeBlocked = ref<string | null>(null)
 
 /** 失败执行：可以在相同版本 / 入参下重试，或定位到失败节点调试。 */
 const isFailed = computed(() => {
@@ -415,9 +417,34 @@ function applyLiveEvent(e: EngineEvent): boolean {
 }
 
 /** 建立 SSE；断线或服务端正常结束都先拉 REST 追平，再带游标按退避重连（终态/卸载后停止）。 */
+function realtimeLimitText(error: SseHttpError): string {
+  const match = (error.detail ?? '').match(/max\s*(\d+)/i)
+  const limit = match ? `（每用户最多 ${match[1]} 条）` : ''
+  return `当前账号同时查看执行详情的实时连接数已达上限${limit}。`
+    + '请关闭其他正在查看执行详情的标签页或窗口，然后点击「重新连接」；本页已停止自动重连。'
+}
+
+async function retryRealtime(): Promise<void> {
+  realtimeBlocked.value = null
+  liveNote.value = ''
+  reconnectDelay = 1000
+  if (disposed || !detail.value) return
+  if (TERMINAL.has(detail.value.execution.status)) {
+    liveNote.value = '执行已结束'
+    return
+  }
+  await catchUpSeq()
+  if (disposed) return
+  if (TERMINAL.has(detail.value.execution.status)) {
+    liveNote.value = '执行已结束'
+    return
+  }
+  connectSse()
+}
+
 function scheduleReconnect(): void {
-  if (disposed || TERMINAL.has(detail.value?.execution.status ?? '')) {
-    if (!disposed && TERMINAL.has(detail.value?.execution.status ?? '')) {
+  if (disposed || realtimeBlocked.value || TERMINAL.has(detail.value?.execution.status ?? '')) {
+    if (!disposed && !realtimeBlocked.value && TERMINAL.has(detail.value?.execution.status ?? '')) {
       liveNote.value = '执行已结束'
     }
     return
@@ -440,7 +467,7 @@ function scheduleReconnect(): void {
 }
 
 function connectSse(): void {
-  if (disposed || TERMINAL.has(detail.value?.execution.status ?? '')) return
+  if (disposed || realtimeBlocked.value || TERMINAL.has(detail.value?.execution.status ?? '')) return
   if (sse) {
     sse.close()
     sse = null
@@ -463,13 +490,18 @@ function connectSse(): void {
         }
       }
     },
-    onError: () => {
+    onError: (err) => {
       sse?.close()
       sse = null
       if (disposed || TERMINAL.has(detail.value?.execution.status ?? '')) {
         if (!disposed && TERMINAL.has(detail.value?.execution.status ?? '')) {
           liveNote.value = '执行已结束'
         }
+        return
+      }
+      if (isRealtimeConnectionLimitError(err)) {
+        realtimeBlocked.value = realtimeLimitText(err)
+        stopRealtime('实时连接数已达上限')
         return
       }
       // 连接正常结束与网络错误同一路径：按 lastSeq 追平、退避重连
@@ -577,6 +609,20 @@ onUnmounted(() => {
       </button>
     </div>
 
+    <div
+      v-if="realtimeBlocked"
+      class="af-error-box"
+      style="margin: 8px 12px 0; display: flex; align-items: center; gap: 10px; flex-wrap: wrap"
+      role="alert"
+    >
+      <span><strong>实时连接数已达上限</strong> · {{ realtimeBlocked }}</span>
+      <button
+        class="af-btn af-btn--sm"
+        @click="retryRealtime"
+      >
+        重新连接
+      </button>
+    </div>
     <div
       v-if="actionError"
       class="af-error-box"

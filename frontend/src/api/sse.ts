@@ -20,6 +20,28 @@ export interface SseHandlers {
   onError?: (err: unknown) => void
 }
 
+/** SSE 建连返回非 2xx 时的错误：保留状态码与 ProblemDetail 里的 code/detail，调用方不必猜。 */
+export class SseHttpError extends Error {
+  readonly status: number
+  readonly code: string | null
+  readonly detail: string | null
+
+  constructor(status: number, code: string | null, detail: string | null) {
+    super(detail ? `SSE HTTP ${status}: ${detail}` : `SSE HTTP ${status}`)
+    this.name = 'SseHttpError'
+    this.status = status
+    this.code = code
+    this.detail = detail
+  }
+}
+
+/** 每用户实时连接数超限（workflow-service SseHub 返回 429 AGT-RATE-LIMIT-001）。 */
+export function isRealtimeConnectionLimitError(error: unknown): error is SseHttpError {
+  if (!(error instanceof SseHttpError)) return false
+  if (/realtime connections?/i.test(error.detail ?? '')) return true
+  return error.status === 429 && (error.code === 'AGT-RATE_LIMIT-001' || error.code === null)
+}
+
 export function openSse(
   url: string,
   options: { headers: Record<string, string> },
@@ -35,7 +57,27 @@ export function openSse(
         signal: controller.signal,
       })
       if (!resp.ok || !resp.body) {
-        handlers.onError?.(new Error(`SSE HTTP ${resp.status}`))
+        let code: string | null = null
+        let detail: string | null = null
+        try {
+          if (resp.ok === false && typeof resp.text === 'function') {
+            const rawText = (await resp.text()).trim()
+            if (rawText) {
+              try {
+                const body = JSON.parse(rawText) as Record<string, unknown>
+                code = typeof body.code === 'string' ? body.code : null
+                if (typeof body.detail === 'string') detail = body.detail
+                else if (typeof body.msg === 'string') detail = body.msg
+                else if (typeof body.message === 'string') detail = body.message
+              } catch {
+                detail = rawText.slice(0, 300)
+              }
+            }
+          }
+        } catch {
+          // 响应体不可读时仍按状态码报错
+        }
+        handlers.onError?.(new SseHttpError(resp.status, code, detail))
         return
       }
       reader = resp.body.getReader()

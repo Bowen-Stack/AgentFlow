@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import type * as ApiModule from '@/api'
+import type * as SseModule from '@/api/sse'
 import type { ExecutionDetail, ExecutionDto, NodeExecutionDto } from '@/types/api'
 import ExecutionDetailView from '@/views/ExecutionDetailView.vue'
 
@@ -32,13 +33,17 @@ vi.mock('@/api', async (importOriginal) => {
   }
 })
 
-vi.mock('@/api/sse', () => ({
-  openSse: vi.fn((url: string, _opts: unknown, h: typeof mocks.handlers) => {
-    mocks.handlers = h
-    mocks.urls.push(url)
-    return { close: vi.fn() }
-  }),
-}))
+vi.mock('@/api/sse', async (importOriginal) => {
+  const actual = await importOriginal<typeof SseModule>()
+  return {
+    ...actual,
+    openSse: vi.fn((url: string, _opts: unknown, h: typeof mocks.handlers) => {
+      mocks.handlers = h
+      mocks.urls.push(url)
+      return { close: vi.fn() }
+    }),
+  }
+})
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: { id: 'ce79f253-5d00-4ffa-b760-b6065223c685' }, fullPath: '/executions/ce79f253' }),
