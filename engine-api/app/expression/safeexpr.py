@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 from collections.abc import Mapping
 from typing import Any
@@ -17,7 +18,11 @@ from ..errors import ExpressionError
 
 
 def _json_get(obj: Any, path: str) -> Any:
-    """极简 JSONPath：$.a.b[0].c"""
+    """极简 JSONPath：$.a.b[0].c。
+
+    路径段以下划线开头（如 _data / __class__）一律拒绝：它们可能命中对象
+    内部属性而不是用户数据，不能通过 json_get 绕过属性访问限制。
+    """
     if not path.startswith("$"):
         raise ExpressionError(f"json_get path must start with '$': {path!r}")
     cur = obj
@@ -34,14 +39,23 @@ def _json_get(obj: Any, path: str) -> Any:
             if token:
                 parts.append(token)
                 token = ""
-            j = path.index("]", i)
-            parts.append(int(path[i + 1 : j]))
+            try:
+                j = path.index("]", i)
+            except ValueError as exc:
+                raise ExpressionError(f"json_get path is malformed: {path!r}") from exc
+            try:
+                parts.append(int(path[i + 1 : j]))
+            except ValueError as exc:
+                raise ExpressionError(f"json_get path is malformed: {path!r}") from exc
             i = j
         else:
             token += ch
         i += 1
     if token:
         parts.append(token)
+    for part in parts:
+        if isinstance(part, str) and part.startswith("_"):
+            raise ExpressionError(f"json_get path segment must not start with '_': {path!r}")
     try:
         for p in parts:
             cur = (
@@ -91,12 +105,16 @@ class _Scope:
         object.__setattr__(self, "_data", data)
 
     def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
         data = object.__getattribute__(self, "_data")
         if name in data:
             return wrap_context(data[name])
         raise AttributeError(name)
 
     def __getitem__(self, key: str) -> Any:
+        if isinstance(key, str) and key.startswith("_"):
+            raise KeyError(key)
         return wrap_context(self._data[key])
 
     def __contains__(self, key: str) -> bool:
@@ -135,7 +153,35 @@ def unwrap_value(value: Any) -> Any:
 _LITERAL_ALIASES: dict[str, Any] = {"true": True, "false": False, "null": None, "none": None}
 
 
+def _check_expression_ast(expression: str) -> None:
+    """显式 AST 守卫：禁止双下划线属性与以下划线开头的下标路径段。
+
+    simpleeval 自身也拦下划线属性，但这里不依赖第三方库的默认策略，且把
+    「下标访问以 _ 开头的键」一并拦下（_Scope/普通 dict 都可能暴露内部键）。
+    """
+    try:
+        tree = ast.parse(expression, mode="eval")
+    except SyntaxError as exc:
+        raise ExpressionError(f"expression {expression!r} rejected: {exc.msg}") from exc
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
+            raise ExpressionError(
+                f"expression {expression!r} rejected: attribute {node.attr!r} is not allowed"
+            )
+        if (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.slice, ast.Constant)
+            and isinstance(node.slice.value, str)
+            and node.slice.value.startswith("_")
+        ):
+            raise ExpressionError(
+                f"expression {expression!r} rejected: path segment "
+                f"{node.slice.value!r} is not allowed"
+            )
+
+
 def evaluate(expression: str, names: dict[str, Any]) -> Any:
+    _check_expression_ast(expression)
     scoped = {k: wrap_context(v) for k, v in names.items()}
     # `true` / `false` / `null` 是 Jinja 与 JSON 共有的写法。simpleeval 默认只认 Python 的
     # True / False / None，用户按 JSON 习惯写 `vars.urgent == true` 会拿到 EXPR-EVAL-001。

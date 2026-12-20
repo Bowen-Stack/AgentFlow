@@ -20,7 +20,12 @@ import httpx
 from ...governance.tokenmeter import estimate_tokens
 from ...observability.trace import new_traceparent
 from ..base import CommandResult
-from .openai_compatible import build_chat_payload, extract_text, int_or
+from .openai_compatible import (
+    build_chat_payload,
+    extract_text,
+    int_or,
+    validate_output_schema,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -207,6 +212,10 @@ class ConnectorLlmProvider:
                 parsed = json.loads(text)
             except ValueError as exc:
                 return self._failure("LLM-RESPONSE-001", False, started, f"invalid json: {exc}")
+            # 与直连模型路径一致：结构化输出必须按 outputSchema 校验，失败按永久错误。
+            schema_failure = validate_output_schema(parsed, output_schema)
+            if schema_failure is not None:
+                return self._failure(schema_failure[0], False, started, schema_failure[1])
 
         usage_raw = data.get("usage") if isinstance(data.get("usage"), dict) else {}
         fallback_prompt = estimate_tokens(prompt + (system or ""))

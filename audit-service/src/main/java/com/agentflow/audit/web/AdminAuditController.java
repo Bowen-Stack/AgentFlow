@@ -2,12 +2,14 @@ package com.agentflow.audit.web;
 
 import com.agentflow.audit.repo.AuditEventMapper;
 import com.agentflow.common.api.ApiResponse;
+import com.agentflow.common.cache.RedisCircuitGuard;
 import com.agentflow.common.api.PageResult;
 import com.agentflow.common.health.DependencyHealth;
 import com.agentflow.common.health.HealthController;
 import com.agentflow.common.health.HealthProbe;
 import com.agentflow.common.security.JwtService;
 import com.agentflow.common.web.GlobalExceptionHandler;
+import com.agentflow.common.web.JsonBodyLimitFilter;
 import com.agentflow.common.web.TraceIdFilter;
 import java.util.List;
 import javax.sql.DataSource;
@@ -52,6 +54,17 @@ public class AdminAuditController {
 
 @Configuration
 class AuditWebConfiguration {
+
+    AuditWebConfiguration(
+            @Value("${agentflow.redis-circuit.cooldown-ms:5000}") long redisCooldownMs) {
+        RedisCircuitGuard.configure(redisCooldownMs);
+    }
+
+    @Bean
+    JsonBodyLimitFilter jsonBodyLimitFilter(
+            @Value("${agentflow.http.max-json-body-bytes:1048576}") int maxBytes) {
+        return new JsonBodyLimitFilter(maxBytes);
+    }
 
     @Bean
     JwtService jwtService(@Value("${agentflow.jwt.secret}") String secret) {

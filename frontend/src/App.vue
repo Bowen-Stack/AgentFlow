@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import AccountSettingsDialog from '@/components/account/AccountSettingsDialog.vue'
 
 const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
 
 const isLogin = computed(() => route.name === 'login')
+const accountOpen = ref(false)
 
 interface ModuleTab {
   label: string
@@ -71,6 +73,13 @@ async function logout() {
       >{{ auth.user?.email }}</span>
       <button
         class="af-btn af-btn--sm"
+        title="导出我的数据 / 注销账号"
+        @click="accountOpen = true"
+      >
+        账户
+      </button>
+      <button
+        class="af-btn af-btn--sm"
         @click="logout"
       >
         退出
@@ -110,6 +119,11 @@ async function logout() {
     >
       <router-view />
     </main>
+
+    <AccountSettingsDialog
+      v-if="accountOpen && !isLogin"
+      @close="accountOpen = false"
+    />
   </div>
 </template>
 

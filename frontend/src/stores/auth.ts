@@ -104,6 +104,15 @@ export const useAuthStore = defineStore('auth', {
         this.restored = true
       }
     },
+    /**
+     * 账号注销成功后的本地清理：服务端已吊销令牌并清 Cookie，
+     * 不再调用 /auth/logout（会变成 401），直接清空会话并阻止任何自动续期。
+     */
+    markAccountDeleted(): void {
+      this.$reset()
+      this.signedOut = true
+      this.restored = true
+    },
     setSpace(tenantId: string): void {
       this.currentSpaceId = tenantId
     },

@@ -1,5 +1,6 @@
 package com.agentflow.workflow.execution;
 
+import com.agentflow.common.billing.BillingPeriod;
 import com.agentflow.common.tenant.TenantContext.TenantInfo;
 import com.agentflow.workflow.workflow.WorkflowDefinitionMapper;
 import java.time.LocalDate;
@@ -36,6 +37,8 @@ public class UsageService {
     private final WorkflowExecutionMapper executions;
     private final NodeExecutionMapper nodes;
     private final BudgetLedgerMapper budgets;
+    /** 真实装配下按租户链累加；旧单测不注入时退回单租户 accrueByTenant。 */
+    private final BudgetService budgetService;
     private final WorkflowDefinitionMapper definitions;
     private final int monthlyCallLimit;
     private final long monthlyTokenLimit;
@@ -45,10 +48,21 @@ public class UsageService {
                         WorkflowDefinitionMapper definitions,
                         @Value("${agentflow.tenant.monthly-call-limit:10000}") int callLimit,
                         @Value("${agentflow.tenant.monthly-token-limit:50000}") long tokenLimit) {
+        this(previews, executions, nodes, budgets, definitions, callLimit, tokenLimit, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public UsageService(PreviewUsageMapper previews, WorkflowExecutionMapper executions,
+                        NodeExecutionMapper nodes, BudgetLedgerMapper budgets,
+                        WorkflowDefinitionMapper definitions,
+                        @Value("${agentflow.tenant.monthly-call-limit:10000}") int callLimit,
+                        @Value("${agentflow.tenant.monthly-token-limit:50000}") long tokenLimit,
+                        BudgetService budgetService) {
         this.previews = previews;
         this.executions = executions;
         this.nodes = nodes;
         this.budgets = budgets;
+        this.budgetService = budgetService;
         this.definitions = definitions;
         this.monthlyCallLimit = callLimit;
         this.monthlyTokenLimit = tokenLimit;
@@ -68,9 +82,15 @@ public class UsageService {
                 Math.max(record.nodeCount(), 0), Math.max(record.tokenUsed(), 0),
                 record.latencyMs()));
         if (record.tokenUsed() > 0 || record.nodeCount() > 0) {
-            budgets.accrueByTenant(tenantId, BudgetLedgerMapper.currentPeriod(),
-                    Math.max(record.nodeCount(), 0), Math.max(record.tokenUsed(), 0),
-                    monthlyCallLimit, monthlyTokenLimit);
+            int calls = Math.max(record.nodeCount(), 0);
+            int tokens = Math.max(record.tokenUsed(), 0);
+            String period = BudgetLedgerMapper.currentPeriod();
+            if (budgetService != null) {
+                budgetService.accrue(tenantId, period, calls, tokens);
+            } else {
+                budgets.accrueByTenant(tenantId, period, calls, tokens,
+                        monthlyCallLimit, monthlyTokenLimit);
+            }
         }
     }
 
@@ -82,7 +102,7 @@ public class UsageService {
     public Map<String, Object> summary(TenantInfo tenant, int days) {
         int window = Math.min(Math.max(days, 1), MAX_DAYS);
         String tenantId = tenant.tenantId();
-        LocalDate today = LocalDate.now();
+        LocalDate today = BillingPeriod.today();
         LocalDate first = today.minusDays(window - 1L);
         String from = first + " 00:00:00";
 
@@ -127,7 +147,9 @@ public class UsageService {
         // 账本里执行与试跑是一本账；把试跑的那一份单独切出来，进度条才能说清
         // 「这个月额度被谁吃掉了」。数字原样给出，不做夹取——账本与明细不一致时
         // 宁可让前端两个数字对不上，也不要悄悄改数把问题藏起来。
-        var previewMonth = previews.monthToDate(tenantId, period);
+        var previewMonth = previews.monthToDate(tenantId,
+                com.agentflow.common.billing.BillingPeriod.periodStart(period),
+                com.agentflow.common.billing.BillingPeriod.periodEndExclusive(period));
         long previewCalls = previewMonth == null ? 0 : previewMonth.calls();
         long previewTokens = previewMonth == null ? 0 : previewMonth.tokens();
         budget.put("previewCalls", previewCalls);

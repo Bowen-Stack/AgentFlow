@@ -1,5 +1,6 @@
 package com.agentflow.connector.service;
 
+import com.agentflow.common.cache.RedisCircuitGuard;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.Executors;
@@ -48,18 +49,29 @@ final class RedisCallCache {
     }
 
     String safeGet(String key) {
+        if (!RedisCircuitGuard.allow(redis)) {
+            return null;
+        }
         try {
-            return redis.opsForValue().get(key);
+            String value = redis.opsForValue().get(key);
+            RedisCircuitGuard.success(redis);
+            return value;
         } catch (Exception e) {
+            RedisCircuitGuard.failure(redis);
             log.warn("redis get failed, continue without idempotency cache: {}", e.toString());
             return null;
         }
     }
 
     void safeSet(String key, String value) {
+        if (!RedisCircuitGuard.allow(redis)) {
+            return;
+        }
         try {
             redis.opsForValue().set(key, value, CACHE_TTL);
+            RedisCircuitGuard.success(redis);
         } catch (Exception e) {
+            RedisCircuitGuard.failure(redis);
             log.warn("redis set failed: {}", e.toString());
         }
     }
@@ -69,10 +81,16 @@ final class RedisCallCache {
      * 因为幂等结果的权威去重仍在下游工具侧按 callId 完成；此处只消除本地并发双出网。
      */
     boolean acquireLock(String cacheKey, String token) {
+        if (!RedisCircuitGuard.allow(redis)) {
+            return true;
+        }
         try {
-            return Boolean.TRUE.equals(redis.opsForValue()
+            boolean acquired = Boolean.TRUE.equals(redis.opsForValue()
                     .setIfAbsent(cacheKey + ":lock", token, LOCK_TTL));
+            RedisCircuitGuard.success(redis);
+            return acquired;
         } catch (Exception e) {
+            RedisCircuitGuard.failure(redis);
             log.warn("redis lock unavailable, proceed without in-flight guard: {}", e.toString());
             return true;
         }
@@ -87,19 +105,29 @@ final class RedisCallCache {
 
     /** 仅当锁值仍是自己写入的 token 才删除，避免 TTL 过期后误删新持有者的锁。 */
     void releaseLock(String cacheKey, String token) {
+        if (!RedisCircuitGuard.allow(redis)) {
+            return;
+        }
         try {
             redis.execute(new DefaultRedisScript<>(RELEASE_LOCK_SCRIPT, Long.class),
                     List.of(cacheKey + ":lock"), token);
+            RedisCircuitGuard.success(redis);
         } catch (Exception e) {
+            RedisCircuitGuard.failure(redis);
             log.warn("redis lock release failed: {}", e.toString());
         }
     }
 
     private void renewLock(String cacheKey, String token) {
+        if (!RedisCircuitGuard.allow(redis)) {
+            return;
+        }
         try {
             redis.execute(new DefaultRedisScript<>(RENEW_LOCK_SCRIPT, Long.class),
                     List.of(cacheKey + ":lock"), token, String.valueOf(LOCK_TTL.toSeconds()));
+            RedisCircuitGuard.success(redis);
         } catch (Exception e) {
+            RedisCircuitGuard.failure(redis);
             log.warn("redis lock renew failed: {}", e.toString());
         }
     }

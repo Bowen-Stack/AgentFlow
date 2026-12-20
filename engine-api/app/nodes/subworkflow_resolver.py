@@ -11,11 +11,17 @@ from typing import Any, Protocol
 import httpx
 
 from ..errors import PermanentNodeError, TransientNodeError
+from ..observability.trace import new_traceparent
 
 
 class SubworkflowResolver(Protocol):
     async def resolve(
-        self, *, definition_id: str, space_id: str, version_id: str | None
+        self,
+        *,
+        definition_id: str,
+        space_id: str,
+        version_id: str | None,
+        trace_id: str = "",
     ) -> dict[str, Any]: ...
 
 
@@ -25,16 +31,26 @@ class GatewaySubworkflowResolver:
         self._headers = {"X-Internal-Token": internal_token}
 
     async def resolve(
-        self, *, definition_id: str, space_id: str, version_id: str | None
+        self,
+        *,
+        definition_id: str,
+        space_id: str,
+        version_id: str | None,
+        trace_id: str = "",
     ) -> dict[str, Any]:
         params: dict[str, str] = {"spaceId": space_id}
         if version_id is not None:
             params["versionId"] = version_id
+        headers = {
+            **self._headers,
+            "traceparent": new_traceparent(trace_id),
+            "X-Trace-Id": trace_id,
+        }
         try:
             resp = await self._client.get(
                 f"/internal/workflows/{definition_id}/dsl",
                 params=params,
-                headers=self._headers,
+                headers=headers,
             )
         except httpx.HTTPError as exc:
             # 网络瞬时故障（连接被拒/超时）应进入重试，而非判为永久失败。

@@ -73,3 +73,17 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON agentflow.leader_lease TO 'af_app'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON agentflow.invite_code TO 'af_app'@'%';
 
 FLUSH PRIVILEGES;
+
+-- V029 预算原子预占与租户独立限额
+GRANT SELECT, INSERT, UPDATE, DELETE ON agentflow.tenant_limit TO 'af_app'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON agentflow.budget_reservation TO 'af_app'@'%';
+
+-- V030 投影死信隔离
+GRANT SELECT, INSERT, UPDATE, DELETE ON agentflow.projector_dead_letter TO 'af_app'@'%';
+
+-- V033 执行/节点记录归档
+GRANT SELECT, INSERT, UPDATE, DELETE ON agentflow.workflow_execution_archive TO 'af_app'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON agentflow.node_execution_archive TO 'af_app'@'%';
+
+-- V034 知识库向量清理 outbox
+GRANT SELECT, INSERT, UPDATE, DELETE ON agentflow.knowledge_cleanup_outbox TO 'af_app'@'%';

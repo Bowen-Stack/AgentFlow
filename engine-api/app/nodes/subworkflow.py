@@ -7,6 +7,9 @@
 
 from __future__ import annotations
 
+import inspect
+from typing import Any
+
 from ..dsl.models import SubGraph, SubworkflowNode
 from ..errors import PermanentNodeError
 from ..expression.template import render_mapping
@@ -26,11 +29,17 @@ class SubworkflowExecutor:
                 "SUBGRAPH-RUNTIME-001", "subworkflow requires subgraph runtime"
             )
         cfg = node.config
-        dsl = await self._resolver.resolve(
-            definition_id=cfg.definition_id,
-            space_id=ctx.space_id,
-            version_id=cfg.version_id if cfg.version_policy == "FIXED" else None,
-        )
+        kwargs: dict[str, Any] = {
+            "definition_id": cfg.definition_id,
+            "space_id": ctx.space_id,
+            "version_id": cfg.version_id if cfg.version_policy == "FIXED" else None,
+        }
+        try:
+            if "trace_id" in inspect.signature(self._resolver.resolve).parameters:
+                kwargs["trace_id"] = ctx.trace_id
+        except (TypeError, ValueError):
+            pass
+        dsl = await self._resolver.resolve(**kwargs)
         tctx = ctx.template_context()
         inputs = render_mapping(cfg.input_mapping, tctx) if cfg.input_mapping else {}
 

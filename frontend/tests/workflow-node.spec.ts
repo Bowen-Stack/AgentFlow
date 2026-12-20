@@ -93,13 +93,48 @@ describe('节点卡片内联编辑', () => {
     expect(wrapper.emitted('expand')).toHaveLength(1)
   })
 
-  it('卡片上提供试跑入口，起止节点与循环不给', async () => {
+  it('卡片上提供试跑入口，不支持的节点禁用并说明原因', async () => {
     const wrapper = mountNode()
     const preview = wrapper.findAll('button').find((b) => b.text() === '试跑')
     await preview!.trigger('click')
     expect(wrapper.emitted('preview')).toHaveLength(1)
 
-    expect(mountNode({ nodeType: 'start' }).findAll('button').some((b) => b.text() === '试跑')).toBe(false)
-    expect(mountNode({ nodeType: 'loop' }).findAll('button').some((b) => b.text() === '试跑')).toBe(false)
+    for (const type of ['start', 'end', 'loop', 'parallel', 'human_gate']) {
+      const btn = mountNode({ nodeType: type }).findAll('button').find((b) => b.text() === '试跑')
+      expect(btn, type).toBeTruthy()
+      expect(btn!.attributes('disabled'), type).toBeDefined()
+      expect(btn!.attributes('title'), type).toBeTruthy()
+    }
+  })
+
+  it('画布传入的上游结构原因会禁用试跑并展示在提示里', () => {
+    const wrapper = mount(WorkflowNode, {
+      props: {
+        id: 'a',
+        data: { nodeType: 'llm', label: '问答', config: {} },
+        previewBlockReason: '上游包含循环节点，无法单独试跑；请用「运行」跑完整流程',
+      },
+      global: { stubs: { Handle: true } },
+    })
+    const btn = wrapper.findAll('button').find((b) => b.text() === '试跑')
+    expect(btn!.attributes('disabled')).toBeDefined()
+    expect(btn!.attributes('title')).toContain('上游包含循环节点')
+  })
+
+  it('有校验问题的节点显示错误标记与数量', () => {
+    const wrapper = mount(WorkflowNode, {
+      props: {
+        id: 'a',
+        data: { nodeType: 'llm', label: '问答', config: {} },
+        issueCount: 2,
+        issueTitle: '缺少分支标签\nllm 需要 model',
+      },
+      global: { stubs: { Handle: true } },
+    })
+    const badge = wrapper.find('.af-node__issue')
+    expect(badge.exists()).toBe(true)
+    expect(badge.text()).toContain('2')
+    expect(badge.attributes('title')).toContain('缺少分支标签')
+    expect(wrapper.find('.af-node').classes()).toContain('af-node--error')
   })
 })

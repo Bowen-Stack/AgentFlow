@@ -1,0 +1,27 @@
+# 在监控容器内代理 engine-api 的受保护指标端点：
+# Prometheus 抓取 engine-metrics-proxy:9101/metrics，nginx 在服务端注入
+# X-Internal-Token 后转发到 engine-api:8000/internal/metrics。
+# 由 nginx 官方镜像的 envsubst 机制从 /etc/nginx/templates/default.conf.template 渲染。
+server {
+    listen 9101;
+    server_name _;
+
+    location = /metrics {
+        proxy_pass http://${AF_ENGINE_METRICS_UPSTREAM}/internal/metrics;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Internal-Token "${AF_ENGINE_INTERNAL_TOKEN}";
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 10s;
+    }
+
+    location = /healthz {
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    location / {
+        return 404;
+    }
+}

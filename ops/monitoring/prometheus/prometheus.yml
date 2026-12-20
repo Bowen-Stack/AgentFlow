@@ -1,0 +1,73 @@
+# Prometheus 配置（全容器模式：与 AgentFlow 应用编排共享 agentflow_default 网络）。
+# 开发宿主机模式请改用 prometheus.dev-host.yml（见 ops/monitoring/README.md）。
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    cluster: agentflow
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['alertmanager:9093']
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # 四个 Java 服务通过 Spring Boot Actuator 暴露 Prometheus 指标。
+  # 容器模式下只有 agent-gateway / frontend 映射宿主机端口，Prometheus 通过共享内网
+  # 用 compose 服务名访问。agent-gateway 的 /actuator/prometheus 受 MetricsAccessFilter
+  # 保护：默认只允许内网 CIDR（AF_METRICS_ALLOWED_CIDRS，共享网络源地址在 RFC1918 内）
+  # 或平台 ADMIN Bearer JWT；若监控出口不在默认 CIDR，请把网段加入 AF_METRICS_ALLOWED_CIDRS，
+  # 或在下面 gateway job 配置：
+  #   authorization:
+  #     type: Bearer
+  #     credentials_file: /etc/prometheus/gateway-admin-token
+  # workflow/connector/audit 的 actuator 目前仅靠内网/不映射宿主机端口隔离，
+  # 不要把 /actuator/prometheus 暴露到公网。
+  - job_name: agentflow-gateway
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ['agent-gateway:8080']
+        labels:
+          service: agent-gateway
+          tier: java
+
+  - job_name: agentflow-workflow
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ['workflow-service:8084']
+        labels:
+          service: workflow-service
+          tier: java
+
+  - job_name: agentflow-connector
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ['connector-service:8085']
+        labels:
+          service: connector-service
+          tier: java
+
+  - job_name: agentflow-audit
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ['audit-service:8086']
+        labels:
+          service: audit-service
+          tier: java
+
+  # engine-api 的 /internal/metrics 受 X-Internal-Token 保护，由 engine-metrics-proxy
+  # （ops/monitoring/nginx/engine-metrics.conf.template）在服务端注入请求头后转发。
+  - job_name: agentflow-engine
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['engine-metrics-proxy:9101']
+        labels:
+          service: engine-api
+          tier: python

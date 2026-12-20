@@ -226,9 +226,11 @@ async def test_agent_memory_feeds_previous_turns_into_next_execution() -> None:
 
     messages = provider.calls[0]["messages"]
     assert [m["role"] for m in messages] == ["system", "user", "assistant", "user"]
-    assert messages[1]["content"] == "上一轮问题"
-    assert messages[2]["content"] == "上一轮回答"
-    assert messages[3]["content"] == "北京天气"
+    from app.governance.untrusted import wrap_untrusted
+
+    assert messages[1]["content"] == wrap_untrusted("上一轮问题", source="memory:user")
+    assert messages[2]["content"] == wrap_untrusted("上一轮回答", source="memory:assistant")
+    assert messages[3]["content"] == wrap_untrusted("北京天气", source="var:question")
 
 
 @pytest.mark.asyncio

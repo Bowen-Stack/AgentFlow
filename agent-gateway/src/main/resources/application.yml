@@ -9,6 +9,11 @@ spring:
   servlet:
     multipart:
       enabled: false
+  http:
+    client:
+      # 下游服务连接超时（AF3-31）：端口不可达时快速失败；读超时不在全局写死，
+      # 避免截断 120s 的试跑请求（试跑经 EngineProxyController 单独控制超时）。
+      connect-timeout: ${AF_HTTP_CLIENT_CONNECT_TIMEOUT:2s}
   # 路由列表整体定义在 application-dev/prod.yml：Spring Boot 对列表按源整体绑定，
   # base 只写 predicates、profile 只写 uri 会让 predicates 丢失（Predicate must not be null）。
   data:
@@ -31,9 +36,21 @@ agentflow:
       # /engine 上游熔断：连续失败达阈值即 OPEN，冷却后 HALF_OPEN 探测放行
       failure-threshold: ${AF_ENGINE_CB_FAILURE_THRESHOLD:5}
       cooldown-ms: ${AF_ENGINE_CB_COOLDOWN_MS:30000}
+    proxy:
+      # 普通代理调用短读超时（AF3-31）；试跑有 120s 执行时限，单独用长超时（AF-09）
+      read-timeout-ms: ${AF_ENGINE_PROXY_READ_TIMEOUT_MS:5000}
+      preview-read-timeout-ms: ${AF_ENGINE_PROXY_PREVIEW_READ_TIMEOUT_MS:130000}
   jwt:
     secret: ${AF_JWT_SECRET}
   internal-token: ${AF_INTERNAL_TOKEN}
+  redis-circuit:
+    cooldown-ms: ${AF_REDIS_CIRCUIT_COOLDOWN_MS:5000}
+  http:
+    max-json-body-bytes: ${AF_MAX_JSON_BODY_BYTES:1048576}
+  metrics:
+    # 监控指标端点默认不对外暴露，只允许内网或平台 ADMIN（AF-15）
+    expose-public: ${AF_METRICS_EXPOSE_PUBLIC:false}
+    allowed-cidrs: ${AF_METRICS_ALLOWED_CIDRS:127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7,fe80::/10}
   kill-switch:
     redis-key: af:kill-switch
     cache-ttl-ms: 30000

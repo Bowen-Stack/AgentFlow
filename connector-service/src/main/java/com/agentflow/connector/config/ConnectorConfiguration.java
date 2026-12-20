@@ -1,11 +1,14 @@
 package com.agentflow.connector.config;
 
+import com.agentflow.common.billing.BillingPeriod;
+import com.agentflow.common.cache.RedisCircuitGuard;
 import com.agentflow.common.health.DependencyHealth;
 import com.agentflow.common.health.HealthController;
 import com.agentflow.common.health.HealthProbe;
 import com.agentflow.common.health.RedisHealthProbe;
 import com.agentflow.common.security.JwtService;
 import com.agentflow.common.web.GlobalExceptionHandler;
+import com.agentflow.common.web.JsonBodyLimitFilter;
 import com.agentflow.common.web.TraceIdFilter;
 import com.agentflow.connector.crypto.CredentialCipher;
 import com.agentflow.connector.service.BoundedBodyReader;
@@ -21,6 +24,19 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 /** 连接器服务装配：JWT 验签、凭据密钥、沙箱策略、横切组件。 */
 @Configuration
 public class ConnectorConfiguration {
+
+    public ConnectorConfiguration(
+            @Value("${agentflow.billing.timezone:Asia/Shanghai}") String billingTimezone,
+            @Value("${agentflow.redis-circuit.cooldown-ms:5000}") long redisCooldownMs) {
+        BillingPeriod.configure(billingTimezone);
+        RedisCircuitGuard.configure(redisCooldownMs);
+    }
+
+    @Bean
+    public JsonBodyLimitFilter jsonBodyLimitFilter(
+            @Value("${agentflow.http.max-json-body-bytes:1048576}") int maxBytes) {
+        return new JsonBodyLimitFilter(maxBytes);
+    }
 
     @Bean
     public JwtService jwtService(@Value("${agentflow.jwt.secret}") String secret) {

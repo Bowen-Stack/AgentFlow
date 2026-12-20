@@ -132,9 +132,40 @@ onMounted(() => load())
             <td
               colspan="7"
               class="af-faint"
-              style="text-align: center; padding: 24px"
+              style="text-align: center; padding: 24px; line-height: 1.8"
             >
-              暂无执行
+              <template v-if="status">
+                当前筛选条件下没有执行记录。
+                <button
+                  class="af-btn af-btn--sm"
+                  style="margin-left: 8px"
+                  @click="status = ''; load()"
+                >
+                  查看全部执行
+                </button>
+              </template>
+              <template v-else-if="definitionId">
+                这条工作流还没有执行记录。回到画布点击「运行」发起第一次执行。
+                <router-link
+                  :to="{ name: 'editor', params: { id: definitionId } }"
+                  style="margin-left: 8px"
+                >
+                  <button class="af-btn af-btn--sm">
+                    打开画布
+                  </button>
+                </router-link>
+              </template>
+              <template v-else>
+                还没有执行记录。到「工作流」列表打开一个工作流，点击「运行」发起第一次执行。
+                <router-link
+                  :to="{ name: 'workflows' }"
+                  style="margin-left: 8px"
+                >
+                  <button class="af-btn af-btn--sm">
+                    去工作流列表
+                  </button>
+                </router-link>
+              </template>
             </td>
           </tr>
         </tbody>

@@ -47,9 +47,15 @@ final class TenantLimitResolver {
      */
     static List<ResolvedTenant> resolve(List<TenantMapper.TenantRow> tenants,
                                         Map<String, BudgetLedgerRow> ledger) {
+        // 整棵租户树只建一次索引（AF3-47）：旧实现在每个租户的 resolveOne 里重建 byId，
+        // 租户多时是 O(n^2)；层级解析只需要按 id 查父节点。
+        Map<String, TenantMapper.TenantRow> byId = new LinkedHashMap<>();
+        for (TenantMapper.TenantRow row : tenants) {
+            byId.put(row.id(), row);
+        }
         List<ResolvedTenant> out = new ArrayList<>(tenants.size());
         for (TenantMapper.TenantRow tenant : tenants) {
-            out.add(resolveOne(tenant, tenants, ledger));
+            out.add(resolveOne(tenant, byId, ledger));
         }
         return out;
     }
@@ -63,13 +69,8 @@ final class TenantLimitResolver {
     }
 
     private static ResolvedTenant resolveOne(TenantMapper.TenantRow tenant,
-                                             List<TenantMapper.TenantRow> tenants,
+                                             Map<String, TenantMapper.TenantRow> byId,
                                              Map<String, BudgetLedgerRow> ledger) {
-        Map<String, TenantMapper.TenantRow> byId = new LinkedHashMap<>();
-        for (TenantMapper.TenantRow row : tenants) {
-            byId.put(row.id(), row);
-        }
-
         BudgetLedgerRow own = ledger.get(tenant.id());
         int callsUsed = own == null ? 0 : own.callsUsed();
         long tokensUsed = own == null ? 0 : own.tokensUsed();

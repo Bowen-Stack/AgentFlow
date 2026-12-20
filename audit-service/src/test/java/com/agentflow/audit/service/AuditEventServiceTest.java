@@ -1,5 +1,6 @@
 package com.agentflow.audit.service;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -75,6 +76,34 @@ class AuditEventServiceTest {
         when(ops.setIfAbsent(anyString(), eq("1"), any(Duration.class))).thenReturn(true);
         when(mapper.insert(any())).thenThrow(new DuplicateKeyException("dup"));
         assertFalse(service.ingest(msg("e1")));
+    }
+
+    @Test
+    void occurredAtIsPersistedFromMessage() {
+        when(ops.get("af:audit:seen:e1")).thenReturn(null);
+        service.ingest(msg("e1"));
+
+        var captor = org.mockito.ArgumentCaptor.forClass(
+                AuditEventMapper.AuditRow.class);
+        verify(mapper).insert(captor.capture());
+        org.junit.jupiter.api.Assertions.assertNotNull(captor.getValue().occurredAt());
+        assertEquals(java.sql.Timestamp.from(java.time.Instant.parse("2026-11-16T00:00:00Z")),
+                captor.getValue().occurredAt(),
+                "occurred_at 必须是消息里的实际发生时间，而不是落库时间");
+    }
+
+    @Test
+    void redisFailureFallsBackToDatabasePrimaryKeyWithoutRetrying() {
+        when(ops.get(anyString())).thenThrow(new RuntimeException("redis down"));
+        when(mapper.insert(any())).thenThrow(new DuplicateKeyException("dup"));
+
+        // 缓存不可用 + DB 主键重复：必须识别为重复并返回 false，而不是抛错触发 broker 重投
+        assertFalse(service.ingest(msg("e1")));
+        verify(mapper).insert(any());
+        // 熔断已打开：再次消费不再触碰 Redis
+        org.mockito.Mockito.doReturn(1).when(mapper).insert(any());
+        assertTrue(service.ingest(msg("e2")));
+        verify(ops, org.mockito.Mockito.times(1)).get(anyString());
     }
 
     @Test

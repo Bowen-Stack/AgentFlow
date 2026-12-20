@@ -1,6 +1,6 @@
 # 本地验证记录（AgentFlow）
 
-> 最近更新：2026-12-18（GMT+8）
+> 最近更新：2026-12-20（GMT+8；第二轮修复更新前端测试与覆盖率）
 > 环境：Windows 11 / Python 3.13（`engine-api/.venv`）/ JDK 17 / Maven 3.9.16 / Node 22 / Docker 29.8.0
 
 本文件记录本机实际执行过的命令与结果，以及未执行项与常见故障排查。所有数字均为本机实测。
@@ -13,7 +13,9 @@
 | 引擎集成测试（真 PG / Redis） | `.venv/Scripts/python.exe -m pytest tests/integration -q -p no:cacheprovider --no-cov` | 20 passed（13.0s，testcontainers 自动拉起 pgvector 与 Redis） |
 | 归档脚本 dry-run（真 PG） | `.venv/Scripts/python.exe -m app.db.archive --months 6 --dsn <PG DSN>` | `{"mode":"dry-run","olderThanMonths":6,"batches":1,"executions":1,"events":2,"nodeIo":0}` |
 | Java 全量测试（5 模块） | `mvn -o test` | BUILD SUCCESS，472 tests，0 failures / 0 errors / 0 skipped（1m32s） |
-| 前端单元测试 | `cd frontend && npm run test` | 42 files / 346 tests passed（73.8s） |
+| 前端单元测试 | `cd frontend && npm run test` | 60 files / 503 tests passed |
+| 前端覆盖率 | `cd frontend && npm run test:coverage` | 行 75.39% / 语句 73.38% / 分支 71.54% / 函数 64.58%（V8；阈值 lines·statements 60% / branches 60% / functions 45%） |
+| 前端静态检查与构建 | `cd frontend && npm run typecheck && npm run lint && npm run build` | 通过（第二轮修复后复跑） |
 | 前端 E2E | `cd frontend && npx playwright test` | 3 passed（9.3s） |
 | Docker Compose 全栈 | `docker compose -f ops/docker-compose.infra.yml -f ops/docker-compose.app.yml up -d` | 11 个容器全部 healthy/started，exit 0，约 35–40 s |
 | Python 静态检查 | `cd engine-api && .venv/Scripts/python.exe -m ruff check app tests` | All checks passed |
@@ -40,7 +42,9 @@ cd ..
 mvn -o test                                                        # 472 tests，约 1.5 分钟
 
 cd frontend
-npm run test                                                       # 346 passed，约 75s
+npm run test                                                       # 503 passed
+npm run test:coverage                                              # 覆盖率阈值检查
+npm run typecheck && npm run lint && npm run build                 # 类型 / 规范 / 构建
 npx playwright test                                                # 3 passed，约 10s
 ```
 
@@ -63,4 +67,5 @@ Compose 全栈：`AF_IMAGE_TAG=0.6.3 docker compose -f ops/docker-compose.infra.
 
 - 未从源码重新 `docker compose build`（使用本机已有 0.6.0 镜像重打 tag 起栈）。
 - 未做 Compose 全栈之上的浏览器端到端数据流回归（Playwright 跑的是前端 + 本地 mock/独立后端）。
-- 未单独复跑前端 `vue-tsc` 类型检查（本轮未改前端）。
+- 第二轮修复后已在本分支复跑前端 `npm run typecheck`、`npm run lint`、`npm run test:coverage`、`npm run build`（全部通过）；未在本轮复跑引擎 / Java 测试（后端由其他修复分支负责）。
+- 未重新采集文档截图（截图仍为较早界面版本，已在 README 与 product-guide 中注明）。

@@ -43,10 +43,18 @@ public class KnowledgeService {
 
     private final KnowledgeMapper mapper;
     private final DocumentParser parser;
+    private final KnowledgeCleanupMapper cleanup;
 
     public KnowledgeService(KnowledgeMapper mapper, DocumentParser parser) {
+        this(mapper, parser, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public KnowledgeService(KnowledgeMapper mapper, DocumentParser parser,
+                            KnowledgeCleanupMapper cleanup) {
         this.mapper = mapper;
         this.parser = parser;
+        this.cleanup = cleanup;
     }
 
     // ---------- 知识库 ----------
@@ -71,6 +79,7 @@ public class KnowledgeService {
         mapper.deleteChunksByBase(id, tenant.tenantId());
         mapper.deleteDocumentsByBase(id, tenant.tenantId());
         mapper.softDeleteBase(id, tenant.tenantId());
+        enqueueCleanup(tenant.tenantId(), id, null, "BASE_DELETE");
     }
 
     // ---------- 文档 ----------
@@ -140,6 +149,14 @@ public class KnowledgeService {
         }
         mapper.deleteChunksByDocument(id, tenant.tenantId());
         mapper.softDeleteDocument(id, tenant.tenantId());
+        enqueueCleanup(tenant.tenantId(), row.kbId(), id, "DOCUMENT_DELETE");
+    }
+
+    /** 与删除同一事务写清理 outbox（AF3-16）：引擎侧向量由 relay 异步清理，失败自动重试。 */
+    private void enqueueCleanup(String tenantId, String kbId, String documentId, String reason) {
+        if (cleanup != null) {
+            cleanup.insert(UUID.randomUUID().toString(), tenantId, kbId, documentId, reason);
+        }
     }
 
     // ---------- 检索 ----------
@@ -233,16 +250,29 @@ public class KnowledgeService {
             return List.of();
         }
         Set<String> seen = new HashSet<>();
-        List<String> owned = new ArrayList<>();
+        List<String> requested = new ArrayList<>();
         for (String kbId : kbIds) {
             if (kbId == null || kbId.isBlank() || !seen.add(kbId)) {
                 continue;
             }
-            if (mapper.findBase(kbId, tenantId) != null) {
-                owned.add(kbId);
+            requested.add(kbId);
+        }
+        if (requested.isEmpty()) {
+            return List.of();
+        }
+        // AF3-47：一次 IN 查询复核全部 kbId 归属，不再对每个知识库单独 findBase。
+        List<String> owned = mapper.listOwnedBaseIds(tenantId, requested);
+        if (owned == null || owned.isEmpty()) {
+            return List.of();
+        }
+        Set<String> ownedSet = new HashSet<>(owned);
+        List<String> ordered = new ArrayList<>();
+        for (String kbId : requested) {
+            if (ownedSet.contains(kbId)) {
+                ordered.add(kbId);
             }
         }
-        return owned;
+        return ordered;
     }
 
     private KnowledgeMapper.BaseRow requireBase(String tenantId, String id) {
@@ -347,8 +377,12 @@ public class KnowledgeService {
                     break;
                 }
             }
-            int next = Math.max(start + 1, end - CHUNK_OVERLAP);
-            start = next >= length ? length : next;
+            // 已切到文末就结束：end == length 时再按重叠回退会从只剩一小段的
+            // 尾部反复前移 1 个字符，短文档会切出几十段重复切片。
+            if (end >= length) {
+                break;
+            }
+            start = Math.max(start + 1, end - CHUNK_OVERLAP);
         }
         return chunks;
     }

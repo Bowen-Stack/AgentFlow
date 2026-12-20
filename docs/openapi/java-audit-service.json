@@ -40,6 +40,10 @@
             "format": "int32",
             "type": "integer"
           },
+          "occurredAt": {
+            "format": "date-time",
+            "type": "string"
+          },
           "payloadJson": {
             "type": "string"
           },

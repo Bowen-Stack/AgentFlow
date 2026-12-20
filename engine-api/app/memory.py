@@ -15,6 +15,8 @@ import json
 import logging
 from typing import Any, Protocol
 
+from .governance.redact import safe_exception_summary
+
 logger = logging.getLogger(__name__)
 
 _ALLOWED_ROLES = frozenset({"user", "assistant"})
@@ -52,8 +54,8 @@ class RedisConversationMemory:
         key = _memory_key(self._prefix, session_key)
         try:
             raw_items = await self._redis.lrange(key, -max_messages, -1)
-        except Exception:  # 记忆是增强能力：读取失败降级为空历史
-            logger.warning("conversation memory load failed", exc_info=True)
+        except Exception as exc:  # 记忆是增强能力：读取失败降级为空历史
+            logger.warning("conversation memory load failed error=%s", safe_exception_summary(exc))
             return []
         out: list[dict[str, Any]] = []
         for raw in raw_items or []:
@@ -96,8 +98,10 @@ class RedisConversationMemory:
             pipe.ltrim(key, -max_messages, -1)
             pipe.expire(key, ttl_s or self._ttl_s)
             await pipe.execute()
-        except Exception:
-            logger.warning("conversation memory append failed", exc_info=True)
+        except Exception as exc:
+            logger.warning(
+                "conversation memory append failed error=%s", safe_exception_summary(exc)
+            )
 
 
 class InMemoryConversationMemory:

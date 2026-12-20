@@ -85,12 +85,29 @@ public interface EvalMapper {
             + " ORDER BY created_at LIMIT #{limit}")
     List<RunRow> runningRuns(@Param("limit") int limit);
 
+    /**
+     * 终态条件更新（AF3-22）：只允许把仍为 RUNNING 的运行收口，多副本/重复轮询不会把
+     * 已失败或已取消的运行覆盖成 SUCCEEDED。
+     */
     @Update("UPDATE eval_run SET status = #{status}, total = #{total}, passed = #{passed},"
             + " failed = #{failed}, error_message = #{errorMessage},"
-            + " finished_at = IF(#{status} = 'RUNNING', NULL, NOW(3)) WHERE id = #{id}")
+            + " finished_at = IF(#{status} = 'RUNNING', NULL, NOW(3))"
+            + " WHERE id = #{id} AND (status = 'RUNNING' OR #{status} = 'RUNNING')")
     int updateRunStats(@Param("id") String id, @Param("status") String status,
                        @Param("total") int total, @Param("passed") int passed,
                        @Param("failed") int failed, @Param("errorMessage") String errorMessage);
+
+    /** 超时/中断的运行：原子从 RUNNING 落为 FAILED（已终态的不会被覆盖）。 */
+    @Update("UPDATE eval_run SET status = 'FAILED', error_message = #{errorMessage},"
+            + " finished_at = NOW(3) WHERE id = #{id} AND status = 'RUNNING'")
+    int failRunIfRunning(@Param("id") String id, @Param("errorMessage") String errorMessage);
+
+    /** 超过时间仍未收口的运行候选（多副本下由选主者统一收口）。 */
+    @Select("SELECT " + RUN_COLUMNS + " FROM eval_run"
+            + " WHERE status = 'RUNNING' AND COALESCE(started_at, created_at) < #{cutoff}"
+            + " ORDER BY created_at LIMIT #{limit}")
+    List<RunRow> staleRunningRuns(@Param("cutoff") Timestamp cutoff,
+                                  @Param("limit") int limit);
 
     @Update("UPDATE eval_run SET passed = #{passed}, failed = #{failed} WHERE id = #{id}")
     int updateRunCounters(@Param("id") String id, @Param("passed") int passed,
@@ -131,6 +148,18 @@ public interface EvalMapper {
                      @Param("passed") Boolean passed, @Param("actualJson") String actualJson,
                      @Param("latencyMs") Integer latencyMs, @Param("tokenUsed") Integer tokenUsed,
                      @Param("errorMessage") String errorMessage);
+
+    /** 派发结果回填到已建好的结果占位行（占位行先落库，轮询不会看到「结果尚未出现」）。 */
+    @Update("UPDATE eval_case_result SET execution_id = #{executionId}, status = #{status},"
+            + " error_message = #{errorMessage} WHERE id = #{id} AND status = 'PENDING'")
+    int bindDispatch(@Param("id") String id, @Param("executionId") String executionId,
+                     @Param("status") String status, @Param("errorMessage") String errorMessage);
+
+    /** 运行超时：仍未拿到终态的用例结果一并落 ERROR。 */
+    @Update("UPDATE eval_case_result SET status = 'ERROR', passed = 0,"
+            + " error_message = #{errorMessage}"
+            + " WHERE run_id = #{runId} AND status IN ('PENDING', 'RUNNING')")
+    int failOpenResults(@Param("runId") String runId, @Param("errorMessage") String errorMessage);
 
     @Select("SELECT COUNT(*) AS total,"
             + " COALESCE(SUM(CASE WHEN passed = 1 THEN 1 ELSE 0 END), 0) AS passed,"
@@ -180,7 +209,7 @@ public interface EvalMapper {
     List<ExperimentRow> runningExperiments(@Param("limit") int limit);
 
     @Update("UPDATE ab_experiment SET status = #{status}, summary_json = #{summaryJson},"
-            + " finished_at = NOW(3) WHERE id = #{id}")
+            + " finished_at = NOW(3) WHERE id = #{id} AND status = 'RUNNING'")
     int finishExperiment(@Param("id") String id, @Param("status") String status,
                          @Param("summaryJson") String summaryJson);
 

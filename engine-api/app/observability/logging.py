@@ -6,6 +6,7 @@ import json
 import logging
 from datetime import UTC, datetime
 
+from ..governance.redact import safe_exc_info_summary
 from .trace import current_trace_id
 
 
@@ -27,7 +28,9 @@ class JsonFormatter(logging.Formatter):
             "message": record.getMessage(),
         }
         if record.exc_info:
-            payload["exc"] = self.formatException(record.exc_info)
+            # 日志红线：只保留异常类型与经过脱敏/截断的单行摘要，不落完整堆栈
+            # （堆栈与异常文本可能夹带用户输入 / 提示词片段）。
+            payload["exc"] = safe_exc_info_summary(record.exc_info)
         return json.dumps(payload, ensure_ascii=False)
 
 

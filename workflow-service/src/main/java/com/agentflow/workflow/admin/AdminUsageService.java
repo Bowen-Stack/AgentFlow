@@ -1,5 +1,6 @@
 package com.agentflow.workflow.admin;
 
+import com.agentflow.common.billing.BillingPeriod;
 import com.agentflow.common.error.BusinessException;
 import com.agentflow.common.error.ErrorCode;
 import com.agentflow.workflow.execution.BudgetLedgerMapper;
@@ -56,7 +57,9 @@ public class AdminUsageService {
         List<BudgetLedgerRow> ledger = budget.listByPeriod(p);
         Map<String, BudgetLedgerRow> byTenant = TenantLimitResolver.index(ledger);
         Map<String, PreviewUsageMapper.PreviewTenantMonthRow> previewByTenant = new LinkedHashMap<>();
-        for (var row : previews.monthByTenant(p)) {
+        for (var row : previews.monthByTenant(
+                com.agentflow.common.billing.BillingPeriod.periodStart(p),
+                com.agentflow.common.billing.BillingPeriod.periodEndExclusive(p))) {
             previewByTenant.put(row.tenantId(), row);
         }
         Map<String, long[]> execByTenant = executionStats(from);
@@ -326,7 +329,7 @@ public class AdminUsageService {
      */
     static String normalizePeriod(String period) {
         if (period == null || period.isBlank()) {
-            return YearMonth.now().toString();
+            return BillingPeriod.currentPeriod();
         }
         try {
             return YearMonth.parse(period.trim()).toString();

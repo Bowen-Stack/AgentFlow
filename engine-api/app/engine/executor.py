@@ -32,10 +32,18 @@ from ..errors import (
 from ..events.log import EventLog
 from ..events.store import EventStore
 from ..events.types import EventType
-from ..nodes.base import NodeContext, NodeResult, Policy
+from ..governance.redact import redact_text, safe_exception_summary
+from ..nodes.base import (
+    NodeContext,
+    NodeResult,
+    Policy,
+    charge_budget_quietly,
+    reconcile_budget,
+)
 from ..nodes.registry import NodeExecutor
 from ..nodes.subgraph import SubgraphRunner
 from ..observability.tracing import node_span
+from .replay import hydrate_events
 from .state import ExecutionState, deadline_at_monotonic
 
 logger = logging.getLogger(__name__)
@@ -130,11 +138,15 @@ class NodeRunner:
 
         # 崩溃恢复时从事件流折叠幂等账本（事件是唯一真相）。
         # 首次执行无需读取（账本为空），恢复时据此决定是否复用结果/硬停。
-        ledger = (
-            IdempotencyLedger.from_events(execution_id, await self._store.read_all(execution_id))
-            if resumed
-            else IdempotencyLedger()
-        )
+        if resumed:
+            # 溢出事件（如大结果 SideEffectCompleted）先回填再折叠账本，
+            # 否则恢复时会把已完成的大结果当成未完成意图而重复执行。
+            history = await hydrate_events(
+                self._store, execution_id, await self._store.read_all(execution_id)
+            )
+            ledger = IdempotencyLedger.from_events(execution_id, history)
+        else:
+            ledger = IdempotencyLedger()
         if start_attempt > max_attempts:
             logger.warning(
                 "node %s execution=%s resumed past retry budget (attempt=%s > %s); "
@@ -146,7 +158,13 @@ class NodeRunner:
             )
         last_attempt = max(max_attempts, start_attempt)
 
-        async def emit(event_type: str, payload: dict[str, Any], *, node_key: str | None = None):
+        async def emit(
+            event_type: str,
+            payload: dict[str, Any],
+            *,
+            node_key: str | None = None,
+            charge_tokens: int = 0,
+        ):
             if state.lease_lost:
                 raise LeaseLostError(str(execution_id))
             ev = await self._event_log.append(
@@ -163,6 +181,16 @@ class NodeRunner:
                 et = None
             if et in _SIDE_EFFECT_EVENTS:
                 ledger.apply_payload(et, payload)
+            if charge_tokens > 0:
+                # 未预占的实际用量（如 MCP sampling）在状态已计入 tokenUsed 之后、
+                # checkpoint 对账之前补记，避免 checkpoint 用事件汇总额把补记抹掉或重复。
+                await charge_budget_quietly(
+                    budget,
+                    execution_id,
+                    charge_tokens,
+                    node_key=node.key,
+                    generation=state.fencing_token,
+                )
             if state.events_since_checkpoint >= self._checkpoint_interval:
                 await self._event_log.append(
                     execution_id,
@@ -174,13 +202,15 @@ class NodeRunner:
                 # checkpoint 顺带对账 Redis 预占，避免长执行累计泄漏；
                 # 对账失败不能覆盖节点失败/取消等真实原因。
                 try:
-                    await budget.reconcile(execution_id, state.token_used)
+                    await reconcile_budget(
+                        budget, execution_id, state.token_used, generation=state.fencing_token
+                    )
                 except Exception as exc:
                     logger.warning(
-                        "budget reconcile failed execution=%s node=%s: %s",
+                        "budget reconcile failed execution=%s node=%s error=%s",
                         execution_id,
                         node.key,
-                        exc,
+                        safe_exception_summary(exc),
                     )
             return ev
 
@@ -238,6 +268,7 @@ class NodeRunner:
                     space_id=space_id,
                     idempotency_ledger=ledger,
                     resumed=resumed,
+                    fencing_token=state.fencing_token,
                 )
                 ctx.subgraph = SubgraphRunner(
                     self,
@@ -278,13 +309,18 @@ class NodeRunner:
                         apply=state.apply,
                     )
                     try:
-                        await budget.reconcile(execution_id, state.token_used)
+                        await reconcile_budget(
+                            budget,
+                            execution_id,
+                            state.token_used,
+                            generation=state.fencing_token,
+                        )
                     except Exception as exc:
                         logger.warning(
-                            "budget reconcile after gate failed execution=%s node=%s: %s",
+                            "budget reconcile after gate failed execution=%s node=%s error=%s",
                             execution_id,
                             node.key,
-                            exc,
+                            safe_exception_summary(exc),
                         )
                     raise
                 except TimeoutError:
@@ -300,8 +336,16 @@ class NodeRunner:
                 except Exception as exc:  # 未分类异常按永久失败处理，不盲目重试
                     if state.lease_lost:
                         raise LeaseLostError(str(execution_id)) from exc
-                    logger.exception("node %s crashed unexpectedly", node.key)
-                    error = PermanentNodeError("NODE-INTERNAL-001", str(exc)[:300])
+                    logger.error(
+                        "node %s crashed unexpectedly code=NODE-INTERNAL-001 error=%s",
+                        node.key,
+                        safe_exception_summary(exc),
+                    )
+                    # 持久化失败信息按模式化处理，不把可能含用户输入的异常文本落事件。
+                    error = PermanentNodeError(
+                        "NODE-INTERNAL-001",
+                        f"unexpected internal error ({type(exc).__name__})",
+                    )
 
                 if state.lease_lost:
                     raise LeaseLostError(str(execution_id))
@@ -314,15 +358,21 @@ class NodeRunner:
                     await self._store.put_node_io(
                         execution_id, node.key, "IN", result.input_snapshot or {}
                     )
+                    completed_payload: dict[str, Any] = {
+                        "attempt": attempt,
+                        "output": result.output,
+                        "outputDigest": digest_of(result.output),
+                        "tokenUsed": result.token_used,
+                        "latencyMs": latency_ms,
+                    }
+                    if result.sampling_token_used is not None:
+                        completed_payload["samplingTokenUsed"] = max(
+                            0, int(result.sampling_token_used)
+                        )
                     await emit(
                         EventType.NODE_COMPLETED,
-                        {
-                            "attempt": attempt,
-                            "output": result.output,
-                            "outputDigest": digest_of(result.output),
-                            "tokenUsed": result.token_used,
-                            "latencyMs": latency_ms,
-                        },
+                        completed_payload,
+                        charge_tokens=(result.token_used if result.unreserved_tokens else 0),
                     )
                     return
 
@@ -336,7 +386,7 @@ class NodeRunner:
                         "errorCode": error.code,
                         "class": "TRANSIENT" if error.transient else "PERMANENT",
                         "retryable": retry_left,
-                        "message": error.message[:500],
+                        "message": redact_text(error.message, limit=300),
                         "latencyMs": latency_ms,
                     },
                 )

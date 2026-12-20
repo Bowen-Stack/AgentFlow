@@ -36,4 +36,15 @@ public final class ConnectorDtos {
 
     public record IdSummary(String id, String name, String tenantId) {
     }
+
+    /** 管理端处置外部调用记录：幂等键可能含 / 与 #，放请求体而不是路径参数。 */
+    public record SideEffectActionRequest(String idempotencyKey) {
+    }
+
+    /** 管理端外部调用记录视图（AF3-19）。 */
+    public record SideEffectView(String idempotencyKey, String tenantId, String connectorId,
+                                 String operation, String status, String errorCode,
+                                 java.sql.Timestamp createdAt, java.sql.Timestamp updatedAt,
+                                 java.sql.Timestamp leaseExpiresAt) {
+    }
 }

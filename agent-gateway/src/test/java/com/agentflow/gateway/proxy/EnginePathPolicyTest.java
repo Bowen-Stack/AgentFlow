@@ -19,6 +19,7 @@ class EnginePathPolicyTest {
                 new String[]{"POST", "/engine/internal/dsl/validate"},
                 new String[]{"POST", "/engine/internal/executions"},
                 new String[]{"POST", "/engine/internal/nodes/preview"},
+                new String[]{"POST", "/engine/internal/knowledge/vectors/delete"},
                 new String[]{"GET", "/engine/internal/events"},
                 new String[]{"GET", "/engine/internal/executions/" + ID + "/events"},
                 new String[]{"GET", "/engine/internal/executions/" + ID + "/io/node_a"},

@@ -1,0 +1,9 @@
+# AgentFlow 计划备份 crontab 示例（与 systemd timer 二选一即可）。
+# 安装：复制到 /etc/cron.d/agentflow-backup（root:root 0644），或 crontab -e（去掉用户列）。
+# 先把仓库部署到 /opt/agentflow，并准备 /etc/agentflow/mysql-backup.env 与
+# /etc/agentflow/postgres-backup.env（均 chmod 600，示例见 ops/backup/examples/*.env.example）。
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+30 2 * * * root /bin/bash -c 'set -a; . /etc/agentflow/mysql-backup.env; set +a; exec /opt/agentflow/ops/backup/mysql-backup.sh' >> /var/log/agentflow-mysql-backup.log 2>&1
+0 3 * * * root /bin/bash -c 'set -a; . /etc/agentflow/postgres-backup.env; set +a; exec /opt/agentflow/ops/backup/postgres-backup.sh' >> /var/log/agentflow-postgres-backup.log 2>&1

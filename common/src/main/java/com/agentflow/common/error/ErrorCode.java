@@ -13,6 +13,8 @@ public enum ErrorCode {
     COM_NOT_FOUND_001("COM-NOT_FOUND-001", HttpStatus.NOT_FOUND, "not-found", "资源不存在"),
     COM_INTERNAL_001("COM-INTERNAL-001", HttpStatus.INTERNAL_SERVER_ERROR, "internal", "内部错误"),
     COM_CONFLICT_001("COM-CONFLICT-001", HttpStatus.CONFLICT, "conflict", "请求冲突"),
+    COM_PAYLOAD_001("COM-PAYLOAD-001", HttpStatus.PAYLOAD_TOO_LARGE, "payload-too-large",
+            "请求体过大"),
 
     USR_AUTH_001("USR-AUTH-001", HttpStatus.UNAUTHORIZED, "auth", "认证失败"),
     USR_TOKEN_001("USR-TOKEN-001", HttpStatus.UNAUTHORIZED, "token", "令牌无效或已过期"),

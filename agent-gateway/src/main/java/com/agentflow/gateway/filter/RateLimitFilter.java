@@ -1,5 +1,6 @@
 package com.agentflow.gateway.filter;
 
+import com.agentflow.common.cache.RedisCircuitGuard;
 import com.agentflow.common.error.ErrorCode;
 import com.agentflow.common.security.AuthenticatedUser;
 import com.agentflow.gateway.security.CurrentUserAttributeFilter;
@@ -98,10 +99,17 @@ public class RateLimitFilter extends OncePerRequestFilter {
         long keyTtlSeconds = windowSeconds * 2;
 
         long count;
+        if (!RedisCircuitGuard.allow(redis)) {
+            // 熔断窗口内不再等待 Redis 超时：沿用既有 fail-open 语义直接放行
+            chain.doFilter(request, response);
+            return;
+        }
         try {
             Long c = redis.execute(INCREMENT_SCRIPT, List.of(key), String.valueOf(keyTtlSeconds));
+            RedisCircuitGuard.success(redis);
             count = c == null ? 0L : c;
         } catch (RuntimeException e) {
+            RedisCircuitGuard.failure(redis);
             // 限流依赖 Redis：故障时放行优先于误伤正常请求，但必须留痕，
             // 否则表现为「限流静默失效」，只能等出事才发现。
             log.warn("rate limit unavailable, passing through: bucket={} subject={} reason={}",

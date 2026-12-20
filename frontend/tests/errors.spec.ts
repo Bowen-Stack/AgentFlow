@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '@/api/http'
-import { describeError, errorDebugInfo, errorText } from '@/api/errors'
+import { describeError, errorDebugInfo, errorText, fieldErrorLines } from '@/api/errors'
 
 function apiError(status: number, code: string | undefined, detail = 'x'): ApiError {
   return new ApiError({ status, title: 'T', detail, code, traceId: 'trace-1' } as never)
@@ -66,5 +66,37 @@ describe('错误文案映射', () => {
 
   it('普通异常不带 detail', () => {
     expect(describeError(new Error('boom')).detail).toBe(null)
+  })
+})
+
+
+describe('字段级校验错误', () => {
+  const err = new ApiError({
+    status: 422,
+    title: 'Unprocessable Entity',
+    detail: 'DSL validation failed',
+    code: 'DSL-VALIDATION-001',
+    traceId: 't-1',
+    errors: [
+      { field: 'gate', message: 'DSL-BRANCH-001: missing branch low' },
+      { field: '-', message: 'DSL-REF-001: vars.ghost 未声明' },
+    ],
+  } as never)
+
+  it('describeError 保留全部字段错误并合并到 detail', () => {
+    const d = describeError(err)
+    expect(d.fields).toHaveLength(2)
+    expect(d.detail).toContain('gate: DSL-BRANCH-001')
+    expect(d.detail).toContain('DSL-REF-001: vars.ghost 未声明')
+    expect(fieldErrorLines(d.fields)).toEqual([
+      'gate: DSL-BRANCH-001: missing branch low',
+      'DSL-REF-001: vars.ghost 未声明',
+    ])
+  })
+
+  it('errorText 不丢失任何一条字段错误', () => {
+    const text = errorText(err)
+    expect(text).toContain('gate: DSL-BRANCH-001: missing branch low')
+    expect(text).toContain('DSL-REF-001: vars.ghost 未声明')
   })
 })

@@ -16,6 +16,7 @@ if sys.platform == "win32":
 
 import redis.asyncio as aioredis
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 
 from . import __version__
@@ -24,6 +25,7 @@ from .api.problems import problem
 from .commands.providers.openai_compatible import OpenAICompatibleProvider
 from .config import Settings, get_settings
 from .db.migrate import run_migrations
+from .db.retention import RetentionWorker
 from .engine.dispatcher import Dispatcher
 from .errors import EngineError
 from .events.log import EventLog
@@ -90,6 +92,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         embedding_provider = OpenAIEmbeddingProvider.from_settings(settings)
         real_llm = build_llm_gateway(base_llm, settings, redis, embedding_provider)
         llm_providers = {real_llm.name: real_llm}
+        vector_store = KnowledgeVectorStore(store.pool)
         executors = build_executors(
             redis,
             llm_providers,
@@ -97,13 +100,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             connector_gateway=(settings.gateway_base_url, settings.internal_token),
             knowledge_gateway=(settings.gateway_base_url, settings.internal_token),
             embedding_provider=embedding_provider,
-            vector_store=KnowledgeVectorStore(store.pool),
+            vector_store=vector_store,
             index_cap=settings.retrieval_index_cap,
             inline_embed_limit=settings.retrieval_inline_embed_limit,
+            embedding_timeout_s=settings.embedding_timeout_ms / 1000.0,
             reranker=OpenAIRerankProvider.from_settings(settings),
             rerank_timeout_s=settings.rerank_timeout_ms / 1000.0,
             rerank_candidate_factor=settings.rerank_candidate_factor,
             agent_schema_fail_open=settings.agent_schema_fail_open,
+            agent_max_parallel_tool_calls=settings.agent_max_parallel_tool_calls,
+            agent_max_total_tool_calls=settings.agent_max_total_tool_calls,
         )
         dispatcher = Dispatcher(settings, store, event_log, redis, executors, budget)
         app.state.settings = settings
@@ -112,13 +118,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.event_log = event_log
         app.state.dispatcher = dispatcher
         app.state.llm_provider = real_llm  # /internal/llm/models 读模型清单
+        app.state.vector_store = vector_store  # 内部向量清理接口使用
         dispatcher.start_recovery()  # 后台崩溃恢复扫描（不阻塞启动/健康检查）
         dispatcher.start_sweep()  # 周期兜底
         dispatcher.start_gate_sweeper()  # human_gate 超时自动裁决
+        # 数据保留期后台归档：只处理已终态且超过保留期的执行（与 Java retention 配置同名）
+        retention = RetentionWorker(store.pool, settings)
+        retention.start()
+        app.state.retention_worker = retention
         try:
             yield
         finally:
             await dispatcher.shutdown()
+            await retention.stop()
             await subworkflow_resolver.aclose()
             # 释放 tool 节点持有的 httpx.AsyncClient（否则每次执行泄漏连接句柄）
             for executor in executors.values():
@@ -180,6 +192,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def engine_error_handler(_: Request, exc: EngineError):
         status = _ERROR_STATUS.get(exc.code, 500)
         return problem(status, exc.code, exc.code, exc.message)
+
+    @app.exception_handler(RequestValidationError)
+    async def request_validation_error(_: Request, exc: RequestValidationError):
+        # 请求参数边界不合法（含负数/零 policy、超长字段、超大变量）：按 Java 侧
+        # COM-VALIDATION-001 约定返回 400，不静默修正成默认值。
+        return problem(
+            400,
+            "COM-VALIDATION-001",
+            "请求校验失败",
+            "请求参数校验失败",
+            errors=[
+                {
+                    "field": ".".join(str(p) for p in e.get("loc", ()) if p != "body"),
+                    "message": str(e.get("msg", "")),
+                }
+                for e in exc.errors()
+            ],
+        )
 
     @app.exception_handler(ValidationError)
     async def validation_error(_: Request, exc: ValidationError):

@@ -11,7 +11,7 @@ spring:
           - id: connector-service
             uri: ${AF_CONNECTOR_SERVICE}
             predicates:
-              - Path=/api/v1/connectors/**,/internal/connectors/**
+              - Path=/api/v1/connectors/**,/api/v1/admin/connectors/**,/internal/connectors/**
           - id: audit-service
             uri: ${AF_AUDIT_SERVICE}
             predicates:
@@ -19,7 +19,7 @@ spring:
           - id: workflow-service
             uri: ${AF_WORKFLOW_SERVICE}
             predicates:
-              - Path=/api/v1/workflows/**,/api/v1/executions/**,/api/v1/auth/**,/api/v1/gates/**,/api/v1/notifications/**,/api/v1/evals/**,/api/v1/llm/**,/api/v1/knowledge/**,/api/v1/triggers/**,/api/v1/hooks/**,/api/v1/usage/**,/api/v1/admin/usage/**,/api/v1/admin/canary/**,/api/v1/admin/audit-outbox/**,/api/v1/admin/executions/**,/api/v1/admin/invites/**
+              - Path=/api/v1/workflows/**,/api/v1/executions/**,/api/v1/auth/**,/api/v1/gates/**,/api/v1/notifications/**,/api/v1/evals/**,/api/v1/llm/**,/api/v1/knowledge/**,/api/v1/triggers/**,/api/v1/hooks/**,/api/v1/usage/**,/api/v1/admin/usage/**,/api/v1/admin/canary/**,/api/v1/admin/audit-outbox/**,/api/v1/admin/executions/**,/api/v1/admin/invites/**,/api/v1/admin/knowledge/**,/api/v1/admin/tenants/**,/api/v1/admin/retention/**
   data:
     redis:
       url: redis://${AF_REDIS_HOST}:${AF_REDIS_PORT}/0

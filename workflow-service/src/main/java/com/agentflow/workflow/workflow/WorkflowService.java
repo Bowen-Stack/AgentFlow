@@ -45,6 +45,8 @@ public class WorkflowService {
     private final EngineGatewayClient engine;
     private final AuditPublisher audit;
     private final ObjectMapper objectMapper = new ObjectMapper();
+    /** 可选（旧单测不注入）：删除工作流时顺带清掉 Redis 灰度缓存。 */
+    private WorkflowCacheInvalidator canary;
 
     public WorkflowService(WorkflowDefinitionMapper definitions,
                            WorkflowVersionMapper versions,
@@ -53,6 +55,11 @@ public class WorkflowService {
         this.versions = versions;
         this.engine = engine;
         this.audit = audit;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setCanary(WorkflowCacheInvalidator canary) {
+        this.canary = canary;
     }
 
     public record CreateResult(String id, String name, String status) {
@@ -133,6 +140,9 @@ public class WorkflowService {
         definitions.softDelete(id, tenant.tenantId());
         // 同一事务里停用全部触发器：公开 webhook / 定时扫描不能继续触发已删除的工作流。
         definitions.disableTriggers(id, tenant.tenantId());
+        if (canary != null) {
+            canary.clear(id);
+        }
         audit.publish(AuditMessage.of(tenant.tenantId(), null, tenant.userId(),
                 "WORKFLOW_DELETED", Map.of("definitionId", id)));
     }

@@ -1,0 +1,70 @@
+# AgentFlow 最小监控栈：Prometheus + Alertmanager + engine 指标代理。
+#
+# 使用（全容器模式，先起应用层）：
+#   export AF_ENGINE_INTERNAL_TOKEN=...   # 与 app.yml 注入 engine-api 的值一致
+#   docker compose -f ops/monitoring/docker-compose.monitoring.yml up -d
+#
+# 使用（宿主机 dev 模式，脚本起服务在宿主机端口）：
+#   export AF_PROMETHEUS_CONFIG=./prometheus/prometheus.dev-host.yml
+#   export AF_ENGINE_METRICS_UPSTREAM=host.docker.internal:8000
+#   export AF_ENGINE_INTERNAL_TOKEN=dev-internal-token
+#   docker compose -f ops/monitoring/docker-compose.monitoring.yml up -d
+#
+# 两个 compose 文件共享网络：应用编排顶层 name=agentflow，默认网络为 agentflow_default。
+# 监控栈以 external 方式加入该网络；因此需要先 up 应用编排（或手动创建该网络）。
+name: agentflow-monitoring
+
+services:
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: agentflow-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${AF_PROMETHEUS_RETENTION:-15d}
+      - --web.enable-lifecycle
+    volumes:
+      - ${AF_PROMETHEUS_CONFIG:-./prometheus/prometheus.yml}:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - engine-metrics-proxy
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: agentflow-alertmanager
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+    ports:
+      - "127.0.0.1:9093:9093"
+    restart: unless-stopped
+
+  engine-metrics-proxy:
+    image: nginx:1.27-alpine@sha256:65645c7bb2a066189a2b8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    container_name: agentflow-engine-metrics-proxy
+    environment:
+      AF_ENGINE_INTERNAL_TOKEN: ${AF_ENGINE_INTERNAL_TOKEN:-dev-internal-token}
+      AF_ENGINE_METRICS_UPSTREAM: ${AF_ENGINE_METRICS_UPSTREAM:-engine-api:8000}
+    volumes:
+      - ./nginx/engine-metrics.conf.template:/etc/nginx/templates/default.conf.template:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+volumes:
+  prometheus-data:
+  alertmanager-data:
+
+networks:
+  default:
+    name: agentflow_default
+    external: true

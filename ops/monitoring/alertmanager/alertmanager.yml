@@ -1,0 +1,29 @@
+# 最小 Alertmanager 配置示例：单接收器 + 占位 webhook。
+# 部署前请把 webhook URL 替换为真实通知网关/机器人地址；不要把真实 webhook 密钥提交到仓库。
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: default
+  group_by: ['alertname', 'job', 'space']
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers:
+        - severity="critical"
+      receiver: default
+      continue: false
+
+receivers:
+  - name: default
+    webhook_configs:
+      - url: http://alertmanager-webhook:5001/agentflow-alerts
+        send_resolved: true
+
+inhibit_rules:
+  - source_matchers:
+      - severity="critical"
+    target_matchers:
+      - severity="warning"
+    equal: ['alertname', 'job', 'space']

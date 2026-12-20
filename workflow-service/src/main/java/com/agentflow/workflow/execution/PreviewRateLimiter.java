@@ -1,5 +1,6 @@
 package com.agentflow.workflow.execution;
 
+import com.agentflow.common.cache.RedisCircuitGuard;
 import com.agentflow.common.error.BusinessException;
 import com.agentflow.common.error.ErrorCode;
 import java.util.List;
@@ -52,10 +53,11 @@ public class PreviewRateLimiter {
     public void check(String tenantId, String userId) {
         String minute = String.valueOf(System.currentTimeMillis() / 1000 / 60);
         String subject = tenantId + ":" + userId;
-        if (redis != null) {
+        if (redis != null && RedisCircuitGuard.allow(redis)) {
             String key = KEY_PREFIX + subject + ":" + minute;
             try {
                 Long count = redis.execute(INCREMENT_SCRIPT, List.of(key), "120");
+                RedisCircuitGuard.success(redis);
                 if (count != null && count > maxPerMinute) {
                     throw rateLimited();
                 }
@@ -63,6 +65,7 @@ public class PreviewRateLimiter {
             } catch (BusinessException e) {
                 throw e;
             } catch (RuntimeException e) {
+                RedisCircuitGuard.failure(redis);
                 log.warn("preview rate limit redis unavailable, falling back to in-process: {}",
                         e.toString());
             }

@@ -178,26 +178,51 @@ public class ExecutionController {
         return ApiResponse.ok(engine.cancelExecution(id));
     }
 
-    /** SSE：先发 afterSeq 之后的存量事件（追平），再注册到实时频道。 */
+    /**
+     * SSE：先发 afterSeq 之后的存量事件（循环追平，直到空页/不满页），再挂到实时频道。
+     *
+     * <p>AF-13：每用户连接数有上限（{@link SseHub#open}，超限 429）；补发不再只取 500 条，
+     * 长执行断线重连后按游标一页页追到尾巴才收实时事件，不会丢中间段。
+     */
     @GetMapping("/api/v1/executions/{id}/events/stream")
     public SseEmitter stream(@PathVariable String id,
                              @RequestParam(defaultValue = "0") long afterSeq) {
+        var tenant = TenantContext.require();
         requireOwned(id);
         SseEmitter emitter = new SseEmitter(10 * 60 * 1000L);
-        sseTaskExecutor.execute(() -> {
-            try {
-                var page = engine.executionEvents(id, afterSeq, 500);
-                for (var e : page.events()) {
-                    emitter.send(SseEmitter.event()
-                            .id(String.valueOf(e.seq()))
-                            .name("engine-event")
-                            .data(objectMapper.writeValueAsString(e)));
+        // 先在请求线程占配额：超限直接 429，不提交后台任务
+        SseHub.Connection connection = sseHub.open(tenant.userId(), emitter);
+        try {
+            sseTaskExecutor.execute(() -> {
+                try {
+                    long cursor = afterSeq;
+                    while (true) {
+                        var page = engine.executionEvents(id, cursor, 500);
+                        if (page == null || page.events() == null || page.events().isEmpty()) {
+                            break;
+                        }
+                        for (var e : page.events()) {
+                            emitter.send(SseEmitter.event()
+                                    .id(String.valueOf(e.seq()))
+                                    .name("engine-event")
+                                    .data(objectMapper.writeValueAsString(e)));
+                            cursor = Math.max(cursor, e.seq());
+                        }
+                        if (page.events().size() < 500) {
+                            break;
+                        }
+                    }
+                    connection.attach(id);
+                } catch (Exception e) {
+                    connection.close();
+                    emitter.completeWithError(e);
                 }
-                sseHub.register(id, emitter);
-            } catch (Exception e) {
-                emitter.completeWithError(e);
-            }
-        });
+            });
+        } catch (RuntimeException e) {
+            // 线程池有界队列满等提交失败：释放名额并把异常交给统一异常处理
+            connection.close();
+            throw e;
+        }
         return emitter;
     }
 

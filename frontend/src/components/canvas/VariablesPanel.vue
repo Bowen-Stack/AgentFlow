@@ -11,6 +11,7 @@ const emit = defineEmits<{
 }>()
 
 const TYPES: VariableSpec['type'][] = ['string', 'number', 'integer', 'boolean', 'object', 'array']
+const defaultErrors = ref<Record<number, string>>({})
 
 // 变量多的时候这块面板会把画布挤成一条缝（8 个变量就能吃掉半屏），给一个折叠开关。
 // 折叠状态只影响本页视图，没有落盘需求。
@@ -51,6 +52,92 @@ function updateSpec(index: number, patch: Partial<VariableSpec>): void {
   emit('update', Object.fromEntries(list))
 }
 
+function replaceSpec(index: number, spec: VariableSpec): void {
+  const list = entries()
+  list[index][1] = spec
+  emit('update', Object.fromEntries(list))
+}
+
+function setType(index: number, type: VariableSpec['type']): void {
+  const spec = entries()[index][1]
+  if (!spec) return
+  const next: VariableSpec = { ...spec, type }
+  // 类型变化后旧默认值可能不再合法，直接清掉避免保存时被拒
+  delete next.default
+  defaultErrors.value = { ...defaultErrors.value, [index]: '' }
+  replaceSpec(index, next)
+}
+
+function defaultText(spec: VariableSpec): string {
+  if (spec.default === undefined || spec.default === null) return ''
+  if (typeof spec.default === 'object') return JSON.stringify(spec.default)
+  return String(spec.default)
+}
+
+function booleanDefault(spec: VariableSpec): string {
+  if (spec.default === true) return 'true'
+  if (spec.default === false) return 'false'
+  return ''
+}
+
+function setDescription(index: number, value: string): void {
+  const spec = entries()[index][1]
+  if (!spec) return
+  const next: VariableSpec = { ...spec }
+  if (value.trim()) next.description = value
+  else delete next.description
+  replaceSpec(index, next)
+}
+
+function setDefault(index: number, raw: string): void {
+  const spec = entries()[index][1]
+  if (!spec) return
+  const next: VariableSpec = { ...spec }
+  const text = raw.trim()
+  if (!text) {
+    delete next.default
+    defaultErrors.value = { ...defaultErrors.value, [index]: '' }
+    replaceSpec(index, next)
+    return
+  }
+  if (spec.type === 'string') {
+    next.default = raw
+  } else if (spec.type === 'number' || spec.type === 'integer') {
+    const num = Number(text)
+    if (!Number.isFinite(num) || (spec.type === 'integer' && !Number.isInteger(num))) {
+      defaultErrors.value = {
+        ...defaultErrors.value,
+        [index]: spec.type === 'integer' ? '默认值需要是整数' : '默认值需要是数字',
+      }
+      return
+    }
+    next.default = num
+  } else if (spec.type === 'boolean') {
+    next.default = text === 'true'
+  } else {
+    try {
+      const parsed = JSON.parse(text) as unknown
+      const ok = spec.type === 'array' ? Array.isArray(parsed) : Boolean(parsed) && typeof parsed === 'object' && !Array.isArray(parsed)
+      if (!ok) {
+        defaultErrors.value = {
+          ...defaultErrors.value,
+          [index]: spec.type === 'array' ? '默认值需要是 JSON 数组' : '默认值需要是 JSON 对象',
+        }
+        return
+      }
+      next.default = parsed
+    } catch {
+      defaultErrors.value = {
+        ...defaultErrors.value,
+        [index]: 'JSON 解析失败，默认值未保存',
+      }
+      return
+    }
+  }
+  defaultErrors.value = { ...defaultErrors.value, [index]: '' }
+  replaceSpec(index, next)
+}
+
 function add(): void {
   let i = entries().length + 1
   while (`var${i}` in props.variables) i++
@@ -82,56 +169,101 @@ function remove(index: number): void {
       <div
         v-for="([name, spec], i) in entries()"
         :key="i"
-        class="af-vars__row"
+        class="af-vars__block"
       >
-        <input
-          class="af-input mono"
-          :value="name"
-          placeholder="名称"
-          @change="updateName(i, ($event.target as HTMLInputElement).value)"
-        >
-        <select
-          class="af-select"
-          :value="spec.type"
-          @change="updateSpec(i, { type: ($event.target as HTMLSelectElement).value as VariableSpec['type'] })"
-        >
-          <option
-            v-for="t in TYPES"
-            :key="t"
-            :value="t"
-          >
-            {{ t }}
-          </option>
-        </select>
-        <label
-          class="af-faint"
-          style="display: flex; gap: 3px; align-items: center; font-size: 11px"
-        >
+        <div class="af-vars__row">
           <input
-            type="checkbox"
-            :checked="spec.required ?? false"
-            @change="updateSpec(i, { required: ($event.target as HTMLInputElement).checked })"
+            class="af-input mono"
+            :value="name"
+            placeholder="名称"
+            @change="updateName(i, ($event.target as HTMLInputElement).value)"
           >
-          必填
-        </label>
-        <label
-          class="af-faint"
-          style="display: flex; gap: 3px; align-items: center; font-size: 11px"
-          title="标记为 PII 变量，强制双层脱敏"
-        >
+          <select
+            class="af-select"
+            :value="spec.type"
+            @change="setType(i, ($event.target as HTMLSelectElement).value as VariableSpec['type'])"
+          >
+            <option
+              v-for="t in TYPES"
+              :key="t"
+              :value="t"
+            >
+              {{ t }}
+            </option>
+          </select>
+          <label
+            class="af-faint"
+            style="display: flex; gap: 3px; align-items: center; font-size: 11px"
+          >
+            <input
+              type="checkbox"
+              :checked="spec.required ?? false"
+              @change="updateSpec(i, { required: ($event.target as HTMLInputElement).checked })"
+            >
+            必填
+          </label>
+          <label
+            class="af-faint"
+            style="display: flex; gap: 3px; align-items: center; font-size: 11px"
+            title="标记为 PII 变量，强制双层脱敏"
+          >
+            <input
+              type="checkbox"
+              :checked="spec.pii ?? false"
+              @change="updateSpec(i, { pii: ($event.target as HTMLInputElement).checked })"
+            >
+            PII
+          </label>
+          <button
+            class="af-btn af-btn--sm"
+            @click="remove(i)"
+          >
+            ×
+          </button>
+        </div>
+        <div class="af-vars__meta">
           <input
-            type="checkbox"
-            :checked="spec.pii ?? false"
-            @change="updateSpec(i, { pii: ($event.target as HTMLInputElement).checked })"
+            class="af-input"
+            :value="spec.description ?? ''"
+            placeholder="说明（可选）"
+            :aria-label="`变量 ${name} 的说明`"
+            @input="setDescription(i, ($event.target as HTMLInputElement).value)"
           >
-          PII
-        </label>
-        <button
-          class="af-btn af-btn--sm"
-          @click="remove(i)"
+          <label class="af-faint af-vars__default-label">默认值</label>
+          <select
+            v-if="spec.type === 'boolean'"
+            class="af-select"
+            :value="booleanDefault(spec)"
+            :aria-label="`变量 ${name} 的默认值`"
+            @change="setDefault(i, ($event.target as HTMLSelectElement).value)"
+          >
+            <option value="">
+              未设置
+            </option>
+            <option value="true">
+              true
+            </option>
+            <option value="false">
+              false
+            </option>
+          </select>
+          <input
+            v-else
+            class="af-input mono"
+            :type="spec.type === 'number' || spec.type === 'integer' ? 'number' : 'text'"
+            :value="defaultText(spec)"
+            :placeholder="spec.type === 'object' || spec.type === 'array' ? 'JSON，例如 {\&quot;a\&quot;: 1}' : '未设置'"
+            :aria-label="`变量 ${name} 的默认值`"
+            @input="setDefault(i, ($event.target as HTMLInputElement).value)"
+          >
+        </div>
+        <p
+          v-if="defaultErrors[i]"
+          class="af-danger"
+          style="font-size: 11px; margin: 2px 0 4px"
         >
-          ×
-        </button>
+          {{ defaultErrors[i] }}
+        </p>
       </div>
       <button
         class="af-btn af-btn--sm"
@@ -182,5 +314,23 @@ function remove(index: number): void {
   gap: 6px;
   align-items: center;
   margin-bottom: 4px;
+}
+
+.af-vars__block {
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+  border-bottom: 1px dashed var(--af-border);
+}
+
+.af-vars__meta {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+}
+
+.af-vars__default-label {
+  font-size: 11px;
+  white-space: nowrap;
 }
 </style>

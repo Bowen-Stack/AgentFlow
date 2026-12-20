@@ -1,5 +1,6 @@
 package com.agentflow.workflow.execution;
 
+import com.agentflow.common.cache.RedisCircuitGuard;
 import com.agentflow.common.error.BusinessException;
 import com.agentflow.common.error.ErrorCode;
 import com.agentflow.workflow.workflow.WorkflowDefinitionMapper;
@@ -21,7 +22,7 @@ import org.springframework.stereotype.Service;
  * - percent=0 等价于回滚到 primary。
  */
 @Service
-public class CanaryService {
+public class CanaryService implements com.agentflow.workflow.workflow.WorkflowCacheInvalidator {
 
     private static final Logger log = LoggerFactory.getLogger(CanaryService.class);
     private static final String KEY_PREFIX = "af:canary:";
@@ -92,18 +93,43 @@ public class CanaryService {
     public record Decision(String versionId, boolean canary, int percent) {}
 
     private void write(String definitionId, Config cfg) {
+        if (!RedisCircuitGuard.allow(redis)) {
+            throw new BusinessException(ErrorCode.COM_VALIDATION_001, "cannot persist canary config");
+        }
         try {
             redis.opsForValue().set(KEY_PREFIX + definitionId, objectMapper.writeValueAsString(cfg), TTL);
+            RedisCircuitGuard.success(redis);
         } catch (Exception e) {
+            RedisCircuitGuard.failure(redis);
             throw new BusinessException(ErrorCode.COM_VALIDATION_001, "cannot persist canary config");
+        }
+    }
+
+    /** 删除工作流时清理灰度缓存，避免同 id（或残留键）继续参与分流。 */
+    @Override
+    public void clear(String definitionId) {
+        if (!RedisCircuitGuard.allow(redis)) {
+            return;
+        }
+        try {
+            redis.delete(KEY_PREFIX + definitionId);
+            RedisCircuitGuard.success(redis);
+        } catch (RuntimeException e) {
+            RedisCircuitGuard.failure(redis);
+            log.warn("canary config cleanup failed for {}: {}", definitionId, e.toString());
         }
     }
 
     private Config read(String definitionId) {
         String json;
+        if (!RedisCircuitGuard.allow(redis)) {
+            return null;
+        }
         try {
             json = redis.opsForValue().get(KEY_PREFIX + definitionId);
+            RedisCircuitGuard.success(redis);
         } catch (RuntimeException e) {
+            RedisCircuitGuard.failure(redis);
             // 灰度配置是可选路由层：Redis 不可用时回退到 current 版本，不能阻断派发。
             log.warn("canary config unavailable, falling back to current version: {}",
                     e.toString());

@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { executionApi, workflowApi } from '@/api'
-import { openSse } from '@/api/sse'
-import type { SseSession } from '@/api/sse'
+import { isRealtimeConnectionLimitError, openSse } from '@/api/sse'
+import type { SseHttpError, SseSession } from '@/api/sse'
 import { useAuthStore } from '@/stores/auth'
 import { errorText } from '@/api/errors'
 import type { EngineEvent, ExecutionDetail, NodeExecutionDto, NodeIo } from '@/types/api'
@@ -15,10 +15,31 @@ import type { WorkflowDsl } from '@/dsl/types'
 import { canEditRole, currentSpaceRole } from '@/utils/roles'
 
 const route = useRoute()
+const router = useRouter()
 const auth = useAuthStore()
 const executionId = route.params.id as string
 const role = computed(() => currentSpaceRole())
 const canCancel = computed(() => canEditRole(role.value))
+const retryBusy = ref(false)
+const actionNotice = ref<string | null>(null)
+const actionError = ref<string | null>(null)
+/** 每用户实时连接数超限：停止自动重连，给出明确提示与手动重试入口。 */
+const realtimeBlocked = ref<string | null>(null)
+
+/** 失败执行：可以在相同版本 / 入参下重试，或定位到失败节点调试。 */
+const isFailed = computed(() => {
+  const status = detail.value?.execution.status
+  return status === 'FAILED' || status === 'TIMED_OUT'
+})
+const failedNode = computed<NodeExecutionDto | null>(() => {
+  const list = detail.value?.nodes ?? []
+  return (
+    list.find((n) => n.status === 'FAILED') ??
+    list.find((n) => n.status === 'TIMED_OUT') ??
+    list.find((n) => Boolean(n.errorCode)) ??
+    null
+  )
+})
 
 const detail = ref<ExecutionDetail | null>(null)
 /** 执行当时冻结的不可变版本 DSL；图视图据此还原节点与连线。 */
@@ -197,6 +218,71 @@ async function cancel(): Promise<void> {
   await load()
 }
 
+/**
+ * 以相同参数重试：版本与入参来自引擎事件流里的 ExecutionCreated
+ * （入参在写入事件前已做 PII 脱敏；没有保存入参的旧执行会明确提示）。
+ */
+async function retry(): Promise<void> {
+  if (!canCancel.value) {
+    actionError.value = '当前账号没有此操作权限：只读成员不能重试执行'
+    return
+  }
+  const exec = detail.value?.execution
+  if (!exec) return
+  retryBusy.value = true
+  actionError.value = null
+  actionNotice.value = null
+  try {
+    const page = await executionApi.events(executionId, 0, 500, signal)
+    if (disposed) return
+    const created = (page.events ?? []).find((e) => e.eventType === 'ExecutionCreated')
+    const payload = (created?.payload ?? {}) as Record<string, unknown>
+    if (!created || !('initialVariables' in payload)) {
+      actionError.value = '无法读取原始入参（该执行的事件里没有保存 initialVariables），请在画布中重新运行'
+      return
+    }
+    const variables = (payload.initialVariables as Record<string, unknown> | null) ?? {}
+    const rawPolicy = payload.policy as Record<string, unknown> | undefined
+    const policy: { tokenBudget?: number; maxSteps?: number; deadlineMs?: number } = {}
+    if (rawPolicy) {
+      if (typeof rawPolicy.tokenBudget === 'number') policy.tokenBudget = rawPolicy.tokenBudget
+      if (typeof rawPolicy.maxSteps === 'number') policy.maxSteps = rawPolicy.maxSteps
+      if (typeof rawPolicy.deadlineMs === 'number') policy.deadlineMs = rawPolicy.deadlineMs
+    }
+    const versionId =
+      (typeof payload.versionId === 'string' && payload.versionId) || exec.versionId
+    const result = await executionApi.trigger(exec.definitionId, {
+      versionId,
+      idempotencyKey: crypto.randomUUID(),
+      variables,
+      ...(Object.keys(policy).length ? { policy } : {}),
+    })
+    if (disposed) return
+    void router.push({ name: 'execution-detail', params: { id: result.executionId } })
+  } catch (e) {
+    if (disposed) return
+    actionError.value = errorText(e)
+  } finally {
+    retryBusy.value = false
+  }
+}
+
+/** 从失败的节点开始调试：回到画布定位该节点并打开试跑（不支持的节点会说明原因）。 */
+function debugFailedNode(): void {
+  if (!canCancel.value) {
+    actionError.value = '当前账号没有此操作权限：只读成员不能调试节点'
+    return
+  }
+  const exec = detail.value?.execution
+  const node = failedNode.value
+  if (!exec || !node) return
+  void router.push({
+    name: 'editor',
+    params: { id: exec.definitionId },
+    query: { node: node.nodeKey, preview: '1' },
+  })
+}
+
 function stopRealtime(note?: string): void {
   if (reconnectTimer !== null) {
     clearTimeout(reconnectTimer)
@@ -331,9 +417,34 @@ function applyLiveEvent(e: EngineEvent): boolean {
 }
 
 /** 建立 SSE；断线或服务端正常结束都先拉 REST 追平，再带游标按退避重连（终态/卸载后停止）。 */
+function realtimeLimitText(error: SseHttpError): string {
+  const match = (error.detail ?? '').match(/max\s*(\d+)/i)
+  const limit = match ? `（每用户最多 ${match[1]} 条）` : ''
+  return `当前账号同时查看执行详情的实时连接数已达上限${limit}。`
+    + '请关闭其他正在查看执行详情的标签页或窗口，然后点击「重新连接」；本页已停止自动重连。'
+}
+
+async function retryRealtime(): Promise<void> {
+  realtimeBlocked.value = null
+  liveNote.value = ''
+  reconnectDelay = 1000
+  if (disposed || !detail.value) return
+  if (TERMINAL.has(detail.value.execution.status)) {
+    liveNote.value = '执行已结束'
+    return
+  }
+  await catchUpSeq()
+  if (disposed) return
+  if (TERMINAL.has(detail.value.execution.status)) {
+    liveNote.value = '执行已结束'
+    return
+  }
+  connectSse()
+}
+
 function scheduleReconnect(): void {
-  if (disposed || TERMINAL.has(detail.value?.execution.status ?? '')) {
-    if (!disposed && TERMINAL.has(detail.value?.execution.status ?? '')) {
+  if (disposed || realtimeBlocked.value || TERMINAL.has(detail.value?.execution.status ?? '')) {
+    if (!disposed && !realtimeBlocked.value && TERMINAL.has(detail.value?.execution.status ?? '')) {
       liveNote.value = '执行已结束'
     }
     return
@@ -356,7 +467,7 @@ function scheduleReconnect(): void {
 }
 
 function connectSse(): void {
-  if (disposed || TERMINAL.has(detail.value?.execution.status ?? '')) return
+  if (disposed || realtimeBlocked.value || TERMINAL.has(detail.value?.execution.status ?? '')) return
   if (sse) {
     sse.close()
     sse = null
@@ -379,13 +490,18 @@ function connectSse(): void {
         }
       }
     },
-    onError: () => {
+    onError: (err) => {
       sse?.close()
       sse = null
       if (disposed || TERMINAL.has(detail.value?.execution.status ?? '')) {
         if (!disposed && TERMINAL.has(detail.value?.execution.status ?? '')) {
           liveNote.value = '执行已结束'
         }
+        return
+      }
+      if (isRealtimeConnectionLimitError(err)) {
+        realtimeBlocked.value = realtimeLimitText(err)
+        stopRealtime('实时连接数已达上限')
         return
       }
       // 连接正常结束与网络错误同一路径：按 lastSeq 追平、退避重连
@@ -457,6 +573,69 @@ onUnmounted(() => {
       >
         取消执行
       </button>
+    </div>
+
+    <div
+      v-if="detail && isFailed"
+      class="af-panel"
+      style="margin: 8px 12px 0; padding: 8px 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap"
+    >
+      <span class="af-danger">执行未成功</span>
+      <span
+        v-if="failedNode"
+        class="mono af-dim"
+        style="font-size: 12px"
+      >失败节点 {{ failedNode.nodeKey }}</span>
+      <div class="af-spacer" />
+      <button
+        class="af-btn af-btn--sm af-btn--primary"
+        :disabled="retryBusy || !canCancel"
+        :title="!canCancel ? '只读成员不能重试执行：需要编辑（EDITOR）或更高权限' : '以相同的版本与入参重新触发一次执行'"
+        @click="retry"
+      >
+        {{ retryBusy ? '重试中…' : '重试' }}
+      </button>
+      <button
+        class="af-btn af-btn--sm"
+        :disabled="!canCancel || !failedNode"
+        :title="!canCancel
+          ? '只读成员不能调试节点：需要编辑（EDITOR）或更高权限'
+          : failedNode
+            ? `回到画布定位 ${failedNode.nodeKey} 并打开试跑`
+            : '执行记录里没有定位到失败节点'"
+        @click="debugFailedNode"
+      >
+        从失败的节点开始调试
+      </button>
+    </div>
+
+    <div
+      v-if="realtimeBlocked"
+      class="af-error-box"
+      style="margin: 8px 12px 0; display: flex; align-items: center; gap: 10px; flex-wrap: wrap"
+      role="alert"
+    >
+      <span><strong>实时连接数已达上限</strong> · {{ realtimeBlocked }}</span>
+      <button
+        class="af-btn af-btn--sm"
+        @click="retryRealtime"
+      >
+        重新连接
+      </button>
+    </div>
+    <div
+      v-if="actionError"
+      class="af-error-box"
+      style="margin: 8px 12px 0"
+    >
+      {{ actionError }}
+    </div>
+    <div
+      v-if="actionNotice"
+      class="af-panel"
+      style="margin: 8px 12px 0; padding: 8px 12px; border-color: var(--af-accent-border)"
+    >
+      <span class="af-accent">{{ actionNotice }}</span>
     </div>
 
     <div

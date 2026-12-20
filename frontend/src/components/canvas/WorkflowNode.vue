@@ -8,6 +8,7 @@ import {
   nodeSummary,
   statusColor,
 } from '@/dsl/node-card'
+import { previewBlockReason as computePreviewBlockReason } from '@/dsl/preview'
 import type { NodeType } from '@/dsl/types'
 
 defineOptions({ name: 'WorkflowNode' })
@@ -25,11 +26,19 @@ interface CardData {
   readOnly?: boolean
 }
 
-const props = defineProps<{
-  id: string
-  data: CardData
-  selected?: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    id: string
+    data: CardData
+    selected?: boolean
+    /** 当前节点（含子图内部）的校验问题数量，用于卡片错误标记。 */
+    issueCount?: number
+    issueTitle?: string
+    /** 由画布根据「节点类型 / 是否子图内 / 上游结构」计算好的试跑禁用原因。 */
+    previewBlockReason?: string | null
+  }>(),
+  { issueCount: 0, issueTitle: undefined, previewBlockReason: undefined },
+)
 
 const emit = defineEmits<{
   'update-config': [patch: Record<string, unknown>]
@@ -43,12 +52,12 @@ const status = computed(() => statusColor(props.data.status))
 const isLive = computed(() =>
   ['RUNNING', 'SUSPENDED', 'PENDING'].includes(props.data.status ?? ''),
 )
-/** 循环 / 并行 / 审批无法裁剪出可试跑的小图，卡片上不提供入口（后端也会拒绝）。 */
-const previewable = computed(
-  () =>
-    !props.data.readOnly &&
-    !['start', 'end', 'loop', 'parallel', 'human_gate'].includes(props.data.nodeType),
-)
+/** 不支持的节点不再隐藏试跑入口，而是禁用并说明原因；上游结构由画布传入。 */
+const previewReason = computed<string | null>(() => {
+  if (props.previewBlockReason !== undefined) return props.previewBlockReason
+  return computePreviewBlockReason({ nodeType: props.data.nodeType })
+})
+const previewable = computed(() => !props.data.readOnly && !previewReason.value)
 const fields = computed(() => inlineFields(props.data.nodeType, props.data.config ?? {}))
 const summary = computed(() => nodeSummary(props.data.nodeType, props.data.config ?? {}))
 
@@ -66,7 +75,11 @@ function write(fieldKey: string, kind: string, raw: string): void {
 <template>
   <div
     class="af-node"
-    :class="{ 'af-node--selected': selected, 'af-node--live': isLive }"
+    :class="{
+      'af-node--selected': selected,
+      'af-node--live': isLive,
+      'af-node--error': (issueCount ?? 0) > 0,
+    }"
     :style="{ '--af-node-accent': accent }"
   >
     <Handle
@@ -87,6 +100,11 @@ function write(fieldKey: string, kind: string, raw: string): void {
     <div class="af-node__head">
       <span class="af-node__kind mono">{{ data.nodeType }}</span>
       <span class="af-node__title">{{ data.label }}</span>
+      <span
+        v-if="(issueCount ?? 0) > 0"
+        class="af-node__issue"
+        :title="issueTitle ?? '存在校验问题'"
+      >! {{ issueCount }}</span>
       <span
         v-if="status"
         class="af-node__dot"
@@ -176,12 +194,13 @@ function write(fieldKey: string, kind: string, raw: string): void {
 
     <div class="af-node__actions">
       <button
-        v-if="previewable"
+        v-if="!data.readOnly"
         class="af-node__expand nodrag"
-        title="只跑这个节点和它的上游，看真实输出"
+        :disabled="!previewable"
+        :title="previewReason ?? '只跑这个节点和它的上游，看真实输出'"
         @mousedown.stop
         @pointerdown.stop
-        @click.stop="emit('preview')"
+        @click.stop="previewable && emit('preview')"
       >
         试跑
       </button>
@@ -259,6 +278,30 @@ function write(fieldKey: string, kind: string, raw: string): void {
   height: 7px;
   border-radius: 50%;
   flex: none;
+}
+
+.af-node--error {
+  border-color: var(--af-danger);
+}
+
+.af-node__issue {
+  flex: none;
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--af-danger);
+  background: var(--af-danger-dim);
+  border: 1px solid var(--af-danger);
+  border-radius: var(--af-radius-sm);
+}
+
+.af-node__expand:disabled {
+  color: var(--af-text-faint);
+  cursor: not-allowed;
+}
+
+.af-node__expand:disabled:hover {
+  color: var(--af-text-faint);
 }
 
 .af-node__body {

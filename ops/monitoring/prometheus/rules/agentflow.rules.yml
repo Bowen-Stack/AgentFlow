@@ -1,0 +1,226 @@
+# AgentFlow Prometheus 告警/记录规则（仅使用代码中真实存在的指标）。
+#
+# 真实指标清单：
+# - workflow-service（Micrometer / Spring Boot Actuator，EventProjector 自定义）：
+#     af_projector_projected_events_total{space}
+#     af_projector_poll_errors_total{space}
+#     af_projector_leader_skips_total{space}
+#     af_projector_lag_seconds{space}
+#     af_projector_backlog_suspected{space}
+#     af_projector_last_success_timestamp_seconds{space}
+# - 四个 Java 服务（Spring Boot Actuator）：http_server_requests_seconds_*
+#   （count/sum/bucket，标签 method/uri/status/outcome 等）、jvm_memory_used_bytes、
+#   jvm_memory_max_bytes、process_uptime_seconds、process_start_time_seconds 等标准指标
+# - engine-api（prometheus_client）：af_execution_total{status}、
+#   af_node_failed_total{node_type,error_code}、af_replay_total、
+#   af_lease_contention_total、af_budget_stop_total，以及 process_* / python_* 默认指标
+# - Prometheus 自身：up{job,instance}
+#
+# 校验：python ops/monitoring/validate_rules.py
+# 或：promtool check rules ops/monitoring/prometheus/rules/agentflow.rules.yml
+groups:
+  - name: agentflow.recording
+    interval: 30s
+    rules:
+      - record: agentflow:http_server_error_ratio:rate5m
+        expr: |
+          sum by (job) (rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+          /
+          sum by (job) (rate(http_server_requests_seconds_count[5m]))
+
+      - record: agentflow:http_server_p95_seconds:rate5m
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, job) (rate(http_server_requests_seconds_bucket[5m]))
+          )
+
+      - record: agentflow:projector_lag_seconds:max
+        expr: max by (space) (af_projector_lag_seconds)
+
+      - record: agentflow:engine_execution_failure_ratio:rate5m
+        expr: |
+          sum by (job) (rate(af_execution_total{status!="succeeded"}[5m]))
+          /
+          sum by (job) (rate(af_execution_total[5m]))
+
+  - name: agentflow.alerts
+    rules:
+      - alert: AgentFlowScrapeTargetDown
+        expr: up{job=~"agentflow-.+"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          team: agentflow
+        annotations:
+          summary: "AgentFlow 指标抓取目标不可达（{{ $labels.job }} / {{ $labels.instance }}）"
+          description: "Prometheus 连续 2 分钟抓不到 {{ $labels.job }} 的指标。检查进程/容器存活、端口与网络策略；容器模式只有 gateway 与 frontend 映射宿主机端口，其余服务需在共享网络内抓取。"
+          runbook: "docs/03-operations/backup-restore.md / ops/rollback-runbook.md"
+
+      - alert: AgentFlowHttp5xxHigh
+        expr: |
+          agentflow:http_server_error_ratio:rate5m{job=~"agentflow-.+"} > 0.05
+          and
+          sum by (job) (rate(http_server_requests_seconds_count[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          team: agentflow
+        annotations:
+          summary: "{{ $labels.job }} 5xx 比例超过 5%（当前 {{ $value | humanizePercentage }}）"
+          description: "检查该服务的错误日志与上游依赖（MySQL/Redis/RocketMQ/engine-api）。"
+          runbook: "ops/rollback-runbook.md"
+
+      - alert: AgentFlowHttpLatencyHigh
+        expr: agentflow:http_server_p95_seconds:rate5m{job=~"agentflow-.+"} > 2
+        for: 10m
+        labels:
+          severity: warning
+          team: agentflow
+        annotations:
+          summary: "{{ $labels.job }} HTTP P95 延迟超过 2s（当前 {{ $value | printf \"%.2f\" }}s）"
+          description: "结合 http_server_requests_seconds_bucket 按 uri 下钻，确认是否慢查询、引擎超时或下游阻塞。"
+          runbook: "ops/rollback-runbook.md"
+
+      - alert: AgentFlowProjectorLagHigh
+        expr: max by (space) (af_projector_lag_seconds) > 5
+        for: 10m
+        labels:
+          severity: warning
+          team: agentflow
+        annotations:
+          summary: "事件投影延迟超过 5s（space={{ $labels.space }}，当前 {{ $value | printf \"%.2f\" }}s）"
+          description: "确认 workflow-service 的 EventProjector 是否持有单活租约（leader lease）、是否在持续轮询 /internal/events，以及 MySQL 投影写入是否变慢。"
+          runbook: "ops/monitoring/README.md"
+
+      - alert: AgentFlowProjectorStale
+        expr: |
+          time() - max by (space) (af_projector_last_success_timestamp_seconds) > 120
+          and
+          max by (space) (af_projector_last_success_timestamp_seconds) > 0
+        for: 5m
+        labels:
+          severity: critical
+          team: agentflow
+        annotations:
+          summary: "事件投影器超过 120s 没有成功轮询（space={{ $labels.space }}）"
+          description: "af_projector_last_success_timestamp_seconds 长时间不前进：检查 workflow-service 是否存活、是否能访问网关/引擎、以及 poll_errors 是否增长。"
+          runbook: "ops/monitoring/README.md"
+
+      - alert: AgentFlowProjectorBacklogSuspected
+        expr: max by (space) (af_projector_backlog_suspected) > 0
+        for: 10m
+        labels:
+          severity: warning
+          team: agentflow
+        annotations:
+          summary: "投影器疑似积压（space={{ $labels.space }}）"
+          description: "af_projector_backlog_suspected=1 表示最近一次轮询读满一页，可能仍有事件待投影；持续 10 分钟需检查事件量或投影吞吐。"
+          runbook: "ops/monitoring/README.md"
+
+      - alert: AgentFlowProjectorDeadLetters
+        expr: sum by (job) (increase(af_projector_dead_lettered_events_total[10m])) > 0
+        for: 1m
+        labels:
+          severity: critical
+          team: agentflow
+        annotations:
+          summary: "事件投影出现死信（10 分钟内 {{ $value }} 条，AF3-24）"
+          description: "某条事件投影失败已被隔离到 projector_dead_letter 并推进游标，其余事件不受影响；请按 event_seq 查询该表定位脏事件/映射错误并修复后评估是否重放。"
+          runbook: "ops/monitoring/README.md"
+
+      - alert: AgentFlowProjectorPollErrors
+        expr: sum by (space) (increase(af_projector_poll_errors_total[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          team: agentflow
+        annotations:
+          summary: "投影器轮询出错（space={{ $labels.space }}）"
+          description: "查看 workflow-service 日志中 EventProjector 轮询异常（引擎/网关不可达、响应格式、MySQL 写入失败等）。"
+          runbook: "ops/monitoring/README.md"
+
+      - alert: AgentFlowEngineExecutionFailures
+        expr: |
+          agentflow:engine_execution_failure_ratio:rate5m{job="agentflow-engine"} > 0.1
+          and
+          sum by (job) (rate(af_execution_total[5m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+          team: agentflow
+        annotations:
+          summary: "引擎执行非成功终态比例超过 10%（当前 {{ $value | humanizePercentage }}）"
+          description: "按 af_execution_total{status=...} 和 af_node_failed_total{error_code=...} 下钻，定位失败节点类型与错误码。"
+          runbook: "docs/02-design/execution-engine.md"
+
+      - alert: AgentFlowEngineNodeFailures
+        expr: sum by (job) (increase(af_node_failed_total[10m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          team: agentflow
+        annotations:
+          summary: "引擎节点在 10 分钟内出现失败（{{ $labels.job }}）"
+          description: "按 node_type/error_code 查看 af_node_failed_total，确认是模型/连接器配置问题还是引擎缺陷。"
+          runbook: "docs/02-design/execution-engine.md"
+
+      - alert: AgentFlowEngineBudgetStops
+        expr: sum by (job) (increase(af_budget_stop_total[10m])) > 0
+        for: 5m
+        labels:
+          severity: info
+          team: agentflow
+        annotations:
+          summary: "出现预算硬停止（10 分钟内 {{ $value }} 次）"
+          description: "确认是否符合预期（租户额度耗尽/单执行 maxTokens 过低）；异常升高时检查调用方与默认预算配置。"
+          runbook: "docs/product-guide.md"
+
+      - alert: AgentFlowEngineLeaseContention
+        expr: sum by (job) (increase(af_lease_contention_total[10m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          team: agentflow
+        annotations:
+          summary: "引擎租约竞争（10 分钟内 {{ $value }} 次）"
+          description: "af_lease_contention_total 增长说明同一执行/扫描出现并发争抢，检查是否有重复派发或恢复扫描与在途执行重叠。"
+          runbook: "docs/02-design/long-running-flow.md"
+
+      - alert: AgentFlowEngineEventLogReplays
+        expr: sum by (job) (increase(af_replay_total[15m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          team: agentflow
+        annotations:
+          summary: "引擎从事件流重建状态（15 分钟内 {{ $value }} 次）"
+          description: "af_replay_total 增长通常对应执行恢复或引擎重启后的状态重建；结合进程启动时间确认是否为计划内重启。"
+          runbook: "docs/02-design/execution-engine.md"
+
+      - alert: AgentFlowJvmHeapHigh
+        expr: |
+          max by (job, instance) (
+            jvm_memory_used_bytes{area="heap"}
+            /
+            (jvm_memory_max_bytes{area="heap"} > 0)
+          ) > 0.9
+        for: 10m
+        labels:
+          severity: warning
+          team: agentflow
+        annotations:
+          summary: "Java 服务堆内存使用率超过 90%（{{ $labels.job }}）"
+          description: "检查 GC 日志、内存上限与是否存在泄漏/大对象；prod compose 已为各 Java 服务设置内存限制。"
+          runbook: "ops/monitoring/README.md"
+
+      - alert: AgentFlowServiceRestarted
+        expr: changes(process_start_time_seconds[15m]) > 0
+        for: 0m
+        labels:
+          severity: info
+          team: agentflow
+        annotations:
+          summary: "{{ $labels.job }} 在 15 分钟内发生过进程重启"
+          description: "确认重启原因（OOM、健康检查失败、发布或人工操作）；非计划重启应与日志和发布记录核对。"
+          runbook: "ops/rollback-runbook.md"

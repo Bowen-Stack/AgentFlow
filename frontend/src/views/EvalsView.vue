@@ -394,6 +394,7 @@ onUnmounted(stopPolling)
         <button
           class="af-btn af-btn--primary af-btn--sm"
           :disabled="busy || !canEdit"
+          :title="!canEdit ? '只读成员不能修改评测：需要编辑（EDITOR）或更高权限' : undefined"
           @click="createDataset"
         >
           创建
@@ -526,6 +527,7 @@ onUnmounted(stopPolling)
         <button
           class="af-btn af-btn--primary af-btn--sm"
           :disabled="busy || !canEdit"
+          :title="!canEdit ? '只读成员不能修改评测：需要编辑（EDITOR）或更高权限' : undefined"
           @click="addCase"
         >
           添加用例
@@ -577,6 +579,7 @@ onUnmounted(stopPolling)
         <button
           class="af-btn af-btn--primary af-btn--sm"
           :disabled="busy || !selectedId || !canEdit"
+          :title="!canEdit ? '只读成员不能运行评测：需要编辑（EDITOR）或更高权限' : undefined"
           @click="startRun"
         >
           开始评测
@@ -718,6 +721,7 @@ onUnmounted(stopPolling)
         <button
           class="af-btn af-btn--primary af-btn--sm"
           :disabled="busy || !selectedId || !canEdit"
+          :title="!canEdit ? '只读成员不能运行对比实验：需要编辑（EDITOR）或更高权限' : undefined"
           @click="startExperiment"
         >
           开始对比

@@ -17,6 +17,7 @@ from ..dsl.models import AnyNode, SubGraph, WorkflowDsl
 from ..dsl.validate import MAX_SUBGRAPH_DEPTH
 from ..errors import PermanentNodeError
 from .base import NodeContext
+from .concurrency import drain_cancel_on_error
 
 if TYPE_CHECKING:
     from ..engine.executor import NodeRunner
@@ -160,9 +161,13 @@ class SubgraphRunner:
                         {"reason": "BRANCH_NOT_TAKEN_OR_UPSTREAM_SKIPPED"},
                         node_key=key,
                     )
-            tasks = [
-                asyncio.create_task(
-                    self._runner.run(
+            # 子图同样遵守工作流声明的最大并行度（此前直接为所有就绪节点建任务，
+            # maxParallelism 在 loop/parallel 子图内形同虚设）。
+            sem = asyncio.Semaphore(max(1, sub_dsl.defaults.max_parallelism))
+
+            async def run_node(n: AnyNode, *, _sem: asyncio.Semaphore = sem) -> None:
+                async with _sem:
+                    await self._runner.run(
                         node=n,
                         dag=dag,
                         state=self._state,
@@ -179,19 +184,10 @@ class SubgraphRunner:
                         subgraph_depth=self._depth + 1,
                         subgraph_call_stack=child_call_stack,
                     )
-                )
-                for n in ready
-            ]
-            try:
-                results = await asyncio.gather(*tasks, return_exceptions=True)
-            except Exception:
-                for t in tasks:
-                    t.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
-                raise
-            for r in results:
-                if isinstance(r, BaseException) and not isinstance(r, asyncio.CancelledError):
-                    raise r
+
+            tasks = [asyncio.create_task(run_node(n)) for n in ready]
+            # 首个失败出现后取消其余分支，不再等它们自然结束。
+            await drain_cancel_on_error(tasks)
             # 收集本层完成节点，剥离前缀后供下游以原始 key 引用
             for key in layer:
                 nr = self._state.nodes.get(key)

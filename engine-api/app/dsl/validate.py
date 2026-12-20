@@ -28,6 +28,10 @@ _NODE_REF = re.compile(r"\bnodes\.([a-z][a-zA-Z0-9_-]{0,63})")
 _BRANCH_NODE_TYPES = {"condition", "human_gate"}
 
 MAX_SUBGRAPH_DEPTH = 4
+MAX_DSL_NODES = 200
+"""单个工作流（含所有子图）允许的最大节点总数，防止超大 DSL 拖垮校验与调度。"""
+MAX_DSL_BRANCHES = 32
+"""单个 parallel / condition 节点允许的最大分支数。"""
 """嵌套子图的最大层数，与前端 dsl/validate.ts 及画布下钻同一口径。
 
 以前只有前端「即时校验」有这个上限，画布导航和发布校验都能无限下钻，
@@ -138,6 +142,17 @@ def validate_dsl(raw: dict[str, Any], settings: Settings) -> ValidationResult:
     # 1) Schema 层（Pydantic）
     try:
         dsl = WorkflowDsl.model_validate(raw)
+    except RecursionError:
+        # 病态深嵌套的 JSON 在 Pydantic 递归校验前就会被截住，避免请求打穿栈。
+        return ValidationResult(
+            ok=False,
+            errors=[
+                DslError(
+                    code=DSL_VALIDATION,
+                    message=f"subgraph nesting exceeds {MAX_SUBGRAPH_DEPTH} levels",
+                )
+            ],
+        )
     except ValidationError as exc:
         errors = [
             DslError(
@@ -151,6 +166,9 @@ def validate_dsl(raw: dict[str, Any], settings: Settings) -> ValidationResult:
 
     errors: list[DslError] = []
     nodes = {n.key: n for n in dsl.nodes}
+
+    # 1.5) 规模上限：节点总数（含嵌套子图）与分支数（parallel 分支 / condition case）
+    errors.extend(_structure_limit_errors(dsl))
 
     # 2) 重复 nodeKey
     seen: set[str] = set()
@@ -295,6 +313,59 @@ def validate_dsl(raw: dict[str, Any], settings: Settings) -> ValidationResult:
     if errors:
         return ValidationResult(ok=False, errors=errors)
     return ValidationResult(ok=True, normalized_dsl=dsl.canonical_dump(), checksum=checksum_of(dsl))
+
+
+def _structure_limit_errors(dsl: WorkflowDsl) -> list[DslError]:
+    """节点总数、平行分支数、条件分支数的硬上限；只统计不执行。"""
+    errors: list[DslError] = []
+
+    def walk(nodes: list[Any], *, depth: int) -> int:
+        count = 0
+        for node in nodes:
+            count += 1
+            if node.type == "parallel":
+                branches = node.config.branches
+                if len(branches) > MAX_DSL_BRANCHES:
+                    errors.append(
+                        DslError(
+                            code=DSL_VALIDATION,
+                            node_key=node.key,
+                            message=(
+                                f"parallel node '{node.key}' has {len(branches)} branches, "
+                                f"exceeds limit {MAX_DSL_BRANCHES}"
+                            ),
+                        )
+                    )
+                if depth < MAX_SUBGRAPH_DEPTH:
+                    for branch in branches.values():
+                        count += walk(branch.nodes, depth=depth + 1)
+            elif node.type == "condition":
+                cases = node.config.cases
+                if len(cases) > MAX_DSL_BRANCHES:
+                    errors.append(
+                        DslError(
+                            code=DSL_VALIDATION,
+                            node_key=node.key,
+                            message=(
+                                f"condition node '{node.key}' has {len(cases)} cases, "
+                                f"exceeds limit {MAX_DSL_BRANCHES}"
+                            ),
+                        )
+                    )
+            elif node.type == "loop":
+                if depth < MAX_SUBGRAPH_DEPTH:
+                    count += walk(node.config.body.nodes, depth=depth + 1)
+        return count
+
+    total = walk(dsl.nodes, depth=0)
+    if total > MAX_DSL_NODES:
+        errors.append(
+            DslError(
+                code=DSL_VALIDATION,
+                message=f"workflow has {total} nodes, exceeds limit {MAX_DSL_NODES}",
+            )
+        )
+    return errors
 
 
 def _nested_nodes(dsl: WorkflowDsl) -> list[tuple[str, Any]]:

@@ -241,7 +241,21 @@ onMounted(() => load())
               colspan="5"
               class="af-empty"
             >
-              暂无工作流——从右上角「新建工作流」开始第一张图纸。
+              <template v-if="keyword || status">
+                没有符合当前筛选条件的工作流。
+                <button
+                  class="af-btn af-btn--sm"
+                  @click="keyword = ''; status = ''; load()"
+                >
+                  清空筛选
+                </button>
+              </template>
+              <template v-else-if="canEdit">
+                还没有工作流，点击右上角「＋ 新建工作流」开始。
+              </template>
+              <template v-else>
+                还没有工作流；只读成员可以查看，新建需要编辑权限。
+              </template>
             </td>
           </tr>
         </tbody>

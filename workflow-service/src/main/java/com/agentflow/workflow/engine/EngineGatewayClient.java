@@ -26,23 +26,59 @@ public class EngineGatewayClient {
     /** 试跑要等上游节点真实跑完，读超时必须比普通调度请求长。 */
     private final RestClient slow;
     private final String internalToken;
+    /** AF3-31：下游不可用时短超时 + 熔断，统一快速返回 AGT-UPSTREAM-001。 */
+    private final int failureThreshold;
+    private final long cooldownMs;
+    private int consecutiveFailures;
+    private long openUntilMillis;
 
+    /** 兼容既有单测/手工构造：普通调用 5s 读超时、试跑 150s、连续 5 次失败熔断 10s。 */
+    public EngineGatewayClient(String gatewayBaseUrl, String internalToken,
+                               RestClient.Builder builder) {
+        this(gatewayBaseUrl, internalToken, builder, 5_000L, 150_000L, 5, 10_000L);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public EngineGatewayClient(
             @Value("${agentflow.gateway.base-url}") String gatewayBaseUrl,
             @Value("${agentflow.gateway.internal-token}") String internalToken,
-            RestClient.Builder builder) {
+            RestClient.Builder builder,
+            @Value("${agentflow.engine.call-timeout-ms:5000}") long callTimeoutMs,
+            @Value("${agentflow.engine.preview-timeout-ms:150000}") long previewTimeoutMs,
+            @Value("${agentflow.engine.call-circuit.failure-threshold:5}") int failureThreshold,
+            @Value("${agentflow.engine.call-circuit.cooldown-ms:10000}") long cooldownMs) {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(2_000);
-        factory.setReadTimeout(15_000);
+        factory.setReadTimeout((int) Math.max(1_000L, callTimeoutMs));
         this.http = builder.baseUrl(gatewayBaseUrl + "/engine/internal")
                 .requestFactory(factory).build();
         this.control = builder.baseUrl(gatewayBaseUrl).requestFactory(factory).build();
         SimpleClientHttpRequestFactory slowFactory = new SimpleClientHttpRequestFactory();
         slowFactory.setConnectTimeout(2_000);
-        slowFactory.setReadTimeout(150_000);
+        slowFactory.setReadTimeout((int) Math.max(callTimeoutMs, previewTimeoutMs));
         this.slow = builder.baseUrl(gatewayBaseUrl + "/engine/internal")
                 .requestFactory(slowFactory).build();
         this.internalToken = internalToken;
+        this.failureThreshold = Math.max(1, failureThreshold);
+        this.cooldownMs = Math.max(1_000L, cooldownMs);
+    }
+
+    private synchronized void beforeCall() {
+        if (System.currentTimeMillis() < openUntilMillis) {
+            throw new BusinessException(ErrorCode.AGT_UPSTREAM_001,
+                    "engine service unavailable (circuit open)");
+        }
+    }
+
+    private synchronized void onCallSuccess() {
+        consecutiveFailures = 0;
+    }
+
+    private synchronized void onCallFailure() {
+        consecutiveFailures++;
+        if (consecutiveFailures >= failureThreshold) {
+            openUntilMillis = System.currentTimeMillis() + cooldownMs;
+        }
     }
 
     public record DslErrorItem(String code, String message, String nodeKey, String path) {
@@ -72,26 +108,34 @@ public class EngineGatewayClient {
     }
 
     public DslValidationResponse validateDsl(Map<String, Object> dsl) {
+        beforeCall();
         try {
-            return http.post().uri("/dsl/validate")
+            DslValidationResponse response = http.post().uri("/dsl/validate")
                     .headers(this::applyInternal)
                     .body(Map.of("dsl", dsl))
                     .retrieve()
                     .body(DslValidationResponse.class);
+            onCallSuccess();
+            return response;
         } catch (RestClientException e) {
+            onCallFailure();
             throw new BusinessException(ErrorCode.AGT_UPSTREAM_001, "engine unreachable");
         }
     }
 
     public Map<String, Object> submitExecution(Map<String, Object> request) {
+        beforeCall();
         try {
-            return http.post().uri("/executions")
+            Map<String, Object> response = http.post().uri("/executions")
                     .headers(this::applyInternal)
                     .body(request)
                     .retrieve()
                     .body(new org.springframework.core.ParameterizedTypeReference<>() {
                     });
+            onCallSuccess();
+            return response;
         } catch (ResourceAccessException e) {
+            onCallFailure();
             // 区分「引擎一定没收到」和「引擎可能已收到但响应超时」。
             // 连接失败（ConnectException/UnknownHostException）→ 引擎没收到 → AGT_UPSTREAM_001
             // 读超时（SocketTimeoutException 在连接建立后发生）→ 引擎可能已收到 → AGT_UPSTREAM_002
@@ -100,16 +144,33 @@ public class EngineGatewayClient {
                         "engine dispatch unknown: read timeout, engine may have received");
             }
             throw new BusinessException(ErrorCode.AGT_UPSTREAM_001, "engine dispatch failed");
+        } catch (RestClientResponseException e) {
+            onCallFailure();
+            // 网关代理到引擎读超时返回 502 AGT-UPSTREAM-002：保留「派发结果未知」语义
+            if (e.getStatusCode().value() == 502
+                    && e.getResponseBodyAsString().contains("AGT-UPSTREAM-002")) {
+                throw new BusinessException(ErrorCode.AGT_UPSTREAM_002,
+                        "engine dispatch unknown: gateway read timeout, engine may have received");
+            }
+            throw new BusinessException(ErrorCode.AGT_UPSTREAM_001, "engine dispatch failed");
         } catch (RestClientException e) {
+            onCallFailure();
             throw new BusinessException(ErrorCode.AGT_UPSTREAM_001, "engine dispatch failed");
         }
     }
 
     /** 判断是否为「连接已建立但读取响应超时」——此时引擎可能已写入 ExecutionCreated 事件。 */
-    private static boolean isReadTimeout(ResourceAccessException e) {
+    static boolean isReadTimeout(ResourceAccessException e) {
         Throwable cause = e.getCause();
         while (cause != null) {
             if (cause instanceof java.net.SocketTimeoutException) {
+                // 连接阶段的超时（"Connect timed out"）请求还没发出，引擎不可能收到，
+                // 不能归入 DISPATCH_UNKNOWN；只有连接建立后的读超时才可能是「已收到」。
+                String message = cause.getMessage();
+                if (message != null
+                        && message.toLowerCase(java.util.Locale.ROOT).contains("connect")) {
+                    return false;
+                }
                 return true;
             }
             cause = cause.getCause();
@@ -125,19 +186,24 @@ public class EngineGatewayClient {
      */
     @SuppressWarnings("unchecked")
     public Map<String, Object> previewNode(Map<String, Object> request) {
+        beforeCall();
         try {
             Map<String, Object> body = slow.post().uri("/nodes/preview")
                     .headers(this::applyInternal)
                     .body(request)
                     .retrieve()
                     .body(Map.class);
+            onCallSuccess();
             return body == null ? Map.of() : body;
         } catch (RestClientResponseException e) {
             if (e.getStatusCode().value() == 422 || e.getStatusCode().value() == 400) {
+                onCallSuccess();
                 throw new BusinessException(ErrorCode.DSL_VALIDATION_001, engineMessage(e));
             }
+            onCallFailure();
             throw new BusinessException(ErrorCode.AGT_UPSTREAM_001, "engine preview failed");
         } catch (RestClientException e) {
+            onCallFailure();
             throw new BusinessException(ErrorCode.AGT_UPSTREAM_001, "engine unreachable");
         }
     }
@@ -165,6 +231,37 @@ public class EngineGatewayClient {
     }
 
     /**
+     * 通知引擎清理知识库向量（AF3-16）。契约见与引擎分支约定的 api-contract：
+     * POST /internal/knowledge/vectors/delete，头 X-Internal-Token + traceparent，
+     * 体 {tenantId, knowledgeBaseId, documentId?}；省略 documentId 时删除整个知识库的向量，
+     * 提供时按「租户+知识库+文档」精确删除；返回 {deleted: n}。幂等。
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> deleteKnowledgeVectors(String tenantId, String knowledgeBaseId,
+                                                      String documentId) {
+        Map<String, Object> payload = new java.util.LinkedHashMap<>();
+        payload.put("tenantId", tenantId);
+        payload.put("knowledgeBaseId", knowledgeBaseId);
+        if (documentId != null) {
+            payload.put("documentId", documentId);
+        }
+        beforeCall();
+        try {
+            Map<String, Object> body = http.post().uri("/knowledge/vectors/delete")
+                    .headers(this::applyInternal)
+                    .body(payload)
+                    .retrieve()
+                    .body(Map.class);
+            onCallSuccess();
+            return body == null ? Map.of() : body;
+        } catch (RestClientException e) {
+            onCallFailure();
+            throw new BusinessException(ErrorCode.AGT_UPSTREAM_001,
+                    "engine knowledge cleanup failed");
+        }
+    }
+
+    /**
      * 事件尾读 URI。spaceId 非空时把空间谓词下推到引擎，避免单次请求
      * 无条件读到全租户事件；为空时保留全局语义（系统级投影器，见 EventProjector）。
      * 包级可见，供契约测试断言下推参数不会随重构悄悄退化。
@@ -176,6 +273,7 @@ public class EngineGatewayClient {
     }
 
     public EventsPage tailEvents(long afterSeq, int limit, String spaceId) {
+        beforeCall();
         try {
             Map<String, Object> vars = new java.util.HashMap<>();
             vars.put("a", afterSeq);
@@ -183,25 +281,32 @@ public class EngineGatewayClient {
             if (spaceId != null && !spaceId.isBlank()) {
                 vars.put("s", spaceId);
             }
-            return http.get()
+            EventsPage page = http.get()
                     .uri(eventsUri(spaceId), vars)
                     .headers(this::applyInternal)
                     .retrieve()
                     .body(EventsPage.class);
+            onCallSuccess();
+            return page;
         } catch (RestClientException e) {
+            onCallFailure();
             throw new BusinessException(ErrorCode.AGT_UPSTREAM_001, "engine tail failed");
         }
     }
 
     public EventsPage executionEvents(String executionId, long afterSeq, int limit) {
+        beforeCall();
         try {
-            return http.get()
+            EventsPage page = http.get()
                     .uri("/executions/{id}/events?after_seq={a}&limit={l}",
                             executionId, afterSeq, limit)
                     .headers(this::applyInternal)
                     .retrieve()
                     .body(EventsPage.class);
+            onCallSuccess();
+            return page;
         } catch (RestClientException e) {
+            onCallFailure();
             throw new BusinessException(ErrorCode.AGT_UPSTREAM_001, "engine events failed");
         }
     }
@@ -246,19 +351,24 @@ public class EngineGatewayClient {
      * 因为处置不同——前者不会再有事件来了，后者可能只是抖动，得再看一轮。
      */
     public Optional<Map<String, Object>> findExecutionState(String executionId) {
+        beforeCall();
         try {
             Map<String, Object> body = http.get()
                     .uri("/executions/{id}/state", executionId)
                     .headers(this::applyInternal)
                     .retrieve()
                     .body(Map.class);
+            onCallSuccess();
             return Optional.ofNullable(body);
         } catch (RestClientResponseException e) {
             if (e.getStatusCode().value() == 404) {
+                onCallSuccess();
                 return Optional.empty();
             }
+            onCallFailure();
             throw new BusinessException(ErrorCode.AGT_UPSTREAM_001, "engine state failed");
         } catch (RestClientException e) {
+            onCallFailure();
             throw new BusinessException(ErrorCode.AGT_UPSTREAM_001, "engine state failed");
         }
     }

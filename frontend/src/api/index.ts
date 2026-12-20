@@ -1,5 +1,6 @@
 import { del, get, patch, post, put } from './http'
 import type {
+  AccountExportData,
   AuthConfigData,
   BootstrapData,
   ConnectorDto,
@@ -17,6 +18,7 @@ import type {
   InviteCreateRequest,
   InviteCreateResult,
   InviteView,
+  KnowledgeCleanupTask,
   LoginData,
   MeData,
   RegisterRequest,
@@ -32,6 +34,10 @@ import type {
   NodeIo,
   NodePreviewResult,
   PageResult,
+  DeleteAccountResult,
+  RetentionRunReport,
+  SideEffectRecord,
+  TenantLimitUpdateResult,
   TriggerData,
   TriggerDto,
   TriggerType,
@@ -41,6 +47,7 @@ import type {
   WorkflowVersionDto,
 } from '@/types/api'
 import type { WorkflowDsl } from '@/dsl/types'
+import type { components } from '@/types/api.generated'
 
 export const authApi = {
   login: (email: string, password: string) =>
@@ -51,6 +58,10 @@ export const authApi = {
   logout: () => post<void>('/auth/logout'),
   me: () => get<MeData>('/auth/me'),
   bootstrap: () => get<BootstrapData>('/auth/bootstrap'),
+  /** 导出当前用户自己的数据（JSON）。 */
+  exportAccount: () => get<AccountExportData>('/auth/account/export'),
+  /** 注销当前账号：资源转给同空间其他管理员，失败时 409 带具体原因。 */
+  deleteAccount: () => del<DeleteAccountResult>('/auth/account'),
 }
 
 export const inviteApi = {
@@ -345,6 +356,9 @@ export interface AdminSweepReport {
   failed: number
 }
 
+/** 由入库 OpenAPI 重新生成的请求体类型（`npm run gen:api-types`）。 */
+type AdminLimitRequest = Required<Pick<components['schemas']['LimitRequest'], 'callLimit' | 'tokenLimit'>>
+
 export const adminApi = {
   usage: (period?: string) =>
     get<AdminUsage>('/admin/usage', period ? { period } : undefined),
@@ -355,6 +369,32 @@ export const adminApi = {
     get<AdminStaleExecution[]>('/admin/executions/stale', limit ? { limit } : undefined),
   /** 立刻跑一轮看护（幂等，可重复点）。 */
   sweepExecutions: () => post<AdminSweepReport>('/admin/executions/sweep'),
+  /** 修改租户月度限额（calls / tokens；0 表示该维度不限，同时同步当月账本行）。 */
+  updateTenantLimits: (tenantId: string, body: AdminLimitRequest) =>
+    put<TenantLimitUpdateResult>(`/admin/tenants/${encodeURIComponent(tenantId)}/limits`, body),
+  /** 外部调用（连接器副作用）记录：可过滤租户与状态。 */
+  sideEffects: (params: { tenantId?: string; status?: string; limit?: number } = {}) =>
+    get<SideEffectRecord[]>('/admin/connectors/side-effects', params),
+  /** 管理员把在途 / 未知记录标为 UNKNOWN（幂等键含 / 与 #，放在 JSON 请求体里传递）。 */
+  markSideEffectUnknown: (key: string) =>
+    post<{ idempotencyKey: string; status: string }>(
+      '/admin/connectors/side-effects/mark-unknown',
+      { idempotencyKey: key },
+    ),
+  /** 管理员删除外部调用记录以允许重新调用（副作用可能重复执行，需人工确认）。 */
+  deleteSideEffect: (key: string) =>
+    post<{ idempotencyKey: string; deleted: boolean }>(
+      '/admin/connectors/side-effects/delete',
+      { idempotencyKey: key },
+    ),
+  /** 知识库向量清理任务列表（outbox）。 */
+  knowledgeCleanup: (params: { tenantId?: string; status?: string; limit?: number } = {}) =>
+    get<KnowledgeCleanupTask[]>('/admin/knowledge/cleanup', params),
+  /** 重试失败的向量清理任务。 */
+  retryKnowledgeCleanup: (id: string) =>
+    post<{ id: string; status: string }>(`/admin/knowledge/cleanup/${encodeURIComponent(id)}/retry`, {}),
+  /** 手动触发一轮保留期归档 / 清理。 */
+  runRetention: () => post<RetentionRunReport>('/admin/retention/run', {}),
 }
 
 export const llmApi = {

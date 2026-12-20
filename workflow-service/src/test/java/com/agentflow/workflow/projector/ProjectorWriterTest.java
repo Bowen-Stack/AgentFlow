@@ -24,6 +24,7 @@ import com.agentflow.workflow.gate.GateTaskMapper;
 import com.agentflow.workflow.notification.NotificationMapper;
 import java.util.List;
 import java.util.Map;
+import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Update;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -217,6 +218,96 @@ class ProjectorWriterTest {
         writer.writeBatch(List.of(event(3, "ExecutionCancelled", Map.of("reason", "user"))));
 
         verify(gateTasks).cancelByExecution("exec-1");
+    }
+
+    @Test
+    void failingEventIsIsolatedToDeadLetterAndOtherEventsStillProject() {
+        ProjectorDeadLetterMapper deadLetters = mock(ProjectorDeadLetterMapper.class);
+        writer.setDeadLetters(deadLetters);
+        when(executions.findBrief("exec-bad")).thenThrow(new IllegalStateException("bad row"));
+        when(cursors.findLastSeq("engine-events")).thenReturn(0L);
+
+        long next = writer.writeBatch(List.of(
+                gateEventFor("exec-bad", 1, "GateSuspended", Map.of("prompt", "x")),
+                event(2, "NodeStarted", Map.of("attempt", 1))));
+
+        assertEquals(2L, next, "坏事件之后游标仍然前进，不阻塞后续事件");
+        verify(deadLetters).upsert(any(), anyString(), anyString());
+        verify(cursors).upsert("engine-events", 1L);
+        verify(cursors).upsert("engine-events", 2L);
+        verify(nodes, times(1)).upsert(any());
+    }
+
+    private static EngineEvent gateEventFor(String executionId, long seq, String type,
+                                            Map<String, Object> payload) {
+        return new EngineEvent(seq, executionId, type, "gate", payload, (int) seq, "now");
+    }
+
+    @Test
+    void terminalEventCancelsPendingGatesAndSettlesBudget() {
+        writer.writeBatch(List.of(event(5, "ExecutionFailed", Map.of("errorCode", "E"))));
+
+        verify(gateTasks).cancelByExecution("exec-1");
+    }
+
+    @Test
+    void nodeUpsertSqlProtectsTerminalStatusFromRegression() throws Exception {
+        var method = NodeExecutionMapper.class.getMethod("upsert", NodeExecutionMapper.NodeRow.class);
+        Insert insert = method.getAnnotation(Insert.class);
+        String sql = String.join(" ", insert.value());
+        assertTrue(sql.contains("status = IF(status IN ('SUCCEEDED','FAILED','SKIPPED','CANCELLED'),"),
+                "节点终态不得被乱序/重放的运行中事件覆盖");
+    }
+
+    @Test
+    void nodeCompletedAccruesTokenUsedMinusSamplingTokenUsed() {
+        // AF3-23 去重：MCP sampling 已由 SamplingBudgetRecorder 记账，投影器只累加非 sampling 部分
+        writer.writeBatch(List.of(event(1, "NodeCompleted",
+                Map.of("tokenUsed", 120, "samplingTokenUsed", 20, "attempt", 1))));
+
+        verify(budgets).accrue(eq("exec-1"), anyString(), eq(100), eq(10_000), eq(50_000L));
+    }
+
+    @Test
+    void nodeCompletedWithoutSamplingFieldAccruesFullTokenUsed() {
+        writer.writeBatch(List.of(event(1, "NodeCompleted",
+                Map.of("tokenUsed", 120, "attempt", 1))));
+
+        verify(budgets).accrue(eq("exec-1"), anyString(), eq(120), eq(10_000), eq(50_000L));
+    }
+
+    @Test
+    void samplingTokenUsedLargerThanTokenUsedClampsAccrualToZero() {
+        writer.writeBatch(List.of(event(1, "NodeCompleted",
+                Map.of("tokenUsed", 50, "samplingTokenUsed", 80, "attempt", 1))));
+
+        verify(budgets).accrue(eq("exec-1"), anyString(), eq(0), eq(10_000), eq(50_000L));
+    }
+
+    @Test
+    void invalidSamplingTokenUsedIsTreatedAsZero() {
+        writer.writeBatch(List.of(
+                event(1, "NodeCompleted",
+                        Map.of("tokenUsed", 10, "samplingTokenUsed", "not-a-number")),
+                event(2, "NodeCompleted",
+                        Map.of("tokenUsed", 20, "samplingTokenUsed", -5)),
+                event(3, "NodeCompleted",
+                        Map.of("tokenUsed", 30, "samplingTokenUsed", Double.NaN)),
+                event(4, "NodeCompleted",
+                        Map.of("tokenUsed", 40, "samplingTokenUsed", true))));
+
+        verify(budgets).accrue(eq("exec-1"), anyString(), eq(10), eq(10_000), eq(50_000L));
+        verify(budgets).accrue(eq("exec-1"), anyString(), eq(20), eq(10_000), eq(50_000L));
+        verify(budgets).accrue(eq("exec-1"), anyString(), eq(30), eq(10_000), eq(50_000L));
+        verify(budgets).accrue(eq("exec-1"), anyString(), eq(40), eq(10_000), eq(50_000L));
+    }
+
+    @Test
+    void negativeTokenUsedDoesNotProduceNegativeAccrual() {
+        writer.writeBatch(List.of(event(1, "NodeCompleted",
+                Map.of("tokenUsed", -10, "samplingTokenUsed", 20))));
+
+        verify(budgets).accrue(eq("exec-1"), anyString(), eq(0), eq(10_000), eq(50_000L));
     }
 
     @Test

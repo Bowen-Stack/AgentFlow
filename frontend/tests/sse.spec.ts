@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { openSse, MAX_BUFFER_CHARS, MAX_DATA_LINES } from '@/api/sse'
+import {
+  isRealtimeConnectionLimitError,
+  MAX_BUFFER_CHARS,
+  MAX_DATA_LINES,
+  openSse,
+  SseHttpError,
+} from '@/api/sse'
 import type { SseFrame } from '@/api/sse'
 
 const encoder = new TextEncoder()
@@ -129,5 +135,44 @@ describe('sse client', () => {
     const err = await collectError()
     expect(String(err)).toContain('data 行')
     expect(cancel).toHaveBeenCalled()
+  })
+
+  it('解析 ProblemDetail 错误体并识别每用户实时连接数超限（429）', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 429,
+      body: null,
+      text: async () => JSON.stringify({
+        status: 429,
+        code: 'AGT-RATE_LIMIT-001',
+        detail: 'too many realtime connections for user (max 5)',
+        traceId: 't-429',
+      }),
+    }))
+    const err = await new Promise<unknown>((resolve) => {
+      openSse('/x', { headers: {} }, { onFrame: () => {}, onError: resolve })
+    })
+    expect(err).toBeInstanceOf(SseHttpError)
+    const httpErr = err as SseHttpError
+    expect(httpErr.status).toBe(429)
+    expect(httpErr.code).toBe('AGT-RATE_LIMIT-001')
+    expect(httpErr.detail).toContain('too many realtime connections')
+    expect(String(err)).toContain('429')
+    expect(isRealtimeConnectionLimitError(err)).toBe(true)
+  })
+
+  it('普通 HTTP 错误不会被误判为实时连接超限', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 401,
+      body: null,
+      text: async () => JSON.stringify({ code: 'AGT-AUTH-001', detail: 'missing bearer token' }),
+    }))
+    const err = await new Promise<unknown>((resolve) => {
+      openSse('/x', { headers: {} }, { onFrame: () => {}, onError: resolve })
+    })
+    expect(err).toBeInstanceOf(SseHttpError)
+    expect((err as SseHttpError).code).toBe('AGT-AUTH-001')
+    expect(isRealtimeConnectionLimitError(err)).toBe(false)
   })
 })

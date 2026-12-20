@@ -49,7 +49,7 @@ class _FakePool:
         return [{"execution_id": str(i)} for i in self.ids]
 
     async def fetchrow(self, sql, ids):
-        return {"events": len(ids) * 3, "node_io": len(ids)}
+        return {"events": len(ids) * 3, "node_io": len(ids), "overflow": 0}
 
     def acquire(self):
         return _Acquire(_FakeConn(self.executed))
@@ -65,6 +65,7 @@ async def test_dry_run_counts_without_executing_moves() -> None:
         "executions": 2,
         "events": 6,
         "nodeIo": 2,
+        "eventOverflow": 0,
     }
     assert pool.executed == []
 
@@ -74,10 +75,11 @@ async def test_apply_moves_all_tables_in_one_transaction_per_batch() -> None:
     report = await archive_executions(pool, older_than_months=3, batch_size=2, apply=True)
     assert report["executions"] == 3
     assert report["batches"] == 2  # 2 + 1
-    assert len(pool.executed) == 10
+    assert len(pool.executed) == 12
     joined = "\n".join(sql for sql, _ in pool.executed)
     for table in (
         "side_effect_ledger_archive",
+        "event_overflow_archive",
         "execution_event_archive",
         "node_io_archive",
         "execution_spec_archive",
@@ -85,8 +87,8 @@ async def test_apply_moves_all_tables_in_one_transaction_per_batch() -> None:
     ):
         assert table in joined
     # 第一批 2 个执行，第二批 1 个
-    assert [len(args) for _, args in pool.executed][:5] == [2, 2, 2, 2, 2]
-    assert [len(args) for _, args in pool.executed][5:] == [1, 1, 1, 1, 1]
+    assert [len(args) for _, args in pool.executed][:6] == [2, 2, 2, 2, 2, 2]
+    assert [len(args) for _, args in pool.executed][6:] == [1, 1, 1, 1, 1, 1]
 
 
 async def test_rejects_invalid_arguments() -> None:
