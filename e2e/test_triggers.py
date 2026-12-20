@@ -54,9 +54,16 @@ def _published_workflow(client, editor_token, admin_token, dsl: dict | None = No
     return wf_id
 
 
-def _create_webhook(client, editor_token, wf_id: str) -> dict:
+def _create_webhook(client, editor_token, wf_id: str, require_signature: bool | None = None) -> dict:
+    """不传 require_signature 时按新触发器的默认行为：必须签名。
+
+    需要无签名调用的用例显式传 require_signature=False。
+    """
+    payload: dict = {"type": "WEBHOOK"}
+    if require_signature is not None:
+        payload["requireSignature"] = require_signature
     resp = client.post(f"/api/v1/workflows/{wf_id}/triggers",
-                       json={"type": "WEBHOOK"}, headers=headers(editor_token, SPACE_A))
+                       json=payload, headers=headers(editor_token, SPACE_A))
     assert resp.status_code == 200, resp.text
     return resp.json()["data"]
 
@@ -65,6 +72,8 @@ def test_webhook_triggers_real_execution(client, editor_token, admin_token):
     wf_id = _published_workflow(client, editor_token, admin_token)
     hook = _create_webhook(client, editor_token, wf_id)
     assert hook["token"] and hook["secret"] and hook["enabled"] is True
+    # 新触发器默认必须签名：无签名调用被拒绝，且提示指向 X-AF-Signature。
+    assert hook["requireSignature"] is True
 
     # create 一次性回明文，list 只回 hasSecret，不再回传密钥本体
     listed = client.get(f"/api/v1/workflows/{wf_id}/triggers",
@@ -73,6 +82,16 @@ def test_webhook_triggers_real_execution(client, editor_token, admin_token):
     listed_hook = next(t for t in listed.json()["data"] if t["id"] == hook["id"])
     assert listed_hook["hasSecret"] is True
     assert listed_hook.get("secret") is None
+    assert listed_hook["requireSignature"] is True
+
+    unsigned = client.post(f"/api/v1/hooks/{hook['token']}", json={"question": "无签名"})
+    assert unsigned.status_code == 403, unsigned.text
+    assert "X-AF-Signature" in unsigned.json()["detail"]
+
+    # 显式关闭「必须签名」后，存量集成方式（无签名调用）继续可用。
+    resp = client.patch(f"/api/v1/triggers/{hook['id']}", json={"requireSignature": False},
+                        headers=headers(editor_token, SPACE_A))
+    assert resp.status_code == 200, resp.text
 
     resp = client.post(f"/api/v1/hooks/{hook['token']}", json={"question": "来自 webhook"})
     assert resp.status_code == 200, resp.text
@@ -123,7 +142,7 @@ def test_webhook_verifies_signature_when_present(client, editor_token, admin_tok
 
 def test_webhook_idempotency_key_is_honored(client, editor_token, admin_token):
     wf_id = _published_workflow(client, editor_token, admin_token)
-    hook = _create_webhook(client, editor_token, wf_id)
+    hook = _create_webhook(client, editor_token, wf_id, require_signature=False)
     key = f"idem-{uuid.uuid4().hex[:10]}"
     hdrs = {"X-AF-Idempotency-Key": key}
 
