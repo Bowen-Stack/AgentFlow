@@ -1,8 +1,10 @@
 package com.agentflow.common.security;
 
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * 生产环境配置守护（fail-fast）。
@@ -38,6 +40,13 @@ public final class ProductionGuard {
     /** 明确表示非生产的取值：出现时豁免弱信号（便于本地以 prod profile 调试）；
      *  但显式 AF_PRODUCTION=true 是更强的生产声明，不被 dev 标记覆盖。 */
     private static final Set<String> DEV_MARKERS = Set.of("dev", "local", "test", "development");
+
+    /** 配置示例里的占位符/低熵值（AF-10）：生产守护必须拒绝，而不是只拒绝已知 dev 默认值。 */
+    private static final Pattern PLACEHOLDER = Pattern.compile(
+            "(?i)(change[_\\- ]?me|changeme|placeholder|replace[_\\- ]?me|replaceme"
+                    + "|your[_\\- ]?(secret|token|key|password)|^example|example$|sample"
+                    + "|todo|fixme|dummy|insufficient|not[-_ ]?set|\\.\\.\\.|<[^>]+>|\\$\\{[^}]+})");
+    private static final int MIN_STRONG_LENGTH = 12;
 
     private ProductionGuard() {
     }
@@ -88,13 +97,44 @@ public final class ProductionGuard {
         if (!productionEnabled()) {
             return;
         }
-        if (value == null || value.isBlank()
-                || value.toLowerCase(Locale.ROOT).startsWith("dev-")
-                || WEAK_VALUES.contains(value.trim())) {
+        if (isWeakValue(value)) {
             throw new IllegalStateException(
                     "FAIL-FAST: " + name
-                            + " still uses a development default. Provide a strong value in production.");
+                            + " still uses a development default, placeholder or low-entropy value."
+                            + " Provide a strong random value in production.");
         }
+    }
+
+    /**
+     * 判断是否属于弱值/占位符/低熵值（AF-10）。包级可见便于纯判定单测。
+     *
+     * <p>覆盖：已知 dev 默认值、{@code CHANGE_ME_*} / {@code changeme} / {@code <...>} /
+     * {@code ${...}} 这类示例占位符、过短值（&lt;12）、去重后字符数 ≤4 的低熵值
+     * （如 {@code aaaaaaaaaaaa}、{@code 123412341234}）。
+     */
+    static boolean isWeakValue(String value) {
+        if (value == null || value.isBlank()) {
+            return true;
+        }
+        String trimmed = value.trim();
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("dev-") || WEAK_VALUES.contains(trimmed)) {
+            return true;
+        }
+        if (PLACEHOLDER.matcher(trimmed).find()) {
+            return true;
+        }
+        if (trimmed.length() < MIN_STRONG_LENGTH) {
+            return true;
+        }
+        Set<Character> distinct = new HashSet<>();
+        for (int i = 0; i < trimmed.length(); i++) {
+            distinct.add(trimmed.charAt(i));
+            if (distinct.size() > 4) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** 生产环境要求指定布尔开关为 true（如 cookie-secure）。 */
