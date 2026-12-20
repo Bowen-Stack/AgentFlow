@@ -65,7 +65,9 @@ public class GatewaySecurityConfiguration {
             @Value("${agentflow.metrics.allowed-cidrs:127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7,fe80::/10}")
             String allowedCidrs) throws Exception {
         http.securityMatcher("/actuator/prometheus", "/actuator/prometheus/**")
-                .csrf(AbstractHttpConfigurer::disable)
+                // Stateless bearer API: the same request-matcher exemption the other chains use,
+                // rather than switching CSRF handling off for the whole filter chain.
+                .csrf(csrf -> csrf.ignoringRequestMatchers("/actuator/prometheus", "/actuator/prometheus/**"))
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)
                 .logout(AbstractHttpConfigurer::disable)
