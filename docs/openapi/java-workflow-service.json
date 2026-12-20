@@ -2360,7 +2360,7 @@
     },
     "/api/v1/admin/knowledge/cleanup": {
       "get": {
-        "operationId": "list",
+        "operationId": "adminKnowledgeCleanupList",
         "parameters": [
           {
             "in": "query",
@@ -2407,7 +2407,7 @@
     },
     "/api/v1/admin/knowledge/cleanup/{id}/retry": {
       "post": {
-        "operationId": "retry",
+        "operationId": "adminKnowledgeCleanupRetry",
         "parameters": [
           {
             "in": "path",
@@ -2437,7 +2437,7 @@
     },
     "/api/v1/admin/retention/run": {
       "post": {
-        "operationId": "run",
+        "operationId": "adminRetentionRun",
         "responses": {
           "200": {
             "content": {
@@ -2527,7 +2527,7 @@
     },
     "/api/v1/auth/account": {
       "delete": {
-        "operationId": "delete",
+        "operationId": "deleteAccount",
         "responses": {
           "200": {
             "content": {
@@ -2547,7 +2547,7 @@
     },
     "/api/v1/auth/account/export": {
       "get": {
-        "operationId": "export",
+        "operationId": "exportAccountData",
         "responses": {
           "200": {
             "content": {

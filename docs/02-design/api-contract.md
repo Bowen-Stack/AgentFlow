@@ -33,10 +33,20 @@
 | POST | `/connectors/{id}/models/probe` `/connectors/{id}/mcp/tools` `/mcp/resources` `/mcp/prompts` | 模型清单 / MCP 工具·资源·提示清单探测（服务端解密凭据后出网） | EDITOR+ |
 | GET/POST | `/internal/connectors` `/internal/connectors/{id}/invoke` | 引擎侧目录与调用（X-Internal-Token） | 服务间 |
 | GET | `/admin/usage` `/admin/audit` | 复用 DocQA 管理端 | 平台 ADMIN |
+| GET | `/auth/account/export` | 导出当前用户自己的数据（账号、成员关系、工作流/版本、执行、触发器、知识库、评测、试跑、审计元数据，JSON） | 登录用户本人 |
+| DELETE | `/auth/account` | 注销账号：资源转移给同空间其他 OWNER/ADMIN；唯一平台管理员或唯一空间管理员返回 409 并说明原因；成功后吊销令牌并清 Cookie | 登录用户本人 |
+| PUT | `/admin/tenants/{tenantId}/limits` | 修改租户月度限额 `{callLimit, tokenLimit}`（0 表示不限），写 `tenant_limit` 并同步当月账本行 | 平台 ADMIN |
+| GET/POST | `/admin/knowledge/cleanup` `/admin/knowledge/cleanup/{id}/retry` | 查询知识库向量清理 outbox / 重试 FAILED 任务 | 平台 ADMIN |
+| POST | `/admin/retention/run` | 手动触发一轮执行/节点保留期归档清理 | 平台 ADMIN |
+| GET | `/admin/connectors/side-effects?tenantId=&status=&limit=` | 查询外部调用幂等账本（`connector_side_effect`） | 平台 ADMIN |
+| POST | `/admin/connectors/side-effects/mark-unknown` | 把记录标为 UNKNOWN，体 `{"idempotencyKey": "..."}`（幂等键形如 `executionId/nodeKey#fingerprint`，含 `/` `#`，必须走请求体不能放路径） | 平台 ADMIN |
+| POST | `/admin/connectors/side-effects/delete` | 删除幂等记录以允许重新调用（副作用可能重复执行），体 `{"idempotencyKey": "..."}` | 平台 ADMIN |
 
 连接器更新（PATCH `/connectors/{id}`）的 `config` 合并规则：`config.headers` 按键合并——请求中出现的键覆盖对应请求头，值为 `null` 或空字符串表示显式删除该请求头；请求中未出现但库内存在的敏感请求头自动保留（前端回传脱敏配置不会清掉隐藏凭据头），非敏感头以请求为准（未给出即删除）。顶层认证相关字段（`auth`/`oauth`/`apiKey` 等名称命中敏感词的字段）同理：请求缺省时沿用库内值，传 `null` 或空字符串表示显式删除，传其他值则以请求为准。请求完全省略 `config.headers` 时沿用库内整张表（保持向后兼容）。
 
 横切规则：跨租户访问一律 404 `WF-NOT_FOUND-001`；`policy.tokenBudget` / `maxSteps` / `deadlineMs` 必须为正数（0 或负数返回 400 `COM-VALIDATION-001`，与引擎一致），超出租户上限时钳制到上限并写审计 `WF-POLICY-CLAMPED`（请求被下调）；Kill Switch 开启时执行类请求 503 `AGT-UPSTREAM-003`。
+
+> OpenAPI 基线（`docs/openapi/java-*.json`）中每个操作使用全局唯一 `operationId`，新增接口使用带资源前缀的名称（如 `adminKnowledgeCleanupList`、`adminRetentionRun`、`deleteAccount`、`adminSideEffectDelete`），供前端 `npm run gen:api-types` 生成类型。
 
 #### 4.1.1 Webhook 触发与签名（V026 口径）
 

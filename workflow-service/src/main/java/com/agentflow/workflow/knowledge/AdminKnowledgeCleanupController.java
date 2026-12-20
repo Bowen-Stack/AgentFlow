@@ -5,6 +5,7 @@ import com.agentflow.common.error.BusinessException;
 import com.agentflow.common.error.ErrorCode;
 import com.agentflow.common.security.AuthenticatedUser;
 import com.agentflow.workflow.security.JwtAuthFilter;
+import io.swagger.v3.oas.annotations.Operation;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -25,6 +26,7 @@ public class AdminKnowledgeCleanupController {
         this.cleanup = cleanup;
     }
 
+    @Operation(operationId = "adminKnowledgeCleanupList")
     @GetMapping
     public ApiResponse<List<KnowledgeCleanupMapper.CleanupRow>> list(
             HttpServletRequest request,
@@ -36,6 +38,7 @@ public class AdminKnowledgeCleanupController {
         return ApiResponse.ok(cleanup.list(tenantId, status, size));
     }
 
+    @Operation(operationId = "adminKnowledgeCleanupRetry")
     @PostMapping("/{id}/retry")
     public ApiResponse<java.util.Map<String, Object>> retry(HttpServletRequest request,
                                                             @PathVariable String id) {

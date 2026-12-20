@@ -11,12 +11,13 @@ import static org.mockito.Mockito.when;
 import com.agentflow.common.error.BusinessException;
 import com.agentflow.common.error.ErrorCode;
 import com.agentflow.common.security.AuthenticatedUser;
+import com.agentflow.connector.dto.ConnectorDtos.SideEffectActionRequest;
 import com.agentflow.connector.service.SideEffectAdminService;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 
-/** AF3-19：管理员查询与处置外部调用记录。 */
+/** AF3-19：管理员查询与处置外部调用记录（幂等键走 JSON 请求体）。 */
 class AdminSideEffectControllerTest {
 
     private final SideEffectAdminService service = mock(SideEffectAdminService.class);
@@ -37,14 +38,28 @@ class AdminSideEffectControllerTest {
     }
 
     @Test
-    void adminCanListAndResolveUnknown() {
+    void adminCanListAndResolveUnknownWithSlashAndHashInKey() {
         when(service.list("space", "IN_PROGRESS", 50)).thenReturn(List.of());
+        String key = "exec-1/node-1#fingerprint-abc";
 
         assertEquals(List.of(), controller.list(request("ADMIN"), "space", "IN_PROGRESS", 50).data());
-        assertTrue(controller.markUnknown(request("ADMIN"), "k-1").data().containsKey("status"));
-        assertTrue((Boolean) controller.delete(request("ADMIN"), "k-1").data().get("deleted"));
-        verify(service).markUnknown("k-1");
-        verify(service).delete("k-1");
+        assertTrue(controller.markUnknown(request("ADMIN"), new SideEffectActionRequest(key))
+                .data().containsKey("status"));
+        assertTrue((Boolean) controller.delete(request("ADMIN"), new SideEffectActionRequest(key))
+                .data().get("deleted"));
+        verify(service).markUnknown(key);
+        verify(service).delete(key);
+    }
+
+    @Test
+    void blankKeyIsRejectedWithValidationError() {
+        var error = assertThrows(BusinessException.class,
+                () -> controller.markUnknown(request("ADMIN"), new SideEffectActionRequest(" ")));
+        assertEquals(ErrorCode.COM_VALIDATION_001, error.errorCode());
+
+        var missing = assertThrows(BusinessException.class,
+                () -> controller.delete(request("ADMIN"), null));
+        assertEquals(ErrorCode.COM_VALIDATION_001, missing.errorCode());
     }
 
     @Test
@@ -52,7 +67,7 @@ class AdminSideEffectControllerTest {
         doThrow(new BusinessException(ErrorCode.WF_NOT_FOUND_001, "resource not found"))
                 .when(service).markUnknown("ghost");
         var error = assertThrows(BusinessException.class,
-                () -> controller.markUnknown(request("ADMIN"), "ghost"));
+                () -> controller.markUnknown(request("ADMIN"), new SideEffectActionRequest("ghost")));
         assertEquals(ErrorCode.WF_NOT_FOUND_001, error.errorCode());
     }
 }

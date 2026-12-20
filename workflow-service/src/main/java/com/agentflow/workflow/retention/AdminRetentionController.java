@@ -5,6 +5,7 @@ import com.agentflow.common.error.BusinessException;
 import com.agentflow.common.error.ErrorCode;
 import com.agentflow.common.security.AuthenticatedUser;
 import com.agentflow.workflow.security.JwtAuthFilter;
+import io.swagger.v3.oas.annotations.Operation;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Map;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -22,6 +23,7 @@ public class AdminRetentionController {
         this.retention = retention;
     }
 
+    @Operation(operationId = "adminRetentionRun")
     @PostMapping("/run")
     public ApiResponse<Map<String, Object>> run(HttpServletRequest request) {
         var user = (AuthenticatedUser) request.getAttribute(JwtAuthFilter.ATTR_USER);

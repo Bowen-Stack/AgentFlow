@@ -6,6 +6,7 @@ import com.agentflow.common.error.ErrorCode;
 import com.agentflow.common.security.AccessTokenBlacklist;
 import com.agentflow.common.security.JwtService;
 import com.agentflow.workflow.security.JwtAuthFilter;
+import io.swagger.v3.oas.annotations.Operation;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
@@ -43,12 +44,14 @@ public class AccountController {
     }
 
     /** 导出自己的数据（JSON）。 */
+    @Operation(operationId = "exportAccountData")
     @GetMapping("/export")
     public ApiResponse<Map<String, Object>> export(HttpServletRequest request) {
         return ApiResponse.ok(accountService.export(requireUserId(request)));
     }
 
     /** 注销账号：资源转给同空间其他管理员；唯一管理员时 409 并说明原因。 */
+    @Operation(operationId = "deleteAccount")
     @DeleteMapping
     public ResponseEntity<ApiResponse<Map<String, Object>>> delete(HttpServletRequest request) {
         String userId = requireUserId(request);

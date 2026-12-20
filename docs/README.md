@@ -30,6 +30,7 @@
 |---|---|
 | [backup-restore.md](03-operations/backup-restore.md) | MySQL / PostgreSQL 备份恢复脚本（`ops/backup/`）、计划任务与恢复演练流程 |
 | [upgrade.md](03-operations/upgrade.md) | 存量库升级、Flyway checksum 核对（`scripts/flyway_checksum.py`）与安全修复选项 |
+| [retention.md](03-operations/retention.md) | 执行/节点/审计/引擎事件保留期、归档表、手动触发与审计清理的保守策略 |
 | [monitoring/README.md](../ops/monitoring/README.md) | Prometheus / Alertmanager 最小部署、真实指标与告警规则覆盖边界 |
 | [rollback-runbook.md](../ops/rollback-runbook.md) | 按镜像 digest 回滚的发布 runbook（与 `ops/docker-compose.*.yml`、`release.yml` 对齐） |
 

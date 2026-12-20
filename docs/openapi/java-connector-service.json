@@ -78,6 +78,24 @@
         },
         "type": "object"
       },
+      "ApiResponseMapStringObject": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "msg": {
+            "type": "string"
+          },
+          "traceId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ApiResponseMapStringString": {
         "properties": {
           "code": {
@@ -503,6 +521,17 @@
         },
         "type": "object"
       },
+      "SideEffectActionRequest": {
+        "properties": {
+          "idempotencyKey": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "idempotencyKey"
+        ],
+        "type": "object"
+      },
       "ToolItem": {
         "properties": {
           "description": {
@@ -546,7 +575,7 @@
   "paths": {
     "/api/v1/admin/connectors/side-effects": {
       "get": {
-        "operationId": "list",
+        "operationId": "adminSideEffectList",
         "parameters": [
           {
             "in": "query",
@@ -591,19 +620,19 @@
         ]
       }
     },
-    "/api/v1/admin/connectors/side-effects/{key}": {
-      "delete": {
-        "operationId": "delete",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "key",
-            "required": true,
-            "schema": {
-              "type": "string"
+    "/api/v1/admin/connectors/side-effects/delete": {
+      "post": {
+        "operationId": "adminSideEffectDelete",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SideEffectActionRequest"
+              }
             }
-          }
-        ],
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -621,19 +650,19 @@
         ]
       }
     },
-    "/api/v1/admin/connectors/side-effects/{key}/mark-unknown": {
+    "/api/v1/admin/connectors/side-effects/mark-unknown": {
       "post": {
-        "operationId": "markUnknown",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "key",
-            "required": true,
-            "schema": {
-              "type": "string"
+        "operationId": "adminSideEffectMarkUnknown",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SideEffectActionRequest"
+              }
             }
-          }
-        ],
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
