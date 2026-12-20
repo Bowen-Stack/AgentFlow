@@ -278,6 +278,32 @@ class BudgetServiceTest {
     }
 
     @Test
+    void samplingTokensWithoutCallAccrualStillEnforceCallQuota() {
+        setLimit("space", 2, 50_000);
+        setLimit("org", 2, 50_000);
+        // 先建账本行（按租户限额初始化）；预占后立刻结算释放
+        service.reserveExecution("child", "exec-seed", PERIOD);
+        service.settleExecution("exec-seed");
+
+        // 月度调用口径 = 完成的节点调用次数；sampling 只累计 token，不占用调用次数
+        service.accrue("child", PERIOD, 0, 500);
+        assertEquals(0, row("space")[0], "sampling token 不得增加 calls_used");
+        assertEquals(500, row("space")[1]);
+        assertEquals(500, row("org")[1]);
+
+        // 节点调用仍按次累计并受月度调用上限约束（limit=2）
+        service.accrue("child", PERIOD, 1, 10);
+        service.accrue("child", PERIOD, 1, 10);
+        assertEquals(2, row("space")[0]);
+        assertEquals(2, row("org")[0]);
+
+        // 已用满 2 次调用：在新的预占 +1 时被拒，按调用次数限额仍然成立
+        var rejected = assertThrows(BusinessException.class,
+                () -> service.reserveExecution("child", "exec-over-call-limit", PERIOD));
+        assertEquals(ErrorCode.WF_BUDGET_001, rejected.errorCode());
+    }
+
+    @Test
     void previewReservesAndSettlesWithTheSameCheck() {
         setLimit("space", 1, 50_000);
         BudgetService.Reservation reservation =

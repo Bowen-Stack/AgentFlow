@@ -195,7 +195,7 @@ function previewShareOfUsed(preview: number | undefined, used: number | undefine
           />
         </div>
         <div class="af-faint af-usage-card__foot">
-          {{ periodLabel }} · 按节点计，其中试跑 {{ num(budget?.previewCalls ?? 0) }} 次
+          {{ periodLabel }} · 按完成节点计（MCP sampling 不另计次），其中试跑 {{ num(budget?.previewCalls ?? 0) }} 次
         </div>
       </div>
 

@@ -342,7 +342,8 @@ final class McpConnectorClient {
             long completionTokens = upstream.path("usage").path("completion_tokens").asLong(0);
             samplingTokens[0] += promptTokens;
             samplingTokens[1] += completionTokens;
-            // AF3-23：反向调用模型也是真实费用，计入调用方租户（及祖先）的月度预算账本
+            // AF3-23：反向调用模型也是真实费用，token 计入调用方租户（及祖先）的月度预算账本；
+            // 调用次数仍由节点完成时统一计 1，这里不额外计次
             if (usageSink != null) {
                 long total = promptTokens + completionTokens;
                 usageSink.record(cmd.tenantId(), 1,
