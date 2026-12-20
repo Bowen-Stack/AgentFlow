@@ -2,7 +2,9 @@
 
 纪律：写事件 → 应用状态 → 对外可见；禁止先改状态再补事件。
 并发控制：aggregate_version 乐观并发，冲突重读重试 ≤3 次。
-溢出：NodeCompleted payload 超 256KB 时完整内容落 node_io，事件仅存引用+digest。
+溢出：payload 超 256KB 时完整内容按事件序号落 event_overflow，事件仅存引用+digest；
+NodeCompleted 的完整输出另写 node_io(OUT) 供节点 I/O 查询（其他事件不再写 node_io，
+避免同节点不同类事件互相覆盖）。
 """
 
 from __future__ import annotations
@@ -16,6 +18,57 @@ import asyncpg
 
 from ..errors import EventConcurrencyError, EventTerminalError
 from .types import TERMINAL_EVENTS, Event, EventType
+
+# 溢出时仍保留在事件引用里的结构化字段：这些是恢复/超时裁决/幂等账本路由
+# 直接读取的键，即使调用方还没回填 event_overflow 也能工作。
+_OVERFLOW_KEEP_FIELDS: dict[EventType, tuple[str, ...]] = {
+    EventType.GATE_SUSPENDED: (
+        "timeoutMs",
+        "timeoutAt",
+        "onTimeout",
+        "defaultBranch",
+        "approversRule",
+    ),
+    EventType.SIDE_EFFECT_INTENDED: (
+        "operationId",
+        "fingerprint",
+        "idempotencyKey",
+        "status",
+        "attempt",
+    ),
+    EventType.SIDE_EFFECT_IN_PROGRESS: (
+        "operationId",
+        "fingerprint",
+        "idempotencyKey",
+        "status",
+        "attempt",
+    ),
+    EventType.SIDE_EFFECT_COMPLETED: (
+        "operationId",
+        "fingerprint",
+        "idempotencyKey",
+        "status",
+        "attempt",
+        "resultRef",
+    ),
+    EventType.SIDE_EFFECT_UNKNOWN: (
+        "operationId",
+        "fingerprint",
+        "idempotencyKey",
+        "status",
+        "attempt",
+    ),
+}
+
+
+def _overflow_marker(
+    etype: EventType, payload: dict[str, Any], digest: str, size: int
+) -> dict[str, Any]:
+    marker: dict[str, Any] = {"_overflow": True, "digest": digest, "size": size}
+    for field in _OVERFLOW_KEEP_FIELDS.get(etype, ()):
+        if field in payload:
+            marker[field] = payload[field]
+    return marker
 
 
 class EventStore:
@@ -49,13 +102,17 @@ class EventStore:
         fencing_token: int | None = None,
     ) -> Event:
         etype = EventType(event_type)
+        original_payload = payload
         raw = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
-        if len(raw) > self._max_bytes and node_key is not None:
-            # 溢出：完整内容落 node_io(OUT)，事件存引用
-            digest = hashlib.sha256(raw).hexdigest()
-            node_io_spill = payload
-            payload = {"_overflow": True, "digest": digest, "size": len(raw)}
-            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        overflowed = len(raw) > self._max_bytes and node_key is not None
+        overflow_digest: str | None = None
+        overflow_payload: dict[str, Any] | None = None
+        if overflowed:
+            # 溢出：完整内容按事件序号落 event_overflow，事件存引用+关键结构化字段
+            overflow_digest = hashlib.sha256(raw).hexdigest()
+            overflow_payload = payload
+            payload = _overflow_marker(etype, payload, overflow_digest, len(raw))
+            raw = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
         terminal = etype in TERMINAL_EVENTS
 
         for _ in range(3):
@@ -111,19 +168,28 @@ class EventStore:
                     if etype == EventType.SIDE_EFFECT_INTENDED:
                         # 持久账本与事件同事务：同一操作身份只登记首次意图；
                         # 重试可能重复写 INTENDED，冲突时保留首次登记而不重放副作用。
+                        # 使用溢出前的原始 payload，避免大事件溢出时丢掉操作身份。
                         await conn.execute(
                             "INSERT INTO side_effect_ledger"
                             " (operation_id, fingerprint, execution_id, first_event_seq)"
                             " VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
-                            payload.get("operationId"),
-                            payload.get("fingerprint"),
+                            original_payload.get("operationId"),
+                            original_payload.get("fingerprint"),
                             execution_id,
                             rec["seq"],
                         )
-                    if node_io_spill is not None and node_key is not None:
-                        await self._upsert_node_io(
-                            conn, execution_id, node_key, "OUT", node_io_spill
+                    if overflowed and overflow_payload is not None:
+                        await self._insert_event_overflow(
+                            conn,
+                            execution_id,
+                            rec["seq"],
+                            overflow_payload,
+                            overflow_digest or "",
                         )
+                    if node_key is not None and etype == EventType.NODE_COMPLETED:
+                        spill = node_io_spill if node_io_spill is not None else overflow_payload
+                        if spill is not None:
+                            await self._upsert_node_io(conn, execution_id, node_key, "OUT", spill)
                     await conn.execute(
                         "INSERT INTO execution_tracker (execution_id, status, last_seq)"
                         " VALUES ($1, $2, $3)"
@@ -273,8 +339,11 @@ class EventStore:
         pool = self._require_pool()
         async with pool.acquire() as conn:
             rows = await conn.fetch(
-                "SELECT s.execution_id, s.node_key, s.payload"
+                "SELECT s.execution_id, s.node_key,"
+                " COALESCE(o.payload, s.payload) AS payload"
                 " FROM execution_event s"
+                " LEFT JOIN event_overflow o"
+                " ON o.execution_id = s.execution_id AND o.event_seq = s.seq"
                 " WHERE s.event_type = 'GateSuspended'"
                 " AND NOT EXISTS ("
                 " SELECT 1 FROM execution_event r"
@@ -333,6 +402,34 @@ class EventStore:
         async with pool.acquire() as conn:
             await conn.execute("DELETE FROM execution_spec WHERE execution_id = $1", execution_id)
 
+    async def get_overflow_payloads(
+        self, execution_id: uuid.UUID, seqs: list[int]
+    ) -> dict[int, dict[str, Any]]:
+        """按事件序号读取溢出事件的完整 payload（seq -> payload）。"""
+        if not seqs:
+            return {}
+        pool = self._require_pool()
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT event_seq, payload FROM event_overflow"
+                " WHERE execution_id = $1 AND event_seq = ANY($2::bigint[])",
+                execution_id,
+                seqs,
+            )
+        out: dict[int, dict[str, Any]] = {}
+        for row in rows:
+            payload = row["payload"]
+            if isinstance(payload, str):
+                payload = json.loads(payload)
+            if isinstance(payload, dict):
+                out[int(row["event_seq"])] = payload
+        return out
+
+    async def get_overflow_payload(
+        self, execution_id: uuid.UUID, seq: int
+    ) -> dict[str, Any] | None:
+        return (await self.get_overflow_payloads(execution_id, [seq])).get(seq)
+
     async def get_node_io(self, execution_id: uuid.UUID, node_key: str) -> dict[str, Any]:
         pool = self._require_pool()
         async with pool.acquire() as conn:
@@ -358,6 +455,26 @@ class EventStore:
         pool = self._require_pool()
         async with pool.acquire() as conn:
             await self._upsert_node_io(conn, execution_id, node_key, direction, payload)
+
+    @staticmethod
+    async def _insert_event_overflow(
+        conn: asyncpg.Connection,
+        execution_id: uuid.UUID,
+        event_seq: int,
+        payload: dict[str, Any],
+        digest: str,
+    ) -> None:
+        raw = json.dumps(payload, ensure_ascii=False, default=str)
+        await conn.execute(
+            "INSERT INTO event_overflow (execution_id, event_seq, payload, content_hash)"
+            " VALUES ($1, $2, $3::jsonb, $4)"
+            " ON CONFLICT (execution_id, event_seq) DO UPDATE"
+            " SET payload = EXCLUDED.payload, content_hash = EXCLUDED.content_hash",
+            execution_id,
+            event_seq,
+            raw,
+            digest,
+        )
 
     @staticmethod
     async def _upsert_node_io(

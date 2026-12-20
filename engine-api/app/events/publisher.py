@@ -10,6 +10,8 @@ import logging
 
 import redis.asyncio as aioredis
 
+from ..governance.redact import safe_exception_summary
+
 logger = logging.getLogger(__name__)
 
 CHANNEL = "af:exec-events"
@@ -22,7 +24,8 @@ class EventPublisher:
     async def publish(self, event_dict: dict) -> None:
         try:
             await self._redis.publish(CHANNEL, json.dumps(event_dict, ensure_ascii=False))
-        except Exception:
+        except Exception as exc:
             logger.warning(
-                "event publish degraded (SSE clients will catch up via tail)", exc_info=True
+                "event publish degraded (SSE clients will catch up via tail) error=%s",
+                safe_exception_summary(exc),
             )

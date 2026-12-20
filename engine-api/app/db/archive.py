@@ -7,7 +7,8 @@
 
 归档范围：``execution_tracker.status = 'TERMINAL'`` 且 ``updated_at`` 早于保留期的
 执行。每个批次在**单事务**内把该批执行从主表迁往 ``*_archive`` 表：
-side_effect_ledger → execution_event → node_io → execution_spec → execution_tracker。
+side_effect_ledger → event_overflow → execution_event → node_io → execution_spec →
+execution_tracker。
 归档是幂等的：已归档执行不再出现在候选查询里；失败批次整体回滚，不影响主表。
 """
 
@@ -29,7 +30,8 @@ _CANDIDATES_SQL = (
 _COUNTS_SQL = (
     "SELECT"
     " (SELECT count(*) FROM execution_event WHERE execution_id = ANY($1::uuid[])) AS events,"
-    " (SELECT count(*) FROM node_io WHERE execution_id = ANY($1::uuid[])) AS node_io"
+    " (SELECT count(*) FROM node_io WHERE execution_id = ANY($1::uuid[])) AS node_io,"
+    " (SELECT count(*) FROM event_overflow WHERE execution_id = ANY($1::uuid[])) AS overflow"
 )
 _MOVE_SIDE_EFFECTS_SQL = (
     "WITH moved AS (DELETE FROM side_effect_ledger"
@@ -37,6 +39,12 @@ _MOVE_SIDE_EFFECTS_SQL = (
     " INSERT INTO side_effect_ledger_archive"
     " (operation_id, fingerprint, execution_id, first_event_seq, created_at)"
     " SELECT operation_id, fingerprint, execution_id, first_event_seq, created_at FROM moved"
+)
+_MOVE_OVERFLOW_SQL = (
+    "WITH moved AS (DELETE FROM event_overflow WHERE execution_id = ANY($1::uuid[]) RETURNING *)"
+    " INSERT INTO event_overflow_archive"
+    " (execution_id, event_seq, payload, content_hash, created_at)"
+    " SELECT execution_id, event_seq, payload, content_hash, created_at FROM moved"
 )
 _MOVE_EVENTS_SQL = (
     "WITH moved AS (DELETE FROM execution_event WHERE execution_id = ANY($1::uuid[]) RETURNING *)"
@@ -87,18 +95,21 @@ async def archive_executions(
         "executions": 0,
         "events": 0,
         "nodeIo": 0,
+        "eventOverflow": 0,
     }
     for offset in range(0, len(candidates), batch_size):
         batch = candidates[offset : offset + batch_size]
         counts = await pool.fetchrow(_COUNTS_SQL, batch)
         report["events"] += int(counts["events"])
         report["nodeIo"] += int(counts["node_io"])
+        report["eventOverflow"] += int(counts["overflow"])
         report["executions"] += len(batch)
         report["batches"] += 1
         if not apply:
             continue
         async with pool.acquire() as conn, conn.transaction():
             await conn.execute(_MOVE_SIDE_EFFECTS_SQL, batch)
+            await conn.execute(_MOVE_OVERFLOW_SQL, batch)
             await conn.execute(_MOVE_EVENTS_SQL, batch)
             await conn.execute(_MOVE_NODE_IO_SQL, batch)
             await conn.execute(_MOVE_SPECS_SQL, batch)

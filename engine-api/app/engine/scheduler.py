@@ -25,7 +25,8 @@ from ..errors import (
 from ..events.log import EventLog
 from ..events.store import EventStore
 from ..events.types import TERMINAL_EVENTS, EventType
-from ..nodes.base import Policy
+from ..governance.redact import redact_text, safe_exception_summary
+from ..nodes.base import Policy, reconcile_budget
 from ..nodes.registry import NodeExecutor
 from ..observability.metrics import BUDGET_STOP_TOTAL, NODE_FAILED_TOTAL
 from .executor import NodeRunner, checkpoint_payload
@@ -105,7 +106,9 @@ class Scheduler:
                 apply=state.apply,
             )
             try:
-                await self._budget.reconcile(execution_id, state.token_used)
+                await reconcile_budget(
+                    self._budget, execution_id, state.token_used, generation=state.fencing_token
+                )
             except Exception as exc:
                 logger.warning(
                     "budget reconcile failed execution=%s node=%s: %s",
@@ -284,7 +287,12 @@ class Scheduler:
                     # gather(return_exceptions=True) 只抛第一个会丢掉其它分支的诊断，
                     # 先把全部异常记进日志再抛首个。
                     for exc in failures:
-                        logger.error("parallel branch failed execution=%s: %r", execution_id, exc)
+                        logger.error(
+                            "parallel branch failed execution=%s code=%s error=%s",
+                            execution_id,
+                            getattr(exc, "code", "NODE-INTERNAL-001"),
+                            safe_exception_summary(exc),
+                        )
                     # LeaseLostError 优先级最高：租约丢失意味着另一实例已接管，
                     # 必须立即停止而非写入普通 FAILED 终态；取消信号同样原样上抛。
                     for exc in failures:
@@ -338,7 +346,11 @@ class Scheduler:
                     state,
                     None,
                     EventType.EXECUTION_CANCELLED,
-                    {"reason": "cancelled while node in flight"},
+                    {
+                        "reason": "cancelled while node in flight",
+                        "tokenUsed": state.token_used,
+                        "stepsUsed": state.steps_used,
+                    },
                 )
                 return "CANCELLED"
             raise
@@ -346,14 +358,30 @@ class Scheduler:
             if state.lease_lost:
                 return "LEASE_LOST"
             await self._emit(
-                execution_id, state, None, EventType.EXECUTION_CANCELLED, {"reason": exc.message}
+                execution_id,
+                state,
+                None,
+                EventType.EXECUTION_CANCELLED,
+                {
+                    "reason": exc.message,
+                    "tokenUsed": state.token_used,
+                    "stepsUsed": state.steps_used,
+                },
             )
             return "CANCELLED"
         except DeadlineExceededError:
             if state.lease_lost:
                 return "LEASE_LOST"
             await self._emit(
-                execution_id, state, None, EventType.EXECUTION_TIMED_OUT, {"phase": "RUNNING"}
+                execution_id,
+                state,
+                None,
+                EventType.EXECUTION_TIMED_OUT,
+                {
+                    "phase": "RUNNING",
+                    "tokenUsed": state.token_used,
+                    "stepsUsed": state.steps_used,
+                },
             )
             return "TIMED_OUT"
         except GateSuspendedSignal:
@@ -371,7 +399,7 @@ class Scheduler:
                 {
                     "errorCode": exc.code,
                     "budgetStatus": "BUDGET_EXHAUSTED",
-                    "message": exc.message[:500],
+                    "message": redact_text(exc.message, limit=300),
                     "tokenUsed": state.token_used,
                     "stepsUsed": state.steps_used,
                 },
@@ -388,7 +416,7 @@ class Scheduler:
                 EventType.EXECUTION_FAILED,
                 {
                     "errorCode": exc.code,
-                    "message": exc.message[:500],
+                    "message": redact_text(exc.message, limit=300),
                     "tokenUsed": state.token_used,
                     "stepsUsed": state.steps_used,
                 },
@@ -397,7 +425,11 @@ class Scheduler:
         except Exception as exc:
             if state.lease_lost:
                 return "LEASE_LOST"
-            logger.exception("execution %s scheduler crashed", execution_id)
+            logger.error(
+                "execution %s scheduler crashed code=NODE-INTERNAL-001 error=%s",
+                execution_id,
+                safe_exception_summary(exc),
+            )
             await self._emit(
                 execution_id,
                 state,
@@ -405,7 +437,7 @@ class Scheduler:
                 EventType.EXECUTION_FAILED,
                 {
                     "errorCode": "NODE-INTERNAL-001",
-                    "message": str(exc)[:500],
+                    "message": f"unexpected scheduler error ({type(exc).__name__})",
                     "tokenUsed": state.token_used,
                     "stepsUsed": state.steps_used,
                 },

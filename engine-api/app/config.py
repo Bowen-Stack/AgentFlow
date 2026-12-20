@@ -105,6 +105,9 @@ class Settings(BaseSettings):
     llm_stream: bool = False  # LLM 节点逐 token 流式（OutputDelta 展示事件）；opt-in，默认关闭
     # agent 工具参数 schema 非法时默认拒绝；仅在迁移旧 DSL 时允许临时 fail-open。
     agent_schema_fail_open: bool = False
+    # Agent 单步并行执行的工具调用上限与整个节点的工具调用总数上限。
+    agent_max_parallel_tool_calls: int = 4
+    agent_max_total_tool_calls: int = 32
 
     # 模型网关（opt-in）：主模型瞬时失败时按顺序降级到 fallback 模型；
     # 连续失败达阈值熔断冷却，冷却后半开探测。留空 = 不启用路由，行为不变。

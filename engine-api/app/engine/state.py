@@ -143,7 +143,9 @@ class ExecutionState:
             # steps_used 不再从 checkpoint 快照覆盖（旧实现崩溃在
             # 预占与 checkpoint 之间会丢计数，落在「已预占未完成」时又会重复计数）。
             # 它完全由 NODE_STARTED 事件折叠而来；checkpoint 里的 stepsUsed 仅作观测。
-        else:
+        elif event.event_type != EventType.OUTPUT_DELTA:
+            # OUTPUT_DELTA 是纯展示层流式片段：每个 token 都可能落一条事件，
+            # 不得计入检查点触发计数，否则流式输出会频繁写 checkpoint 与预算对账。
             self.events_since_checkpoint += 1
 
         et, p = event.event_type, event.payload
@@ -168,11 +170,17 @@ class ExecutionState:
         elif et == EventType.EXECUTION_FAILED:
             self.status = "FAILED"
             self.error_code = p.get("errorCode")
+            self.token_used = p.get("tokenUsed", self.token_used)
+            self.steps_used = p.get("stepsUsed", self.steps_used)
         elif et == EventType.EXECUTION_TIMED_OUT:
             self.status = "TIMED_OUT"
             self.error_code = "EXEC-DEADLINE_EXCEEDED"
+            self.token_used = p.get("tokenUsed", self.token_used)
+            self.steps_used = p.get("stepsUsed", self.steps_used)
         elif et == EventType.EXECUTION_CANCELLED:
             self.status = "CANCELLED"
+            self.token_used = p.get("tokenUsed", self.token_used)
+            self.steps_used = p.get("stepsUsed", self.steps_used)
         elif event.node_key is not None:
             if et == EventType.GATE_SUSPENDED:
                 self._gate_suspended_at[event.node_key] = event.created_at
