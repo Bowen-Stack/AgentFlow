@@ -35,6 +35,7 @@ KNOWN_METRICS = (
     "af_projector_lag_seconds",
     "af_projector_backlog_suspected",
     "af_projector_last_success_timestamp_seconds",
+    "af_projector_dead_lettered_events_total",
     "af_execution_total",
     "af_node_failed_total",
     "af_replay_total",

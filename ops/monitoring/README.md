@@ -102,3 +102,7 @@ docker compose -f ops/monitoring/docker-compose.monitoring.yml config -q
 
 `validate_rules.py` 会拒绝：非 `groups:` 顶层结构、空 `expr`、引用旧样例虚构的
 `agentflow_*` 指标、以及未引用任何已知真实指标的规则。
+
+## 投影死信
+
+`af_projector_dead_lettered_events_total`（workflow-service）在单条事件投影失败并写入 `projector_dead_letter` 时递增；规则 `AgentFlowProjectorDeadLetters` 在 10 分钟内有新增时告警。查询死信：`SELECT * FROM projector_dead_letter ORDER BY created_at DESC`。

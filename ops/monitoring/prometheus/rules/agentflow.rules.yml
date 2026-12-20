@@ -118,6 +118,17 @@ groups:
           description: "af_projector_backlog_suspected=1 表示最近一次轮询读满一页，可能仍有事件待投影；持续 10 分钟需检查事件量或投影吞吐。"
           runbook: "ops/monitoring/README.md"
 
+      - alert: AgentFlowProjectorDeadLetters
+        expr: sum by (job) (increase(af_projector_dead_lettered_events_total[10m])) > 0
+        for: 1m
+        labels:
+          severity: critical
+          team: agentflow
+        annotations:
+          summary: "事件投影出现死信（10 分钟内 {{ $value }} 条，AF3-24）"
+          description: "某条事件投影失败已被隔离到 projector_dead_letter 并推进游标，其余事件不受影响；请按 event_seq 查询该表定位脏事件/映射错误并修复后评估是否重放。"
+          runbook: "ops/monitoring/README.md"
+
       - alert: AgentFlowProjectorPollErrors
         expr: sum by (space) (increase(af_projector_poll_errors_total[5m])) > 0
         for: 5m
