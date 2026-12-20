@@ -198,8 +198,12 @@ initialize 才声明 `capabilities.sampling`。服务端在 tools/call 的 **SSE
 （缓存/NX 锁/沙箱/凭据/租户链全复用；子 callId 与父不同不自锁），回包后续读原响应。
 硬上限：每调用请求数默认 4 上限 8、`max_tokens` 默认 1024 上限 4096（配置越界创建时拒绝）、
 共享同一 deadline；未配置/超帽/目标不可用回 JSON-RPC -32601 让服务端降级，LLM 失败回 -32603。
-计量元数据 `{requests, promptTokens, completionTokens}` 随工具结果回传。
-**已知限制**：sampling 成本不进引擎预算账本（靠硬上限兜底）；仅支持服务端以 SSE 回应 tools/call
+计量元数据 `{requests, promptTokens, completionTokens}` 随工具结果回传。sampling 的 token
+由 connector-service 的 `SamplingBudgetRecorder` 计入租户及祖先空间的月度预算账本；引擎按同一口径
+计入节点/执行 `tokenUsed`，并在 `NodeCompleted` 顶层带 `samplingTokenUsed` 供投影器扣除，token 不重复计。
+月度调用次数按**完成的节点调用次数**计，sampling 作为节点内部的模型调用不额外计次（只有投影器在
+`NodeCompleted` 上计 1）。
+**已知限制**：sampling 仍受上述硬上限兜底；仅支持服务端以 SSE 回应 tools/call
 的形态（纯 JSON 响应承载不了反向请求）；text-only；嵌套 LLM 调用与父共享 wall-clock 预算。
 
 ---

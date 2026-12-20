@@ -429,7 +429,7 @@ onMounted(() => loadUsage())
               <th>租户</th>
               <th
                 style="text-align: right"
-                title="按节点计的调用数（一次执行会调用多个节点），含试跑"
+                title="按节点计的调用数（一次执行会调用多个节点），含试跑；MCP sampling 不另计次"
               >
                 calls（节点）
               </th>

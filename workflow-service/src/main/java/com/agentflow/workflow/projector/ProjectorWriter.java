@@ -244,7 +244,8 @@ public class ProjectorWriter implements ProjectionSideEffects {
      * 月度账本应累加的节点 token：引擎把 MCP sampling 的 token 计入
      * NodeCompleted.tokenUsed（并在顶层带 samplingTokenUsed）。sampling 部分已由
      * connector-service 的 {@code SamplingBudgetRecorder} 记入同一本账，这里必须扣除，
-     * 否则同一笔 sampling 会被记两次。缺失/非法（非数字、负数、NaN/Inf）按 0 处理，
+     * 否则同一笔 sampling 会被记两次；调用次数只有投影器在 NodeCompleted 上计 1，
+     * sampling 不额外计次。缺失/非法（非数字、负数、NaN/Inf）按 0 处理，
      * 结果不小于 0（异常载荷不会导致负额度）。
      */
     static int billableTokens(Map<String, Object> payload) {

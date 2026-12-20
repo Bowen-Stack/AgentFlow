@@ -192,8 +192,12 @@ public class SseHub implements MessageListener {
         }
     }
 
-    /** 心跳：15s 一次注释帧，防代理断连。 */
-    @Scheduled(fixedRate = 15_000)
+    /**
+     * 心跳：默认 1s 一次注释帧，既防代理/中间设备断开空闲长连接，也让客户端断开后
+     * 在下一次写入（≤1s）时立刻感知并释放名额。15s 的间隔会让直连断开后最多白占
+     * 15s、经网关再多等若干个心跳周期，重连容易被误拒 429。
+     */
+    @Scheduled(fixedRateString = "${agentflow.sse.heartbeat-interval-ms:1000}")
     public void heartbeat() {
         emitters.forEach((id, list) -> {
             for (SseEmitter emitter : list) {
