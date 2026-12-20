@@ -1948,6 +1948,9 @@
             },
             "type": "array"
           },
+          "requireSignature": {
+            "type": "boolean"
+          },
           "secret": {
             "type": "string"
           },
