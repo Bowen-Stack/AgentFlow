@@ -13,8 +13,8 @@
 | 引擎集成测试（真 PG / Redis） | `.venv/Scripts/python.exe -m pytest tests/integration -q -p no:cacheprovider --no-cov` | 20 passed（13.0s，testcontainers 自动拉起 pgvector 与 Redis） |
 | 归档脚本 dry-run（真 PG） | `.venv/Scripts/python.exe -m app.db.archive --months 6 --dsn <PG DSN>` | `{"mode":"dry-run","olderThanMonths":6,"batches":1,"executions":1,"events":2,"nodeIo":0}` |
 | Java 全量测试（5 模块） | `mvn -o test` | BUILD SUCCESS，472 tests，0 failures / 0 errors / 0 skipped（1m32s） |
-| 前端单元测试 | `cd frontend && npm run test` | 59 files / 500 tests passed |
-| 前端覆盖率 | `cd frontend && npm run test:coverage` | 行 75.26% / 语句 73.27% / 分支 71.51% / 函数 64.15%（V8；阈值 lines·statements 60% / branches 60% / functions 45%） |
+| 前端单元测试 | `cd frontend && npm run test` | 60 files / 503 tests passed |
+| 前端覆盖率 | `cd frontend && npm run test:coverage` | 行 75.39% / 语句 73.38% / 分支 71.54% / 函数 64.58%（V8；阈值 lines·statements 60% / branches 60% / functions 45%） |
 | 前端静态检查与构建 | `cd frontend && npm run typecheck && npm run lint && npm run build` | 通过（第二轮修复后复跑） |
 | 前端 E2E | `cd frontend && npx playwright test` | 3 passed（9.3s） |
 | Docker Compose 全栈 | `docker compose -f ops/docker-compose.infra.yml -f ops/docker-compose.app.yml up -d` | 11 个容器全部 healthy/started，exit 0，约 35–40 s |
@@ -42,7 +42,7 @@ cd ..
 mvn -o test                                                        # 472 tests，约 1.5 分钟
 
 cd frontend
-npm run test                                                       # 500 passed
+npm run test                                                       # 503 passed
 npm run test:coverage                                              # 覆盖率阈值检查
 npm run typecheck && npm run lint && npm run build                 # 类型 / 规范 / 构建
 npx playwright test                                                # 3 passed，约 10s

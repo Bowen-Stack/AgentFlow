@@ -29,7 +29,7 @@
 | 引擎单元测试 | 477 passed（25.1s） | `pytest tests/unit`，离线，`--no-cov` |
 | 引擎集成测试 | 20 passed（13.0s） | `pytest tests/integration`，testcontainers 拉起真 pgvector / Redis |
 | Java 全量测试（5 模块） | 472 tests，0 failures / 0 errors / 0 skipped | `mvn -o test` |
-| 前端单元测试 / 覆盖率 | 59 个文件 / 500 tests passed；行 75.26%、语句 73.27%、分支 71.51%、函数 64.15% | `npm run test` / `npm run test:coverage`（V8）；阈值 lines/statements ≥ 60%、branches ≥ 60%、functions ≥ 45% |
+| 前端单元测试 / 覆盖率 | 60 个文件 / 503 tests passed；行 75.39%、语句 73.38%、分支 71.54%、函数 64.58% | `npm run test` / `npm run test:coverage`（V8）；阈值 lines/statements ≥ 60%、branches ≥ 60%、functions ≥ 45% |
 | 前端 E2E | 3 passed | `npx playwright test`（Chromium，含 axe 扫描） |
 | 离线评测基线 | 10 个工作流语义场景与基线一致 | `python -m app.eval --check-baseline`，无网络无密钥 |
 | 真实模型评测（2026-12-17，DashScope `qwen-plus`） | live 11 用例：确定性判分子集 7/8 = 0.875（gate 0.85 通过），judge 子集 3/3（均分 0.9667）；50 题 agent 工具选择基准选择/参数/成功率均 96.0%（48/50），平均 1.9 步 / 1233.4 tokens，延迟 P50 2534 ms / P95 4560 ms | `python -m app.eval --live` 与 `app/eval/agent_bench.py`，见 [docs/perf.md](docs/perf.md) |
@@ -202,7 +202,7 @@ mvn -q -pl workflow-service -am -Dtest=EventProjectorTraceTest -Dsurefire.failIf
 
 - **前端安全响应头与字体**：`frontend/nginx.conf` 统一设置 `Content-Security-Policy`（脚本仅同源，字体仅同源）、`X-Content-Type-Options: nosniff`、`Referrer-Policy`、`X-Frame-Options: DENY`、`Permissions-Policy` 与 `Cross-Origin-Opener-Policy`；字体文件随前端自托管在 `frontend/public/fonts/`（拉丁字符子集，`src/design/fonts.css`），不再请求 Google Fonts 等外部字体服务；中文回落到系统字体。
 - **备份与恢复**：需要持久化备份的是 **MySQL 业务库**（工作流、版本、执行投影、连接器/凭据密文、知识库、触发器等）、**PostgreSQL 事件库**（事件日志与执行快照，唯一真相），以及部署环境里的密钥（尤其是 `AF_CRED_MASTER_KEY`，丢失后已保存的连接器凭据无法解密）。Redis 只保存租约、预算与缓存，丢失后可重建；RocketMQ 的审计投递有 outbox/降级直写兜底。仓库现提供可直接执行的逻辑备份 / 恢复脚本与计划任务示例：[`ops/backup/`](ops/backup/)（`mysql-backup.sh` / `mysql-restore.sh` / `postgres-backup.sh` / `postgres-restore.sh`、cron 与 systemd timer 示例），完整说明、变量清单、演练步骤与诚实边界见 [`docs/03-operations/backup-restore.md`](docs/03-operations/backup-restore.md)。备份文件需放到受控磁盘或对象存储并自行配置加密与异地保留（脚本不会上传外部存储）；版本回滚步骤见 [`ops/rollback-runbook.md`](ops/rollback-runbook.md)。
-- **监控告警与升级**：Prometheus / Alertmanager 最小部署、基于真实指标的规则及覆盖边界见 [`ops/monitoring/README.md`](ops/monitoring/README.md)；启动监控栈使用 `docker compose -f ops/monitoring/docker-compose.monitoring.yml up -d`。存量库升级与 Flyway checksum 校验步骤见 [`docs/03-operations/upgrade.md`](docs/03-operations/upgrade.md)。
+- **监控告警、升级与数据保留**：Prometheus / Alertmanager 最小部署、基于真实指标的规则及覆盖边界见 [`ops/monitoring/README.md`](ops/monitoring/README.md)；启动监控栈使用 `docker compose -f ops/monitoring/docker-compose.monitoring.yml up -d`。存量库升级与 Flyway checksum 校验步骤见 [`docs/03-operations/upgrade.md`](docs/03-operations/upgrade.md)。执行 / 节点索引归档、审计保留期、环境变量与管理端手动触发说明见 [`docs/03-operations/retention.md`](docs/03-operations/retention.md)。
 
 ## 常见问题（FAQ）
 

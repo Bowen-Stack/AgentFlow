@@ -468,7 +468,7 @@ git add docs/openapi/java-*.json
 - 生产编排：在 `ops/docker-compose.infra.yml` + `ops/docker-compose.app.yml` 之上叠加 `ops/docker-compose.prod.yml`；必填变量模板见 `ops/env/prod.env.example`，缺失即配置失败，应用镜像由 `AF_IMAGE_TAG` 固定，服务带资源上限、日志轮转与安全 Cookie。用法与更完整的说明见 [README 的生产部署、备份与恢复](../README.md#生产部署备份与恢复)。
 - 前端容器使用 `frontend/nginx.conf`：已加 CSP、`X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`、`Permissions-Policy` 等响应头；字体自托管在 `frontend/public/fonts/`（拉丁子集），中文回落系统字体，不请求外部字体服务。
 - 备份与恢复：仓库提供 MySQL / PostgreSQL 逻辑备份与恢复脚本、cron / systemd timer 计划任务示例，见 [`ops/backup/`](../ops/backup/) 与完整文档 [`docs/03-operations/backup-restore.md](03-operations/backup-restore.md)（备份范围、变量说明、恢复步骤与演练）；`AF_CRED_MASTER_KEY` 等部署密钥需随密钥管理系统单独备份，Redis 租约/预算/缓存可重建。备份文件需放入受控磁盘或对象存储并自行配置加密与异地保留（脚本不会上传外部存储）。
-- 监控与升级：Prometheus / Alertmanager 最小部署、真实指标告警规则与覆盖边界见 [`ops/monitoring/README.md`](../ops/monitoring/README.md)（`docker compose -f ops/monitoring/docker-compose.monitoring.yml up -d`）；存量库升级与 Flyway checksum 核对见 [`docs/03-operations/upgrade.md`](03-operations/upgrade.md)。
+- 监控、升级与数据保留：Prometheus / Alertmanager 最小部署、真实指标告警规则与覆盖边界见 [`ops/monitoring/README.md`](../ops/monitoring/README.md)（`docker compose -f ops/monitoring/docker-compose.monitoring.yml up -d`）；存量库升级与 Flyway checksum 核对见 [`docs/03-operations/upgrade.md`](03-operations/upgrade.md)；执行 / 节点索引归档与审计保留期见 [`docs/03-operations/retention.md`](03-operations/retention.md)（管理端「保留期」面板可手动触发并查看报告）。
 
 ## 安全
 
