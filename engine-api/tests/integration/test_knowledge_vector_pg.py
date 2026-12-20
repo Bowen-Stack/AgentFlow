@@ -115,3 +115,54 @@ async def test_upsert_is_incremental_and_stale_deleted(store) -> None:
     assert set(await store.indexed_hashes(t, ["kb1"], "m1")) == {"c1"}
     hits = await store.search(t, ["kb1"], "m1", [0.0, 1.0] + [0.0] * 1022, 5)
     assert hits[0]["content"] == "新"
+
+
+@pytest.mark.asyncio
+async def test_upsert_reassociation_updates_kb_and_document(store) -> None:
+    t = str(uuid.uuid4())
+    await store.upsert(t, "m1", [_row("c1", t, [1.0] + [0.0] * 1023)])
+    moved = {
+        **_row("c1", t, [1.0] + [0.0] * 1023, "新内容"),
+        "kbId": "kb2",
+        "documentId": "doc2",
+    }
+    await store.upsert(t, "m1", [moved])
+    assert await store.indexed_hashes(t, ["kb1"], "m1") == {}
+    hashes = await store.indexed_hashes(t, ["kb2"], "m1")
+    assert set(hashes) == {"c1"}
+    hits = await store.search(t, ["kb2"], "m1", [1.0] + [0.0] * 1023, 5)
+    assert hits[0]["documentId"] == "doc2"
+    assert hits[0]["content"] == "新内容"
+
+
+@pytest.mark.asyncio
+async def test_delete_scope_is_tenant_scoped_and_never_crosses_tenant(store) -> None:
+    t1, t2 = str(uuid.uuid4()), str(uuid.uuid4())
+    await store.upsert(
+        t1,
+        "m1",
+        [
+            _row("c1", t1, [1.0] + [0.0] * 1023, "doc1"),
+            {**_row("c2", t1, [1.0] + [0.0] * 1023, "doc2"), "documentId": "doc2"},
+        ],
+    )
+    await store.upsert(t2, "m1", [_row("c3", t2, [1.0] + [0.0] * 1023)])
+    assert await store.delete_scope(t1, "kb1", "doc1") == 1
+    assert set(await store.indexed_hashes(t1, ["kb1"], "m1")) == {"c2"}
+    assert set(await store.indexed_hashes(t2, ["kb1"], "m1")) == {"c3"}
+    assert await store.delete_scope(t1, "kb1") == 1
+    assert await store.indexed_hashes(t1, ["kb1"], "m1") == {}
+    assert set(await store.indexed_hashes(t2, ["kb1"], "m1")) == {"c3"}
+    # 另一租户的同 kb 记录不受任何影响
+    assert await store.delete_scope(t1, "kb1") == 0
+
+
+@pytest.mark.asyncio
+async def test_same_chunk_id_in_different_tenants_coexists(store) -> None:
+    t1, t2 = str(uuid.uuid4()), str(uuid.uuid4())
+    await store.upsert(t1, "m1", [_row("shared", t1, [1.0] + [0.0] * 1023, "租户1")])
+    await store.upsert(t2, "m1", [_row("shared", t2, [0.0, 1.0] + [0.0] * 1022, "租户2")])
+    h1 = await store.search(t1, ["kb1"], "m1", [1.0] + [0.0] * 1023, 5)
+    h2 = await store.search(t2, ["kb1"], "m1", [0.0, 1.0] + [0.0] * 1022, 5)
+    assert h1[0]["content"] == "租户1"
+    assert h2[0]["content"] == "租户2"

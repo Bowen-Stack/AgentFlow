@@ -155,7 +155,7 @@ async def test_json_mode_sends_response_format_and_parses():
     assert '"answer"' in body["messages"][0]["content"]
 
 
-async def test_json_schema_mismatch_is_retryable_and_does_not_expose_response(caplog):
+async def test_json_schema_mismatch_is_permanent_and_does_not_expose_response(caplog):
     provider = _provider(_static(200, _ok_body('{"answer": "not-an-integer"}')))
     with caplog.at_level(logging.WARNING, logger="app.commands.providers.openai_compatible"):
         result = await _complete(
@@ -170,7 +170,7 @@ async def test_json_schema_mismatch_is_retryable_and_does_not_expose_response(ca
     await provider.aclose()
     assert result.ok is False
     assert result.error_code == "LLM-SCHEMA-001"
-    assert result.transient is True
+    assert result.transient is False
     assert "not-an-integer" not in caplog.text
 
 

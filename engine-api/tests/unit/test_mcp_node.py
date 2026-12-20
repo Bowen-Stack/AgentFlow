@@ -75,7 +75,15 @@ async def test_resource_renders_uri_and_declares_method():
     assert fake.calls[0]["mcp_method"] == "resources/read"
     assert fake.calls[0]["params"] == {"uri": "test://doc"}
     assert result.output["result"]["text"] == "hello"
-    assert [e[0] for e in events] == [EventType.COMMAND_ISSUED, EventType.COMMAND_COMPLETED]
+    assert [e[0] for e in events] == [
+        EventType.SIDE_EFFECT_INTENDED,
+        EventType.COMMAND_ISSUED,
+        EventType.SIDE_EFFECT_COMPLETED,
+        EventType.COMMAND_COMPLETED,
+    ]
+    # 发给连接器的 callId 是稳定幂等键，不含 attempt
+    assert fake.calls[0]["call_id"] == result.output["idempotencyKey"]
+    assert "/1" not in fake.calls[0]["call_id"]
 
 
 @pytest.mark.asyncio
@@ -141,3 +149,15 @@ async def test_http_tool_sends_mcp_method_only_when_set():
     assert seen[0]["mcpMethod"] == "resources/read"
     assert "mcpMethod" not in seen[1]
     await connector.aclose()
+
+
+@pytest.mark.asyncio
+async def test_retry_attempt_uses_same_stable_call_id():
+    fake = FakeMcp()
+    ctx1, _ = _ctx()
+    await McpExecutor(ConnectorRegistry(lambda cid: fake)).execute(_node(), ctx1)
+    ctx2, _ = _ctx()
+    ctx2.execution_id = ctx1.execution_id
+    ctx2.attempt = 2
+    await McpExecutor(ConnectorRegistry(lambda cid: fake)).execute(_node(), ctx2)
+    assert fake.calls[0]["call_id"] == fake.calls[1]["call_id"]

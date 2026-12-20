@@ -61,8 +61,9 @@ async def store(pg_dsn):
     async with s.pool.acquire() as conn:
         await conn.execute(
             "TRUNCATE execution_event, execution_tracker, execution_spec, node_io,"
-            " side_effect_ledger, execution_event_archive, side_effect_ledger_archive,"
-            " node_io_archive, execution_spec_archive, execution_tracker_archive"
+            " side_effect_ledger, event_overflow, execution_event_archive,"
+            " side_effect_ledger_archive, node_io_archive, execution_spec_archive,"
+            " execution_tracker_archive, event_overflow_archive"
         )
     yield s
     await s.close()
@@ -158,3 +159,35 @@ async def test_event_store_pagination_and_fencing_watermark(store: EventStore):
         await store.read_page(eid, limit=0)
     assert await store.max_fencing_token(eid) == 3
     assert await store.max_fencing_token(uuid.uuid4()) == 0
+
+
+async def test_archive_moves_event_overflow_rows(store: EventStore):
+    eid = uuid.uuid4()
+    await store.append(eid, "ExecutionCreated", {"traceId": "t"})
+    await store.append(
+        eid,
+        "NodeCompleted",
+        {"attempt": 1, "output": {"blob": "z" * 300_000}},
+        node_key="big",
+    )
+    await store.append(eid, "ExecutionCompleted", {"result": {}})
+    await store.put_spec(eid, {"nodes": []})
+    async with store.pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE execution_tracker SET updated_at = now() - make_interval(weeks => 40)"
+            " WHERE execution_id = $1",
+            eid,
+        )
+    big_ev = next(e for e in await store.read_all(eid) if e.node_key == "big")
+    assert big_ev.payload["_overflow"] is True
+
+    report = await archive_executions(store.pool, older_than_months=6, batch_size=50, apply=True)
+    assert report["executions"] == 1
+    async with store.pool.acquire() as conn:
+        left = await conn.fetchval(
+            "SELECT count(*) FROM event_overflow WHERE execution_id = $1", eid
+        )
+        archived = await conn.fetchval(
+            "SELECT count(*) FROM event_overflow_archive WHERE execution_id = $1", eid
+        )
+    assert left == 0 and archived == 1

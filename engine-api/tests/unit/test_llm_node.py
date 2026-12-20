@@ -225,7 +225,7 @@ async def test_reused_llm_result_settles_reserved_budget_without_provider_call()
         "llm",
         node.config.model,
         {
-            "prompt": "什么是事件溯源",
+            "prompt": '<untrusted source="var:question">\n什么是事件溯源\n</untrusted>',
             "system": None,
             "temperature": node.config.temperature,
             "outputMode": node.config.output_mode,
