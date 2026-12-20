@@ -1690,6 +1690,7 @@ export interface components {
             misfirePolicy?: string;
             nextFireAt?: string;
             nextFireTimes?: string[];
+            requireSignature?: boolean;
             secret?: string;
             timezone?: string;
             token?: string;
