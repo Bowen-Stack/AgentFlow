@@ -43,6 +43,7 @@ public class ExecutionService {
     private final BudgetLedgerMapper budgets;
     private final ExecutionSlotClaimer slotClaimer;
     private final PreviewRateLimiter previewRateLimiter;
+    private final BudgetService budgetService;
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final int defaultTokenBudget;
@@ -64,7 +65,22 @@ public class ExecutionService {
             @Value("${agentflow.engine.authorized-connectors}") String authorizedConnectors) {
         this(executions, definitions, versions, engine, audit, canary, usage, budgets,
                 slotClaimer, defaultTokenBudget, defaultMaxSteps, defaultDeadlineMs,
-                authorizedConnectors, new PreviewRateLimiter(20));
+                authorizedConnectors, new PreviewRateLimiter(20), null);
+    }
+
+    public ExecutionService(
+            WorkflowExecutionMapper executions, WorkflowDefinitionMapper definitions,
+            WorkflowVersionMapper versions, EngineGatewayClient engine, AuditPublisher audit,
+            CanaryService canary, UsageService usage, BudgetLedgerMapper budgets,
+            ExecutionSlotClaimer slotClaimer,
+            @Value("${agentflow.tenant.default-token-budget}") int defaultTokenBudget,
+            @Value("${agentflow.tenant.default-max-steps}") int defaultMaxSteps,
+            @Value("${agentflow.tenant.default-deadline-ms}") int defaultDeadlineMs,
+            @Value("${agentflow.engine.authorized-connectors}") String authorizedConnectors,
+            PreviewRateLimiter previewRateLimiter) {
+        this(executions, definitions, versions, engine, audit, canary, usage, budgets,
+                slotClaimer, defaultTokenBudget, defaultMaxSteps, defaultDeadlineMs,
+                authorizedConnectors, previewRateLimiter, null);
     }
 
     @Autowired
@@ -77,7 +93,7 @@ public class ExecutionService {
             @Value("${agentflow.tenant.default-max-steps}") int defaultMaxSteps,
             @Value("${agentflow.tenant.default-deadline-ms}") int defaultDeadlineMs,
             @Value("${agentflow.engine.authorized-connectors}") String authorizedConnectors,
-            PreviewRateLimiter previewRateLimiter) {
+            PreviewRateLimiter previewRateLimiter, BudgetService budgetService) {
         this.executions = executions;
         this.definitions = definitions;
         this.versions = versions;
@@ -94,6 +110,7 @@ public class ExecutionService {
                 .map(String::trim).filter(v -> !v.isEmpty()).toList();
         this.previewRateLimiter = previewRateLimiter == null
                 ? new PreviewRateLimiter(20) : previewRateLimiter;
+        this.budgetService = budgetService;
     }
 
     public record PolicyRequest(Integer tokenBudget, Integer maxSteps, Integer deadlineMs) {
@@ -142,6 +159,7 @@ public class ExecutionService {
                                    String versionId, String idempotencyKey,
                                    Map<String, Object> variables, PolicyRequest policy,
                                    String traceId) {
+        validatePolicy(policy);
         var def = definitions.findByIdAndTenant(definitionId, tenantId);
         if (def == null) {
             throw new BusinessException(ErrorCode.WF_NOT_FOUND_001, "resource not found");
@@ -166,9 +184,8 @@ public class ExecutionService {
             throw new BusinessException(ErrorCode.WF_CONCURRENCY_001,
                     "workflow already has " + def.maxConcurrent() + " running executions");
         }
-        // 月度额度硬约束：budget_ledger 不再只是展示用的记账本。
-        // 账期口径与 UsageService / 投影器一致：Asia/Shanghai 的 yyyy-MM。
-        enforceMonthlyBudget(tenantId, userId, definitionId, null);
+        // 月度额度不再在这里做「先读后写」检查：真正的原子预占在 slotClaimer 的短事务里
+        // 与执行行创建一起完成（额度不足抛出 WF-BUDGET-001，事务回滚）。
         // 灰度分流：未显式指定版本时，按 canary 配置路由到新旧版本；审计留痕。
         String effectiveVersionId = versionId;
         if (versionId == null) {
@@ -217,7 +234,18 @@ public class ExecutionService {
                 0, 0, null, null, null, null, requestDigest);
         // 并发上限的权威判定 + 落行：短事务内锁定义行 → 重查幂等 →
         // count → insert 原子完成，关闭上面门口检查与 insert 之间的 check-then-act 窗口。
-        var claim = slotClaimer.claim(row, def.maxConcurrent());
+        final ExecutionSlotClaimer.ClaimResult claim;
+        try {
+            claim = slotClaimer.claim(row, def.maxConcurrent());
+        } catch (BusinessException e) {
+            if (e.errorCode() == ErrorCode.WF_BUDGET_001) {
+                audit.publish(AuditMessage.of(tenantId, null, userId, "EXECUTION_REJECTED",
+                        Map.of("definitionId", definitionId,
+                                "reason", "BUDGET_EXCEEDED",
+                                "period", BudgetLedgerMapper.currentPeriod())));
+            }
+            throw e;
+        }
         if (claim.outcome() == ExecutionSlotClaimer.Outcome.REPLAY) {
             var existing = claim.row();
             return new TriggerResult(existing.id(), existing.status(), true);
@@ -263,6 +291,7 @@ public class ExecutionService {
                                 "reason", "read timeout, engine may have received")));
             } else {
                 markFailedDispatch(executionId, "FAILED", ErrorCode.AGT_UPSTREAM_001.code());
+                settleBudget(executionId);
             }
             throw e;
         }
@@ -272,6 +301,7 @@ public class ExecutionService {
         Object note = dispatch == null ? null : dispatch.get("note");
         if (note instanceof String text && !text.isBlank()) {
             markFailedDispatch(executionId, "FAILED", ErrorCode.AGT_UPSTREAM_001.code());
+            settleBudget(executionId);
             audit.publish(AuditMessage.of(tenantId, executionId, userId,
                     "DISPATCH_REJECTED", Map.of("definitionId", definitionId, "note", text)));
             throw new BusinessException(ErrorCode.AGT_UPSTREAM_001,
@@ -283,7 +313,43 @@ public class ExecutionService {
         return new TriggerResult(executionId, "PENDING", false);
     }
 
-    /** 月度额度检查：正式执行与单节点试跑共用同一口径与错误码。 */
+    /** 执行策略参数必须是正数：负数曾被 clamp 静默改成 1，用户以为生效了实际被改掉。 */
+    private static void validatePolicy(PolicyRequest policy) {
+        if (policy == null) {
+            return;
+        }
+        if ((policy.tokenBudget() != null && policy.tokenBudget() <= 0)
+                || (policy.maxSteps() != null && policy.maxSteps() <= 0)
+                || (policy.deadlineMs() != null && policy.deadlineMs() <= 0)) {
+            throw new BusinessException(ErrorCode.COM_VALIDATION_001,
+                    "policy.tokenBudget, policy.maxSteps and policy.deadlineMs must be positive");
+        }
+    }
+
+    private void settleBudget(String executionId) {
+        if (budgetService == null) {
+            return;
+        }
+        try {
+            budgetService.settleExecution(executionId);
+        } catch (Exception e) {
+            log.warn("budget reservation settlement failed for {}: {}", executionId, e.toString());
+        }
+    }
+
+    private void settlePreview(String reservationId) {
+        if (budgetService == null || reservationId == null) {
+            return;
+        }
+        try {
+            budgetService.settle(reservationId);
+        } catch (Exception e) {
+            log.warn("preview budget reservation settlement failed for {}: {}",
+                    reservationId, e.toString());
+        }
+    }
+
+    /** 月度额度检查：兼容旧单测/手工构造；Spring 装配下由 BudgetService 原子预占。 */
     private void enforceMonthlyBudget(String tenantId, String userId, String definitionId,
                                       String action) {
         String period = BudgetLedgerMapper.currentPeriod();
@@ -396,8 +462,26 @@ public class ExecutionService {
         if (def == null) {
             throw new BusinessException(ErrorCode.WF_NOT_FOUND_001, "resource not found");
         }
-        // 试跑同样会消耗真实模型额度：与正式执行共用月度预算硬约束，再叠加按用户的频率限制。
-        enforceMonthlyBudget(tenant.tenantId(), tenant.userId(), definitionId, "PREVIEW");
+        // 试跑同样会消耗真实模型额度：与正式执行走同一套原子预占，再叠加按用户的频率限制。
+        String previewReservationId = null;
+        if (budgetService != null) {
+            String reservationId = UUID.randomUUID().toString();
+            try {
+                budgetService.reservePreview(tenant.tenantId(), reservationId,
+                        BudgetLedgerMapper.currentPeriod());
+                previewReservationId = "preview:" + reservationId;
+            } catch (BusinessException e) {
+                if (e.errorCode() == ErrorCode.WF_BUDGET_001) {
+                    audit.publish(AuditMessage.of(tenant.tenantId(), null, tenant.userId(),
+                            "EXECUTION_REJECTED", Map.of("definitionId", definitionId,
+                                    "reason", "BUDGET_EXCEEDED", "action", "PREVIEW",
+                                    "period", BudgetLedgerMapper.currentPeriod())));
+                }
+                throw e;
+            }
+        } else {
+            enforceMonthlyBudget(tenant.tenantId(), tenant.userId(), definitionId, "PREVIEW");
+        }
         previewRateLimiter.check(tenant.tenantId(), tenant.userId());
         Map<String, Object> snapshot = dsl;
         if (snapshot == null && def.draftDsl() != null) {
@@ -425,12 +509,19 @@ public class ExecutionService {
         request.put("tokenBudget", defaultTokenBudget);
         request.put("timeoutMs", PREVIEW_TIMEOUT_MS);
 
-        Map<String, Object> result = engine.previewNode(request);
+        Map<String, Object> result;
+        try {
+            result = engine.previewNode(request);
+        } catch (RuntimeException e) {
+            settlePreview(previewReservationId);
+            throw e;
+        }
         audit.publish(AuditMessage.of(tenant.tenantId(), null, tenant.userId(),
                 "NODE_PREVIEWED", Map.of("definitionId", definitionId, "nodeKey", nodeKey,
                         "status", String.valueOf(result.getOrDefault("status", "")),
                         "tokenUsed", result.getOrDefault("totalTokens", 0))));
         recordPreviewUsage(tenant, definitionId, nodeKey, snapshot, result);
+        settlePreview(previewReservationId);
         return result;
     }
 
@@ -512,7 +603,8 @@ public class ExecutionService {
         if (requested == null) {
             return limit;
         }
-        return Math.min(Math.max(requested, 1), limit);
+        // 0/负数已在 validatePolicy 拒绝（400 COM-VALIDATION-001）；超出上限仍按上限裁剪并审计
+        return Math.min(requested, limit);
     }
 
     private record MaskedVariables(Map<String, Object> values, List<String> categories) {

@@ -128,6 +128,23 @@ class ExecutionServiceTest {
     }
 
     @Test
+    void negativePolicyValuesAreRejectedInsteadOfSilentlyClamped() {
+        givenDefinitionAndVersion();
+        for (ExecutionService.PolicyRequest policy : java.util.List.of(
+                new ExecutionService.PolicyRequest(-5, null, null),
+                new ExecutionService.PolicyRequest(0, null, null),
+                new ExecutionService.PolicyRequest(null, 0, null),
+                new ExecutionService.PolicyRequest(null, null, -1))) {
+            var error = assertThrows(BusinessException.class, () -> service.trigger(
+                    editor, "d1", null, "idem-12345678", Map.of(), policy, "trace-1"));
+
+            assertEquals(ErrorCode.COM_VALIDATION_001, error.errorCode());
+        }
+        verify(engine, never()).submitExecution(any());
+        verify(executions, never()).insert(any());
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void piiMaskedBeforeDispatch() {
         givenDefinitionAndVersion();

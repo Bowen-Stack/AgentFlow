@@ -1,6 +1,7 @@
 package com.agentflow.workflow.execution;
 
 import com.agentflow.workflow.workflow.WorkflowDefinitionMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -8,25 +9,39 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 执行派发的并发上限领取器。
  *
- * <p>把「锁定义行 + 重查幂等 + 数活跃 + 插入」收进一个短事务：先对 workflow_definition
- * 行加 FOR UPDATE 锁，同一 definition 的并发派发因此在锁上串行——后到者拿到锁时前一
- * 事务已经提交，countActive 数到的是包含前一条 PENDING 的最新值，据此决定是否超限。
- * 这样 count 与 insert 之间不再有 check-then-act 窗口。
+ * <p>把「锁定义行 + 重查幂等 + 数活跃 + 原子预占预算 + 插入」收进一个短事务：先对
+ * workflow_definition 行加 FOR UPDATE 锁，同一 definition 的并发派发因此在锁上串行——
+ * 后到者拿到锁时前一事务已经提交，countActive 数到的是包含前一条 PENDING 的最新值，
+ * 据此决定是否超限。这样 count 与 insert 之间不再有 check-then-act 窗口。
+ *
+ * <p>AF3-07 起，月度预算也在同一事务里 {@link BudgetService#reserveExecution 原子预占}
+ * （租户及其所有祖先空间各预占一次）：额度不足直接抛 {@code WF-BUDGET-001}，
+ * 事务整体回滚，不会留下「检查通过但没额度」的执行行。派发引擎的网络调用仍留在事务外，
+ * 避免长事务。
  *
  * <p>单独成 Bean 而非 {@code ExecutionService} 内部方法：Spring 的 {@code @Transactional}
- * 走代理，同类自调用会绕过事务（同 {@code OutboxClaimer} 的处理）。派发给引擎的网络
- * 调用仍留在事务外，避免长事务。
+ * 走代理，同类自调用会绕过事务（同 {@code OutboxClaimer} 的处理）。
  */
 @Component
 public class ExecutionSlotClaimer {
 
     private final WorkflowDefinitionMapper definitions;
     private final WorkflowExecutionMapper executions;
+    /** 旧单测/手工构造不注入时退化为不检查预算；Spring 装配一定注入。 */
+    private final BudgetService budgets;
 
     public ExecutionSlotClaimer(WorkflowDefinitionMapper definitions,
                                 WorkflowExecutionMapper executions) {
+        this(definitions, executions, null);
+    }
+
+    @Autowired
+    public ExecutionSlotClaimer(WorkflowDefinitionMapper definitions,
+                                WorkflowExecutionMapper executions,
+                                BudgetService budgets) {
         this.definitions = definitions;
         this.executions = executions;
+        this.budgets = budgets;
     }
 
     /** 领取结果：INSERTED=新占坑；REPLAY=幂等命中；CONFLICT=同键不同参数；LIMIT_REACHED=并发已满。 */
@@ -53,10 +68,11 @@ public class ExecutionSlotClaimer {
     }
 
     /**
-     * 短事务：串行化地判定并发上限并落一行 PENDING。
+     * 短事务：串行化地判定并发上限、预占月度预算并落一行 PENDING。
      *
      * @param candidate 待插入的执行行（id 已由调用方生成）
      * @param maxConcurrent 并发上限，0 = 不限
+     * @throws com.agentflow.common.error.BusinessException {@code WF-BUDGET-001} 额度不足
      */
     @Transactional
     public ClaimResult claim(WorkflowExecutionMapper.ExecutionRow candidate, int maxConcurrent) {
@@ -78,10 +94,20 @@ public class ExecutionSlotClaimer {
             return ClaimResult.limitReached();
         }
 
-        // 4. 插入；唯一键 uq_we_tenant_def_idem（租户+工作流+幂等键）是并发同键的最后兜底。
+        // 4. 原子预占月度预算（租户 + 全部祖先空间）。额度不足抛出并回滚整个事务。
+        if (budgets != null) {
+            budgets.reserveExecution(candidate.tenantId(), candidate.id(),
+                    BudgetLedgerMapper.currentPeriod());
+        }
+
+        // 5. 插入；唯一键 uq_we_tenant_def_idem（租户+工作流+幂等键）是并发同键的最后兜底。
         try {
             executions.insert(candidate);
         } catch (DuplicateKeyException e) {
+            // 极少数绕过定义行锁的同键插入：释放刚才的预占并走幂等回放。
+            if (budgets != null) {
+                budgets.settle("exec:" + candidate.id());
+            }
             var existing = executions.findByIdempotency(
                     candidate.tenantId(), candidate.definitionId(), candidate.idempotencyKey());
             if (existing == null) {
