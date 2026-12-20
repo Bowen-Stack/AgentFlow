@@ -370,6 +370,58 @@ class TriggerServiceTest {
     }
 
     @Test
+    void subMinuteCronDowntimeScansBackFromNowForLatestSlot() {
+        // AF3-21：秒级 cron 停机 3 小时（10800 档）远超过单轮扫描上限，
+        // 最近档位必须是从 now 反推的 01:00:20 而不是 base+1500 秒的旧档位
+        var row = schedule("tr-1", "* * * * * *", MisfirePolicy.CATCH_UP_LATEST,
+                Timestamp.from(Instant.parse("2026-11-19T22:00:00Z")), null);
+        Instant now = Instant.parse("2026-11-20T01:00:20Z");
+
+        var plan = service.dueSlots(row, now);
+
+        assertEquals(List.of(Instant.parse("2026-11-20T01:00:20Z")), plan.slots());
+    }
+
+    @Test
+    void subMinuteCronCatchUpAllReplaysMostRecentSlotsInOrder() {
+        var row = schedule("tr-1", "* * * * * *", MisfirePolicy.CATCH_UP_ALL,
+                Timestamp.from(Instant.parse("2026-11-19T22:00:00Z")), null);
+        Instant now = Instant.parse("2026-11-20T01:00:20Z");
+
+        var plan = service.dueSlots(row, now);
+
+        assertEquals(20, plan.slots().size());
+        assertEquals(Instant.parse("2026-11-20T01:00:01Z"), plan.slots().get(0));
+        assertEquals(Instant.parse("2026-11-20T01:00:20Z"),
+                plan.slots().get(plan.slots().size() - 1));
+    }
+
+    @Test
+    void oversizedWebhookBodyIsRejectedBeforeParsing() {
+        stubWebhook("tr-big", "sec");
+        String big = "{\"k\":\"" + "x".repeat(70_000) + "\"}";
+
+        var error = assertThrows(BusinessException.class, () -> service.fireWebhook(
+                "tok-tr-big", big, null, null, null, null));
+
+        assertEquals(ErrorCode.COM_PAYLOAD_001, error.errorCode());
+        assertEquals(413, error.errorCode().status().value());
+        verify(executions, never()).triggerFromExternal(anyString(), anyString(), anyString(),
+                isNull(), anyString(), any(), anyString());
+    }
+
+    @Test
+    void malformedWebhookJsonReturns400NotConflict() {
+        stubWebhook("tr-bad", "sec");
+
+        var error = assertThrows(BusinessException.class, () -> service.fireWebhook(
+                "tok-tr-bad", "not-json", null, null, null, null));
+
+        assertEquals(ErrorCode.COM_VALIDATION_001, error.errorCode());
+        assertEquals(400, error.errorCode().status().value());
+    }
+
+    @Test
     void unknownPolicyIsRejectedOnWrite() {
         var error = assertThrows(BusinessException.class, () -> MisfirePolicy.require("CATCHUP"));
 

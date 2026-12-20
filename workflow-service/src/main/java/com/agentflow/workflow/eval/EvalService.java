@@ -14,6 +14,7 @@ import com.agentflow.workflow.eval.EvalMapper.RunRow;
 import com.agentflow.workflow.eval.EvalMapper.RunStats;
 import com.agentflow.workflow.execution.ExecutionService;
 import com.agentflow.workflow.execution.WorkflowExecutionMapper;
+import com.agentflow.workflow.lease.LeaderLease;
 import com.agentflow.workflow.workflow.WorkflowDefinitionMapper;
 import com.agentflow.workflow.workflow.WorkflowVersionMapper;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -21,11 +22,16 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -48,6 +54,8 @@ public class EvalService {
             "SUCCEEDED", "FAILED", "CANCELLED", "TIMED_OUT");
     private static final int MAX_CASES_PER_RUN = 50;
     private static final int POLL_RUNS = 5;
+    private static final String LEASE_KEY = "af:eval:leader";
+    private static final Duration LEASE_TTL = Duration.ofSeconds(30);
 
     private final EvalMapper evals;
     private final WorkflowDefinitionMapper definitions;
@@ -56,12 +64,25 @@ public class EvalService {
     private final ExecutionService executionService;
     private final EngineGatewayClient engine;
     private final AuditPublisher audit;
+    private final LeaderLease lease;
+    private final long runTimeoutMs;
     private final ObjectMapper json = new ObjectMapper();
 
     public EvalService(EvalMapper evals, WorkflowDefinitionMapper definitions,
                        WorkflowVersionMapper versions, WorkflowExecutionMapper executions,
                        ExecutionService executionService, EngineGatewayClient engine,
                        AuditPublisher audit) {
+        this(evals, definitions, versions, executions, executionService, engine, audit,
+                null, 30 * 60_000L);
+    }
+
+    @Autowired
+    public EvalService(EvalMapper evals, WorkflowDefinitionMapper definitions,
+                       WorkflowVersionMapper versions, WorkflowExecutionMapper executions,
+                       ExecutionService executionService, EngineGatewayClient engine,
+                       AuditPublisher audit, LeaderLease lease,
+                       @Value("${agentflow.eval.run-timeout-ms:1800000}")
+                       long runTimeoutMs) {
         this.evals = evals;
         this.definitions = definitions;
         this.versions = versions;
@@ -69,6 +90,8 @@ public class EvalService {
         this.executionService = executionService;
         this.engine = engine;
         this.audit = audit;
+        this.lease = lease;
+        this.runTimeoutMs = Math.max(1_000L, runTimeoutMs);
     }
 
     // ---------- 数据集与用例 ----------
@@ -155,8 +178,21 @@ public class EvalService {
                 version.id(), "RUNNING", cases.size(), 0, 0, experimentId, variant, null,
                 tenant.userId(), null, null, null));
 
-        int dispatchFailures = 0;
+        // AF3-22：先为每个用例落一行结果占位（PENDING），再逐条派发并回填 executionId。
+        // 旧实现「先派发、后写结果」期间如果轮询/崩溃介入，会看到 0 条结果并把运行误判完成；
+        // 占位先落库后，轮询始终知道该运行共有多少用例、哪些还没拿到终态。
+        List<ResultRow> placeholders = new ArrayList<>(cases.size());
         for (CaseRow evalCase : cases) {
+            ResultRow placeholder = new ResultRow(UUID.randomUUID().toString(), runId,
+                    evalCase.id(), evalCase.name(), null, "PENDING", null, null, null, null,
+                    null);
+            evals.insertResult(placeholder);
+            placeholders.add(placeholder);
+        }
+        int dispatchFailures = 0;
+        for (int i = 0; i < cases.size(); i++) {
+            CaseRow evalCase = cases.get(i);
+            ResultRow placeholder = placeholders.get(i);
             String executionId = null;
             String status = "PENDING";
             String error = null;
@@ -170,8 +206,7 @@ public class EvalService {
                 error = truncate(e.getMessage());
                 dispatchFailures++;
             }
-            evals.insertResult(new ResultRow(UUID.randomUUID().toString(), runId, evalCase.id(),
-                    evalCase.name(), executionId, status, null, null, null, null, error));
+            evals.bindDispatch(placeholder.id(), executionId, status, error);
         }
         if (dispatchFailures == cases.size()) {
             evals.updateRunStats(runId, "FAILED", cases.size(), 0, cases.size(),
@@ -253,6 +288,10 @@ public class EvalService {
 
     @Scheduled(fixedDelayString = "${agentflow.eval.poll-interval-ms:3000}", initialDelay = 6000)
     public void poll() {
+        // 多副本选主：轮询收口只由一个副本执行，避免同一结果被并发断言/重复收口。
+        if (lease != null && !lease.hold(LEASE_KEY, LEASE_TTL)) {
+            return;
+        }
         for (RunRow run : evals.runningRuns(POLL_RUNS)) {
             try {
                 advance(run);
@@ -260,7 +299,23 @@ public class EvalService {
                 log.warn("eval run {} advance failed: {}", run.id(), e.getMessage());
             }
         }
+        reapTimedOutRuns();
         finishExperiments();
+    }
+
+    /** 中途中断/派发后永远停在 RUNNING 的评测运行：超过配置时限落为 FAILED。 */
+    private void reapTimedOutRuns() {
+        Timestamp cutoff = Timestamp.from(Instant.now().minusMillis(runTimeoutMs));
+        for (RunRow run : evals.staleRunningRuns(cutoff, POLL_RUNS)) {
+            String message = "eval run timed out after " + (runTimeoutMs / 1000) + "s";
+            if (evals.failRunIfRunning(run.id(), message) == 1) {
+                evals.failOpenResults(run.id(), message);
+                audit.publish(AuditMessage.of(run.tenantId(), null, "system:eval",
+                        "EVAL_RUN_TIMED_OUT",
+                        Map.of("runId", run.id(), "timeoutMs", runTimeoutMs)));
+                log.warn("eval run {} timed out and marked FAILED", run.id());
+            }
+        }
     }
 
     private void advance(RunRow run) {
@@ -326,7 +381,10 @@ public class EvalService {
             RunStats a = evals.stats(runA.id());
             RunStats b = evals.stats(runB.id());
             Map<String, Object> summary = summarise(a, b);
-            evals.finishExperiment(experiment.id(), "DONE", writeJson(summary));
+            // 条件更新（status='RUNNING'）：多副本并发收口时只有第一个生效，不重复发审计
+            if (evals.finishExperiment(experiment.id(), "DONE", writeJson(summary)) == 0) {
+                continue;
+            }
             audit.publish(AuditMessage.of(experiment.tenantId(), null, experiment.createdBy(),
                     "EVAL_EXPERIMENT_DONE", Map.of("experimentId", experiment.id(),
                             "winner", String.valueOf(summary.get("winner")))));

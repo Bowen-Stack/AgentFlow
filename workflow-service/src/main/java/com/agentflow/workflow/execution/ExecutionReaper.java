@@ -1,5 +1,6 @@
 package com.agentflow.workflow.execution;
 
+import com.agentflow.common.cache.RedisCircuitGuard;
 import com.agentflow.common.error.BusinessException;
 import com.agentflow.workflow.audit.AuditMessage;
 import com.agentflow.workflow.audit.AuditPublisher;
@@ -62,6 +63,7 @@ public class ExecutionReaper {
     private final AuditPublisher audit;
     private final RedisLease lease;
     private final StringRedisTemplate redis;
+    private ProjectionSideEffects projector;
     private final boolean enabled;
     private final long graceMs;
     private final long pendingGraceMs;
@@ -87,6 +89,12 @@ public class ExecutionReaper {
         this.pendingGraceMs = pendingGraceMs;
         this.batch = batch;
         this.confirmations = Math.max(1, confirmations);
+    }
+
+    /** Spring 注入：对账到终态/挂起时复用投影器的幂等副作用（撤回待办、建审批任务、结算额度）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setProjector(ProjectionSideEffects projector) {
+        this.projector = projector;
     }
 
     /** 一轮扫描的结果。数字都进日志与管理端，出问题时能回答「看护到底做了什么」。 */
@@ -209,13 +217,18 @@ public class ExecutionReaper {
         }
         String key = UNREACHABLE_PREFIX + row.id();
         long streak;
+        if (!RedisCircuitGuard.allow(redis)) {
+            return Outcome.ALIVE;
+        }
         try {
             Long count = redis.opsForValue().increment(key);
             streak = count == null ? 1L : count;
             if (streak == 1L) {
                 redis.expire(key, UNREACHABLE_TTL);
             }
+            RedisCircuitGuard.success(redis);
         } catch (RuntimeException e) {
+            RedisCircuitGuard.failure(redis);
             // 计数写不进去时宁可多等几轮，也不要在 Redis 抖动时误杀
             log.warn("execution reap unreachable counter unavailable: {}", e.toString());
             return Outcome.ALIVE;
@@ -230,17 +243,28 @@ public class ExecutionReaper {
     }
 
     private boolean engineLeaseHeld(String executionId) {
+        if (!RedisCircuitGuard.allow(redis)) {
+            return false;
+        }
         try {
-            return Boolean.TRUE.equals(redis.hasKey(ENGINE_LEASE_PREFIX + executionId));
+            boolean held = Boolean.TRUE.equals(redis.hasKey(ENGINE_LEASE_PREFIX + executionId));
+            RedisCircuitGuard.success(redis);
+            return held;
         } catch (RuntimeException e) {
+            RedisCircuitGuard.failure(redis);
             return false;
         }
     }
 
     private void clearUnreachable(String executionId) {
+        if (!RedisCircuitGuard.allow(redis)) {
+            return;
+        }
         try {
             redis.delete(UNREACHABLE_PREFIX + executionId);
+            RedisCircuitGuard.success(redis);
         } catch (RuntimeException e) {
+            RedisCircuitGuard.failure(redis);
             log.debug("execution reap counter cleanup failed: {}", e.toString());
         }
     }
@@ -275,10 +299,88 @@ public class ExecutionReaper {
                 if ("PENDING".equals(from)) {
                     executions.markRunning(executionId, "RUNNING");
                 }
-                executions.markSuspended(executionId);
+                reconcileSuspendedGates(executionId);
             }
-            default -> executions.markTerminal(executionId, to, tokenUsed, stepsUsed, errorCode);
+            default -> {
+                executions.markTerminal(executionId, to, tokenUsed, stepsUsed, errorCode);
+                if (projector != null) {
+                    projector.onTerminalSideEffects(executionId);
+                }
+            }
         }
+    }
+
+    /**
+     * 挂起状态对账的副作用（AF3-25）：复用投影器的幂等逻辑补建审批待办与通知。
+     *
+     * <p>优先从引擎事件流取最近的 GateSuspended 载荷（提示词、审批人规则、超时时间）；
+     * 引擎事件不可达时退化为按当前状态、默认审批规则建待办——至少让审批人能处理，
+     * 而不是执行显示挂起却没有待办入口。已有待办时 ensureGateSuspended 不会覆盖。
+     */
+    private void reconcileSuspendedGates(String executionId) {
+        if (projector == null) {
+            executions.markSuspended(executionId);
+            return;
+        }
+        Map<String, Object> payload = findSuspendedGatePayload(executionId);
+        String nodeKey = payload == null ? null : String.valueOf(payload.remove("_nodeKey"));
+        if (nodeKey == null || nodeKey.isBlank() || "null".equals(nodeKey)) {
+            nodeKey = findSuspendedNode(executionId);
+        }
+        if (nodeKey == null || nodeKey.isBlank()) {
+            executions.markSuspended(executionId);
+            return;
+        }
+        Map<String, Object> effective = payload == null ? new java.util.LinkedHashMap<>() : payload;
+        if (!(effective.get("approversRule") instanceof Map<?, ?>)) {
+            effective.putIfAbsent("approversRule", Map.of("type", "ROLE", "role", "ADMIN"));
+        }
+        effective.putIfAbsent("prompt", "等待人工审批");
+        projector.ensureGateSuspended(executionId, nodeKey, effective);
+    }
+
+    private Map<String, Object> findSuspendedGatePayload(String executionId) {
+        try {
+            var page = engine.executionEvents(executionId, 0L, 500);
+            if (page == null || page.events() == null) {
+                return null;
+            }
+            Map<String, Object> found = null;
+            for (var event : page.events()) {
+                if ("GateSuspended".equals(event.eventType())) {
+                    Map<String, Object> copy = new java.util.LinkedHashMap<>(
+                            event.payload() == null ? Map.of() : event.payload());
+                    copy.put("_nodeKey", event.nodeKey());
+                    found = copy;
+                } else if ("GateResolved".equals(event.eventType()) && found != null
+                        && event.nodeKey() != null && event.nodeKey().equals(found.get("_nodeKey"))) {
+                    found = null;
+                }
+            }
+            return found;
+        } catch (RuntimeException e) {
+            log.debug("reaper could not load gate payload for {}: {}", executionId, e.toString());
+            return null;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private String findSuspendedNode(String executionId) {
+        try {
+            var state = engine.findExecutionState(executionId).orElse(null);
+            if (state == null || !(state.get("nodes") instanceof Map<?, ?> nodes)) {
+                return null;
+            }
+            for (var entry : nodes.entrySet()) {
+                if (entry.getValue() instanceof Map<?, ?> node
+                        && "SUSPENDED".equals(node.get("status"))) {
+                    return String.valueOf(entry.getKey());
+                }
+            }
+        } catch (RuntimeException e) {
+            log.debug("reaper could not resolve suspended node for {}: {}", executionId, e.toString());
+        }
+        return null;
     }
 
     /** 不会再有事件来了：落终态。PENDING / DISPATCH_UNKNOWN 归因派发丢失，RUNNING 归因超时。 */
@@ -288,6 +390,9 @@ public class ExecutionReaper {
         String code = neverStarted ? DISPATCH_LOST : DEADLINE_EXCEEDED;
         String status = neverStarted ? "FAILED" : "TIMED_OUT";
         executions.markTerminal(row.id(), status, row.tokenUsed(), row.stepsUsed(), code);
+        if (projector != null) {
+            projector.onTerminalSideEffects(row.id());
+        }
         audit.publish(AuditMessage.of(row.tenantId(), row.id(), ACTOR, "EXECUTION_REAPED",
                 Map.of("from", row.status(), "to", status, "errorCode", code, "cause", cause,
                         "deadlineAt", row.deadlineAt() == null ? ""

@@ -27,6 +27,11 @@ public class RedisEventsConfiguration {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
         executor.setCorePoolSize(4);
         executor.setMaxPoolSize(32);
+        // AF-13：有界队列，避免连接/补发风暴把任务无限堆在内存里
+        executor.setQueueCapacity(256);
+        executor.setRejectedExecutionHandler(new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(10);
         executor.setThreadNamePrefix("sse-");
         executor.initialize();
         return executor;

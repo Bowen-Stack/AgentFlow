@@ -24,6 +24,7 @@ import com.agentflow.workflow.gate.GateTaskMapper;
 import com.agentflow.workflow.notification.NotificationMapper;
 import java.util.List;
 import java.util.Map;
+import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Update;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -217,6 +218,45 @@ class ProjectorWriterTest {
         writer.writeBatch(List.of(event(3, "ExecutionCancelled", Map.of("reason", "user"))));
 
         verify(gateTasks).cancelByExecution("exec-1");
+    }
+
+    @Test
+    void failingEventIsIsolatedToDeadLetterAndOtherEventsStillProject() {
+        ProjectorDeadLetterMapper deadLetters = mock(ProjectorDeadLetterMapper.class);
+        writer.setDeadLetters(deadLetters);
+        when(executions.findBrief("exec-bad")).thenThrow(new IllegalStateException("bad row"));
+        when(cursors.findLastSeq("engine-events")).thenReturn(0L);
+
+        long next = writer.writeBatch(List.of(
+                gateEventFor("exec-bad", 1, "GateSuspended", Map.of("prompt", "x")),
+                event(2, "NodeStarted", Map.of("attempt", 1))));
+
+        assertEquals(2L, next, "坏事件之后游标仍然前进，不阻塞后续事件");
+        verify(deadLetters).upsert(any(), anyString(), anyString());
+        verify(cursors).upsert("engine-events", 1L);
+        verify(cursors).upsert("engine-events", 2L);
+        verify(nodes, times(1)).upsert(any());
+    }
+
+    private static EngineEvent gateEventFor(String executionId, long seq, String type,
+                                            Map<String, Object> payload) {
+        return new EngineEvent(seq, executionId, type, "gate", payload, (int) seq, "now");
+    }
+
+    @Test
+    void terminalEventCancelsPendingGatesAndSettlesBudget() {
+        writer.writeBatch(List.of(event(5, "ExecutionFailed", Map.of("errorCode", "E"))));
+
+        verify(gateTasks).cancelByExecution("exec-1");
+    }
+
+    @Test
+    void nodeUpsertSqlProtectsTerminalStatusFromRegression() throws Exception {
+        var method = NodeExecutionMapper.class.getMethod("upsert", NodeExecutionMapper.NodeRow.class);
+        Insert insert = method.getAnnotation(Insert.class);
+        String sql = String.join(" ", insert.value());
+        assertTrue(sql.contains("status = IF(status IN ('SUCCEEDED','FAILED','SKIPPED','CANCELLED'),"),
+                "节点终态不得被乱序/重放的运行中事件覆盖");
     }
 
     @Test

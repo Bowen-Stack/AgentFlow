@@ -20,17 +20,25 @@ public interface NodeExecutionMapper {
             + " #{model}, #{retryCount}, #{errorCode}, #{errorMessage}, #{startedAt},"
             + " #{finishedAt})"
             + " ON DUPLICATE KEY UPDATE"
-            + " status = VALUES(status),"
+            // AF3-24 单调性保护：节点进入终态（SUCCEEDED/FAILED/SKIPPED/CANCELLED）后，
+            // 乱序或重放的 SCHEDULED/RUNNING/SUSPENDED 事件不得把它覆盖回运行中。
+            // finished_at 必须在 status 赋值之前求值（MySQL 按赋值顺序生效），否则会读到新状态。
+            + " finished_at = IF(status IN ('SUCCEEDED','FAILED','SKIPPED','CANCELLED'),"
+            + " finished_at, IFNULL(VALUES(finished_at), finished_at)),"
+            + " error_code = IF(status IN ('SUCCEEDED','FAILED','SKIPPED','CANCELLED'),"
+            + " error_code, IFNULL(VALUES(error_code), error_code)),"
+            + " error_message = IF(status IN ('SUCCEEDED','FAILED','SKIPPED','CANCELLED'),"
+            + " error_message, IFNULL(VALUES(error_message), error_message)),"
+            + " output_digest = IF(status IN ('SUCCEEDED','FAILED','SKIPPED','CANCELLED'),"
+            + " output_digest, IFNULL(VALUES(output_digest), output_digest)),"
+            + " status = IF(status IN ('SUCCEEDED','FAILED','SKIPPED','CANCELLED'),"
+            + " status, VALUES(status)),"
             + " input_digest = IFNULL(VALUES(input_digest), input_digest),"
-            + " output_digest = IFNULL(VALUES(output_digest), output_digest),"
             + " token_used = VALUES(token_used),"
             + " latency_ms = IFNULL(VALUES(latency_ms), latency_ms),"
             + " model = IFNULL(VALUES(model), model),"
             + " retry_count = VALUES(retry_count),"
-            + " error_code = IFNULL(VALUES(error_code), error_code),"
-            + " error_message = IFNULL(VALUES(error_message), error_message),"
-            + " started_at = IFNULL(VALUES(started_at), started_at),"
-            + " finished_at = IFNULL(VALUES(finished_at), finished_at)")
+            + " started_at = IFNULL(VALUES(started_at), started_at)")
     int upsert(NodeRow row);
 
     @Select("SELECT seq, id, execution_id AS executionId, node_key AS nodeKey,"

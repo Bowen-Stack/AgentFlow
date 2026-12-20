@@ -1,5 +1,6 @@
 package com.agentflow.workflow.lease;
 
+import com.agentflow.common.cache.RedisCircuitGuard;
 import java.time.Duration;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -34,14 +35,22 @@ public class RedisLease implements LeaderLease {
      * @param ttl 租约存活时间，通常覆盖两轮轮询：这一轮异常退出时下一轮仍能接管
      */
     public boolean hold(String key, Duration ttl) {
+        if (!RedisCircuitGuard.allow(redis)) {
+            // 既有 fail-open 语义：Redis 故障时不阻塞后台轮询
+            return true;
+        }
         try {
             String holder = redis.opsForValue().get(key);
             if (holderId.equals(holder)) {
                 redis.expire(key, ttl);
+                RedisCircuitGuard.success(redis);
                 return true;
             }
-            return Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(key, holderId, ttl));
+            boolean held = Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(key, holderId, ttl));
+            RedisCircuitGuard.success(redis);
+            return held;
         } catch (Exception e) {
+            RedisCircuitGuard.failure(redis);
             log.warn("lease {} unavailable, proceed anyway: {}", key, e.toString());
             return true;
         }

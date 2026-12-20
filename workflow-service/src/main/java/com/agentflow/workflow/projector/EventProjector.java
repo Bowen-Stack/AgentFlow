@@ -162,6 +162,13 @@ public class EventProjector {
                     lastSuccessEpochSeconds.set(Instant.now().getEpochSecond());
                     return;
                 }
+                // 租约续期 + 代次校验：每批写入前重新确认自己仍持有租约。
+                // 长轮询跨过 TTL 或另一副本接管后，本副本立即停手，不再写游标/状态。
+                if (batches > 0 && !lease.hold(LEASE_KEY, LEASE_TTL)) {
+                    leaderSkips.increment();
+                    log.info("projector lease lost before batch {}; stop this round", batches);
+                    return;
+                }
                 long next = writer.writeBatch(page.events());
                 batches++;
                 if (next <= cursor) {
