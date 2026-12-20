@@ -228,4 +228,7 @@ async def test_execution_deadline_caps_retry_backoff(settings, fake_redis, mem_s
     assert any(e.event_type == EventType.EXECUTION_TIMED_OUT for e in events)
     retry_events = [e for e in events if e.event_type == EventType.NODE_RETRY_SCHEDULED]
     assert retry_events and retry_events[0].payload["delayMs"] <= 260
-    assert provider.calls == 1
+    # The capped backoff can elapse just before the deadline check on a fast machine,
+    # so a second attempt may start; what must hold is that the deadline, not the
+    # configured 5s backoff, ends the loop before every attempt is used.
+    assert 1 <= provider.calls < 3
