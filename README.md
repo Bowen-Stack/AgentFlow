@@ -14,24 +14,34 @@
 
 ## 做法
 
-- **画布即 DSL**：Vue 3 画布拖拽 12 类节点（LLM / 工具 / 检索 / 条件 / 循环 / 人工审批 / 子工作流等），画布与 DSL 双向同步；后端做编译、环检测、变量引用与孤儿节点校验。
+- **画布即 DSL**：Vue 3 画布编排 13 类节点（LLM / 工具 / MCP / 检索 / Agent / 条件 / 变换 / 循环 / 并行 / 人工审批 / 子工作流等，支持点击添加或拖到画布指定位置），画布与 DSL 双向同步；支持撤销/重做（50 步）、连线端点重接、多选与批量删除/移动、多节点复制粘贴（含连线）、小地图与大图视口裁剪、可点击定位的校验问题列表，以及提示词引用选择器。后端做编译、环检测、变量引用与孤儿节点校验。
 - **事件溯源执行**：PG append-only 事件流是唯一真相，MySQL 的 execution / node_execution 只是查询投影；崩溃恢复重放、checkpoint、租约与重试、human_gate 挂起/裁决都由事件折叠出状态。
 - **副作用治理**：`operationId = executionId/nodeKey`（agent 节点的工具调用再追加 step 与调用序号）+ `fingerprint = sha256(connector, tool, params)` 组成幂等键；外部调用前先落 `SideEffectIntended`，结果未知时按工具能力谱系选择复用 / 安全重放 / 先查后做 / 转人工，不盲目重放。
 - **租户与数据边界**：会话记忆的 `session_key` 带 `spaceId`，LLM 语义缓存按 `spaceId + model` 命名空间隔离；检索片段在拼入提示词时包进 `<untrusted source="…">` 并转义，工具返回值仅在 agent 节点回灌模型时做同样包裹（普通 tool 节点的结构化输出不额外包标签）；工具参数在调用前按 `parametersSchema` 做 jsonschema 校验。
 - **成本与观测**：发出 Command 前在 Redis 预占 token 并钳制剩余额度、结算追扣；JSON 结构化日志带 `traceId`，慢请求与失败请求单行可查。
 
-## 数字（2026-12-17 本机实测，机器与方法见 [docs/perf.md](docs/perf.md)）
+## 数字（2026-12-18 至 2026-12-20 本机实测，命令与原始记录见 [VERIFY.md](VERIFY.md)）
+
+> 测试数量统一引用 `VERIFY.md` 最近一次实测（引擎 / Java 为 2026-12-18，前端为 2026-12-20 本轮更新）；评测数字引用 [docs/perf.md](docs/perf.md) 2026-12-17 的同一次真实模型实测。不同批次的数字分开标注，不在本文混写。
 
 | 指标 | 数值 | 口径 |
 |---|---|---|
-| Python 单测 / 覆盖率 | 441 passed；覆盖率 81.12%（行 + 分支） | 离线单测，`--cov-fail-under=75`；CI 另有分模块分支覆盖门禁（整体 73%，各模块 61%–88%） |
-| Java 单测 / 行覆盖率 | 429 passed；行覆盖 59.53% | `mvn -o test` 五模块；门禁 0.35–0.70（gateway 0.70 / connector 0.60 / workflow 0.55 / common 0.42 / audit 0.35） |
+| 引擎单元测试 | 477 passed（25.1s） | `pytest tests/unit`，离线，`--no-cov` |
+| 引擎集成测试 | 20 passed（13.0s） | `pytest tests/integration`，testcontainers 拉起真 pgvector / Redis |
+| Java 全量测试（5 模块） | 472 tests，0 failures / 0 errors / 0 skipped | `mvn -o test` |
+| 前端单元测试 / 覆盖率 | 54 个文件 / 475 tests passed；行 74.57%、语句 72.66%、分支 71.02%、函数 63.89% | `npm run test` / `npm run test:coverage`（V8）；阈值 lines/statements ≥ 60%、branches ≥ 60%、functions ≥ 45% |
+| 前端 E2E | 3 passed | `npx playwright test`（Chromium，含 axe 扫描） |
 | 离线评测基线 | 10 个工作流语义场景与基线一致 | `python -m app.eval --check-baseline`，无网络无密钥 |
-| 热路径组件耗时（中位数） | DSL 校验 0.17 ms · 20 块上下文拼装 0.14 ms · RRF 融合 0.05 ms · JSON 日志 0.005 ms | 各 300 次采样，`engine-api/benchmarks/bench_core_ops.py` |
+| 真实模型评测（2026-12-17，DashScope `qwen-plus`） | live 11 用例：确定性判分子集 7/8 = 0.875（gate 0.85 通过），judge 子集 3/3（均分 0.9667）；50 题 agent 工具选择基准选择/参数/成功率均 96.0%（48/50），平均 1.9 步 / 1233.4 tokens，延迟 P50 2534 ms / P95 4560 ms | `python -m app.eval --live` 与 `app/eval/agent_bench.py`，见 [docs/perf.md](docs/perf.md) |
+| 热路径组件耗时（中位数） | DSL 校验 0.174 ms · 20 块上下文拼装 0.136 ms · RRF 融合 0.054 ms · JSON 日志 0.005 ms | 各 300 次采样，`engine-api/benchmarks/bench_core_ops.py` |
+
+覆盖率详细报告由 CI 上传（Python 为行+分支覆盖率，门禁 `--cov-fail-under=75` 且分模块基线见 `ops/check_module_coverage.py`；Java 为 JaCoCo 模块行覆盖门禁 0.35–0.70；前端为 V8 覆盖率门禁）。历史覆盖率快照见 [docs/perf.md](docs/perf.md) §1。
 
 > **这个项目不是什么**：不是让模型动态规划整张 DAG 的通用自主 Agent 框架。节点与边由 DSL 静态定义；但 `agent` 节点内部确实是 8–32 步（可配置）的模型自主选工具循环。流程拓扑由工作流设计者编排，模型不能增删 DAG 节点。副作用语义按外部系统能力分谱系，不笼统承诺 at-least-once 或恰好一次（见 [已知限制](docs/known-limitations.md) 与 [副作用语义与恢复取舍](docs/02-design/side-effect-semantics.md)）。MCP 支持 tools / resources / prompts 三层能力与 sampling 反向调用（默认关、硬上限兜底）。
 
 ![画布](docs/images/canvas.png)
+
+> 截图说明：仓库内截图对应 2026-11-20 前后的界面版本；当前画布已新增首次引导、校验问题列表与错误标记、节点拖拽落位、撤销/重做、缩略图等（2026-12 第二轮修复），截图尚未重新采集。
 
 ## 架构
 
@@ -123,7 +133,9 @@ Secure，各服务带资源上限与日志轮转。必填变量清单见 `ops/en
 
 | 能力 | 说明 |
 |---|---|
-| 画布编排 | Vue Flow，12 类节点、分支连线、子图 4 层下钻、DSL 双向同步、模板与自动布局 |
+| 画布编排 | Vue Flow，13 类节点（点击添加或拖拽落位）、分支连线与连线端点重接、撤销/重做、Shift 框选 / Ctrl 多选与批量删除、多节点复制粘贴（含节点间连线）、小地图与大图视口裁剪、子图 4 层下钻、DSL 双向同步、节点引用选择器、结构化并行分支与 Agent 工具编辑、模板与自动布局 |
+| 画布校验与引导 | 校验问题列表（点击定位并选中节点/连线）、节点卡片错误标记、运行前阻塞问题拦截、提示词疑似密钥警告、首次进入画布的三步引导、窄屏只读预览 |
+| 失败恢复与调试辅助 | 执行失败后「重试」（沿用相同版本/入参与策略）与「从失败的节点开始调试」；单节点试跑对循环/并行/审批/子图内/上游含上述结构的节点禁用并说明原因 |
 | 执行引擎 | 拓扑调度、并行上限、重试、超时、取消、checkpoint、崩溃恢复重放 |
 | 版本治理 | 草稿 / 发布冻结（不可变 + checksum）/ 回滚 / 灰度分桶 |
 | 人工审批 | human_gate 挂起 / 恢复 / 超时裁决；审批人 ROLE / USERS / 受限表达式 |
@@ -174,6 +186,31 @@ mvn -q -pl workflow-service -am -Dtest=EventProjectorTraceTest -Dsurefire.failIf
 ```
 
 记录时间、环境与未执行项见 [VERIFY.md](VERIFY.md)。
+
+## 生产部署、备份与恢复
+
+- **生产编排**：在 `ops/docker-compose.infra.yml` + `ops/docker-compose.app.yml` 之上叠加 [`ops/docker-compose.prod.yml`](ops/docker-compose.prod.yml)。所有必填变量没有默认值，缺失或为空时 `docker compose config/up` 直接失败；完整变量清单与说明见 [`ops/env/prod.env.example`](ops/env/prod.env.example)。应用镜像版本由 `AF_IMAGE_TAG` 固定（写不可变版本 tag 或 `版本@sha256:<digest>`），长期运行服务自动重启并带 CPU/内存上限与日志轮转，安全 Cookie 默认 `AF_COOKIE_SECURE=true`。
+
+  ```bash
+  cp ops/env/prod.env.example ops/env/prod.env   # 填入真实值，文件已 gitignore
+  docker compose --env-file ops/env/prod.env \
+    -f ops/docker-compose.infra.yml -f ops/docker-compose.app.yml \
+    -f ops/docker-compose.prod.yml up -d
+  ```
+
+- **前端安全响应头与字体**：`frontend/nginx.conf` 统一设置 `Content-Security-Policy`（脚本仅同源，字体仅同源）、`X-Content-Type-Options: nosniff`、`Referrer-Policy`、`X-Frame-Options: DENY`、`Permissions-Policy` 与 `Cross-Origin-Opener-Policy`；字体文件随前端自托管在 `frontend/public/fonts/`（拉丁字符子集，`src/design/fonts.css`），不再请求 Google Fonts 等外部字体服务；中文回落到系统字体。
+- **备份与恢复**：需要持久化备份的是 **MySQL 业务库**（工作流、版本、执行投影、连接器/凭据密文、知识库、触发器等）、**PostgreSQL 事件库**（事件日志与执行快照，唯一真相），以及部署环境里的密钥（尤其是 `AF_CRED_MASTER_KEY`，丢失后已保存的连接器凭据无法解密）。Redis 只保存租约、预算与缓存，丢失后可重建；RocketMQ 的审计投递有 outbox/降级直写兜底。**仓库目前没有附带自动备份脚本**（上一轮审计已列为待办）：建议在实际部署环境中用 `mysqldump` / `pg_dump` 定期导出并异地保存，定期做恢复演练；版本回滚的界面与人工步骤见 [`ops/rollback-runbook.md`](ops/rollback-runbook.md)。
+
+## 常见问题（FAQ）
+
+- **第一次启动 / 账号从哪里来？** 本地全容器启动用 `AF_CONTAINERS=1 scripts/start-dev.sh`（Windows 用 `.\scripts\start-dev.ps1 -Containers`），打开 `http://127.0.0.1:8081`；`start-dev` 未显式设置 `AF_DEMO_PASSWORD` 时会生成随机演示口令并打印在启动输出中（直接导入 `seed-demo.sql` 的静态演示口令仍是 `agentflow123`）。新用户需要在登录页点「使用邀请码注册」，邀请码由平台管理员或目标空间的 OWNER/ADMIN 在「管理 → 邀请码」生成；口令丢失找管理员重置/重新生成邀请码。首次进入空白画布会看到三步引导，可一键打开可直接运行的示例模板。
+- **运行报 `LLM-NOT-CONFIGURED-001`？** 引擎进程没有配置 `AF_LLM_BASE_URL` / `AF_LLM_API_KEY` / `AF_LLM_MODEL`，且节点没有选择模型连接。两种解决方式：启动前注入这三个环境变量，或在「连接器」页新建「模型接入（OpenAI 兼容）」并在画布点节点上的「模型」接入；Agent 节点在配置抽屉里同样可以选择「模型来源」。
+- **前后端不同源时跨域失败？** 默认推荐同源部署：前端容器 `nginx.conf` 把 `/api/` 反代到网关，Vite 开发服务也代理 `/api`，不需要跨域。若必须前后端分域，需要在网关配置 `AF_CORS_ALLOWED_ORIGINS`（逗号分隔前端来源）且前端携带 `X-Space-Id`；注意当前网关的 CORS 允许头列表尚未包含 `X-Space-Id` 与草稿保存用的 `If-Match`，跨域直连模式需先在后端补齐这两个允许头，否则浏览器会拦截请求。
+- **Webhook 触发器返回 401/403 或提示需要签名？** 新建触发器默认 `requireSignature=true`：请求必须带 `X-AF-Signature: sha256=HMAC_SHA256(secret, timestamp + "." + rawBody)` 与 `X-AF-Timestamp`（偏差超过 300 秒拒绝），并建议带 `X-AF-Idempotency-Key` 防止重复执行；只有显式关闭「必须签名」的旧触发器才只凭令牌鉴权。触发地址中的完整令牌只在创建/轮换时返回一次，列表里是打码值，只读成员看不到完整地址。触发执行的是**已发布版本**，未发布会返回 409。
+- **点「运行」被拦住 / 校验问题列表是什么？** 运行前会在本地校验是否存在阻塞问题（例如条件/审批节点缺少分支出边、llm 节点没有模型、引用未声明变量、存在环等），有阻塞问题时运行弹窗会列出问题并禁用「触发执行」。顶部「N 处校验问题」可以点开完整列表，点击任意一条会进入对应子图层并选中节点或连线；节点卡片上也会显示错误标记。
+- **为什么「试跑」按钮是灰的？** 单节点试跑会把目标节点和它的上游裁成小图执行；循环节点、并行节点、人工审批节点、子图内的节点，以及上游包含这些结构的节点无法保持原有语义，因此按钮被禁用并在提示里说明原因，请改用「运行」跑完整流程。普通节点试跑会真实调用模型/检索/连接器并计入用量。
+- **画布在窗口变窄后为什么不能编辑？** 画布编辑器面向桌面端；窗口宽度小于 900px 时自动切换为只读预览，避免面板挤压错位，编辑、试跑、运行与发布请在更宽的屏幕上操作。
+- **截图为什么和界面不完全一致？** 文档中的截图拍摄于较早的界面版本，具体见各截图下的说明；功能以当前代码与本文档文字说明为准。
 
 ## 许可证
 
