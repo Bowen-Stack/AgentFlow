@@ -118,13 +118,12 @@ class McpExecutor:
                     "idempotencyKey": stable_key,
                     "replayed": True,
                     "latencyMs": 0,
-                }
-                if usage is not None:
-                    reused_output["tokenUsage"] = {
-                        "prompt": usage["prompt"],
-                        "completion": usage["completion"],
+                    "tokenUsage": {
+                        "prompt": usage["prompt"] if usage is not None else 0,
+                        "completion": usage["completion"] if usage is not None else 0,
                         "total": tokens,
-                    }
+                    },
+                }
                 return NodeResult(
                     output=reused_output,
                     input_snapshot={
@@ -135,6 +134,7 @@ class McpExecutor:
                     },
                     token_used=tokens,
                     unreserved_tokens=tokens > 0,
+                    sampling_token_used=tokens,
                 )
             if decision == "HALT":
                 record = ledger.lookup(stable_key)
@@ -247,13 +247,12 @@ class McpExecutor:
             "callId": call_id,
             "idempotencyKey": stable_key,
             "latencyMs": result.latency_ms,
-        }
-        if usage is not None:
-            output["tokenUsage"] = {
-                "prompt": usage["prompt"],
-                "completion": usage["completion"],
+            "tokenUsage": {
+                "prompt": usage["prompt"] if usage is not None else 0,
+                "completion": usage["completion"] if usage is not None else 0,
                 "total": tokens,
-            }
+            },
+        }
         return NodeResult(
             output=output,
             input_snapshot={
@@ -263,4 +262,5 @@ class McpExecutor:
             },
             token_used=tokens,
             unreserved_tokens=tokens > 0,
+            sampling_token_used=tokens,
         )

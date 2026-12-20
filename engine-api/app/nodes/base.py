@@ -148,6 +148,10 @@ class NodeResult:
     # True 表示 token_used 来自外部已发生但引擎未预先预占的用量（如 MCP sampling）：
     # NodeRunner 会在 NodeCompleted 落库、状态计入后再补记到执行预算账本。
     unreserved_tokens: bool = False
+    # 节点 token_used 中属于 MCP sampling 的部分（promptTokens + completionTokens）：
+    # NodeRunner 写入 NodeCompleted 顶层字段 samplingTokenUsed，供控制面投影/账本排除
+    # 连接器侧已直接记账的 sampling 用量。None 表示该节点类型无此字段。
+    sampling_token_used: int | None = None
 
 
 @dataclass

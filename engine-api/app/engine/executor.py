@@ -358,15 +358,20 @@ class NodeRunner:
                     await self._store.put_node_io(
                         execution_id, node.key, "IN", result.input_snapshot or {}
                     )
+                    completed_payload: dict[str, Any] = {
+                        "attempt": attempt,
+                        "output": result.output,
+                        "outputDigest": digest_of(result.output),
+                        "tokenUsed": result.token_used,
+                        "latencyMs": latency_ms,
+                    }
+                    if result.sampling_token_used is not None:
+                        completed_payload["samplingTokenUsed"] = max(
+                            0, int(result.sampling_token_used)
+                        )
                     await emit(
                         EventType.NODE_COMPLETED,
-                        {
-                            "attempt": attempt,
-                            "output": result.output,
-                            "outputDigest": digest_of(result.output),
-                            "tokenUsed": result.token_used,
-                            "latencyMs": latency_ms,
-                        },
+                        completed_payload,
                         charge_tokens=(result.token_used if result.unreserved_tokens else 0),
                     )
                     return
