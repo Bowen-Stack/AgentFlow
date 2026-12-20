@@ -143,6 +143,7 @@ onMounted(load)
                 <button
                   class="af-btn af-btn--primary af-btn--sm"
                   :disabled="busy || !canApprove"
+                  :title="!canApprove ? '只读成员不能审批：需要编辑（EDITOR）或更高权限' : undefined"
                   @click="resolve(gate, 'APPROVED')"
                 >
                   通过
@@ -150,6 +151,7 @@ onMounted(load)
                 <button
                   class="af-btn af-btn--sm"
                   :disabled="busy || !canApprove"
+                  :title="!canApprove ? '只读成员不能审批：需要编辑（EDITOR）或更高权限' : undefined"
                   @click="resolve(gate, 'REJECTED')"
                 >
                   驳回
