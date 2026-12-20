@@ -12,6 +12,10 @@ reserve 与 NODE_COMPLETED 之间；若这时用事件流汇总额无条件覆�
 额度算大 —— 对账动作反倒制造了超发。因此用 inflight 计数标记在途：只要还有
 未结算的预占，reconcile 就什么都不做；只有接管/恢复（旧执行器已不在，重放会
 重新 reserve）才显式 reset_inflight 清零，再按事件流重算。
+
+代次（generation）纪律：每个执行器租约持有者带 fencing 代次。reserve/settle
+带上代次时，账本记录当前最高代次；接管对账会把代次抬到新值，此后旧进程迟到的
+reserve/settle 一律视为过期写入丢弃，不会把新执行器已用额度扣成负数。
 """
 
 from __future__ import annotations
@@ -35,6 +39,8 @@ BUDGET_KEY_TTL_SECONDS = 7 * 24 * 3600
 刷新，等价于滑动过期——长执行只要还在推进就不会因 TTL 到期而丢预算。
 """
 
+_OPTIMISTIC_RETRIES = 8
+
 
 class BudgetLedger:
     def __init__(self, redis: aioredis.Redis, prefix: str = "af:budget") -> None:
@@ -47,25 +53,44 @@ class BudgetLedger:
     def _inflight_key(self, execution_id: uuid.UUID | str) -> str:
         return f"{self._prefix}:{execution_id}:inflight"
 
+    def _epoch_key(self, execution_id: uuid.UUID | str) -> str:
+        return f"{self._prefix}:{execution_id}:epoch"
+
     async def exists(self, execution_id: uuid.UUID | str) -> bool:
         """预算键是否还在。Redis 整体丢失后，恢复扫描据此判断是否需要重建。"""
         return bool(await self._r.exists(self._key(execution_id)))
 
-    async def reserve(self, execution_id: uuid.UUID | str, budget: int, requested: int) -> int:
-        """返回实际预占额度；-1 表示预算耗尽。成功预占同时登记一笔在途。
+    async def reserve(
+        self,
+        execution_id: uuid.UUID | str,
+        budget: int,
+        requested: int,
+        *,
+        generation: int | None = None,
+    ) -> int:
+        """返回实际预占额度；-1 表示预算耗尽（或本次写入代次已过期）。
 
-        WATCH 冲突重试耗尽后不再按耗尽处理：同执行并行分支多时高冲突是常态，
-        把正常预占打成预算耗尽（假阳性硬停）比短暂的非原子窗口更伤。降级路径
-        用原子 INCRBY 直接加额度（检查-递减竞态窗口只会导致尽力钳制下的轻微
-        超预占，settle 追扣与 reconcile 对账会收敛），与 README「不承诺数学恒定
-        上界」的口径一致。
+        成功预占同时登记一笔在途。WATCH 冲突重试耗尽后降级为原子 INCRBY，
+        不让正常预占被假阳性打成预算耗尽。
         """
         key = self._key(execution_id)
         inflight = self._inflight_key(execution_id)
+        epoch_key = self._epoch_key(execution_id)
         async with self._r.pipeline() as pipe:
             for _ in range(5):
                 try:
-                    await pipe.watch(key)
+                    await pipe.watch(key, epoch_key)
+                    if generation is not None:
+                        current_epoch = int(await pipe.get(epoch_key) or 0)
+                        if current_epoch > generation:
+                            await pipe.unwatch()
+                            logger.info(
+                                "stale budget reserve discarded execution=%s generation=%s<%s",
+                                execution_id,
+                                generation,
+                                current_epoch,
+                            )
+                            return -1
                     used = int(await pipe.get(key) or 0)
                     remaining = budget - used
                     if remaining <= 0:
@@ -73,6 +98,9 @@ class BudgetLedger:
                         return -1
                     grant = min(requested, remaining)
                     pipe.multi()
+                    if generation is not None:
+                        pipe.set(epoch_key, generation)
+                        pipe.expire(epoch_key, BUDGET_KEY_TTL_SECONDS)
                     pipe.set(key, used + grant)
                     pipe.expire(key, BUDGET_KEY_TTL_SECONDS)
                     pipe.incr(inflight)
@@ -84,11 +112,18 @@ class BudgetLedger:
         # WATCH 冲突兜底：原子 INCRBY 不会丢预占，最坏情况超出剩余额度一部分，
         # 由 settle 追扣/对账收敛；此处绝不返回 -1（那会把正常执行打成硬停）。
         try:
+            if generation is not None:
+                current_epoch = int(await self._r.get(epoch_key) or 0)
+                if current_epoch > generation:
+                    return -1
             used = int(await self._r.get(key) or 0)
             grant = min(requested, max(0, budget - used))
             if grant <= 0:
                 return -1
             async with self._r.pipeline() as pipe:
+                if generation is not None:
+                    pipe.set(epoch_key, generation)
+                    pipe.expire(epoch_key, BUDGET_KEY_TTL_SECONDS)
                 pipe.incrby(key, grant)
                 pipe.expire(key, BUDGET_KEY_TTL_SECONDS)
                 pipe.incr(inflight)
@@ -104,40 +139,178 @@ class BudgetLedger:
             logger.error("budget reserve fallback failed execution=%s: %s", execution_id, exc)
             return -1
 
-    async def settle(self, execution_id: uuid.UUID | str, grant: int, actual: int) -> None:
+    async def settle(
+        self,
+        execution_id: uuid.UUID | str,
+        grant: int,
+        actual: int,
+        *,
+        generation: int | None = None,
+    ) -> None:
         """结算一笔预占：回冲未用额度，并注销对应的在途登记。
 
-        回冲与在途递减放在同一个 MULTI 里；WATCH 在途键保证并发结算不会把它
-        减成负数（负数会让后续 reconcile 误以为没有在途预占）。
+        - 带 generation 时校验代次：账本当前代次更高说明执行已被接管，本次过期
+          写入直接丢弃（不再扣减新执行器的已用额度）。
+        - 已用额度被钳在 >= 0，任何异常序列都不会把键扣成负数。
+        - 乐观冲突重试耗尽后走非原子兜底，兜底也失败则抛出异常交给调用方
+          显式告警/重试，绝不静默丢弃。
         """
         refund = grant - actual
         key = self._key(execution_id)
         inflight = self._inflight_key(execution_id)
+        epoch_key = self._epoch_key(execution_id)
         async with self._r.pipeline() as pipe:
-            for _ in range(5):
+            for _ in range(_OPTIMISTIC_RETRIES):
                 try:
-                    await pipe.watch(inflight)
+                    await pipe.watch(key, inflight, epoch_key)
+                    if generation is not None:
+                        current_epoch = int(await pipe.get(epoch_key) or 0)
+                        if current_epoch > generation:
+                            await pipe.unwatch()
+                            logger.info(
+                                "stale budget settle discarded execution=%s generation=%s<%s",
+                                execution_id,
+                                generation,
+                                current_epoch,
+                            )
+                            return
+                    current_raw = await pipe.get(key)
+                    current_used = int(current_raw or 0)
                     pending = int(await pipe.get(inflight) or 0)
+                    new_used = max(0, current_used - refund)
                     pipe.multi()
-                    if refund > 0:
-                        pipe.decrby(key, refund)
-                    elif refund < 0:
-                        # 上游实际用量超过预占时追扣：静默放过会让键系统性低估，
-                        # 后续节点继续按虚高余额预占，tokenUsed <= tokenBudget 失守。
-                        pipe.incrby(key, -refund)
+                    if generation is not None:
+                        pipe.set(epoch_key, generation)
+                        pipe.expire(epoch_key, BUDGET_KEY_TTL_SECONDS)
+                    if new_used != current_used or current_raw is not None:
+                        pipe.set(key, new_used)
+                        pipe.expire(key, BUDGET_KEY_TTL_SECONDS)
                     if pending > 0:
                         pipe.decr(inflight)
                     await pipe.execute()
                     return
                 except WatchError:
                     continue
-        logger.warning("budget settle exhausted retries execution=%s", execution_id)
+        logger.warning(
+            "budget settle optimistic retries exhausted; falling back execution=%s",
+            execution_id,
+        )
+        await self._settle_unconditional(
+            key,
+            inflight,
+            epoch_key,
+            refund,
+            generation=generation,
+        )
+
+    async def _settle_unconditional(
+        self,
+        key: str,
+        inflight: str,
+        epoch_key: str,
+        refund: int,
+        *,
+        generation: int | None,
+    ) -> None:
+        """乐观重试耗尽后的兜底：原子增减额度，绝不静默丢弃结算。
+
+        失败时异常向上抛出（由 settle_budget_quietly 记录 ERROR 并保留原始
+        失败原因；事件流里的 tokenUsed 仍会在 checkpoint/接管对账时收敛）。
+        """
+        if generation is not None:
+            current_epoch = int(await self._r.get(epoch_key) or 0)
+            if current_epoch > generation:
+                logger.info("stale budget settle discarded in fallback")
+                return
+        delta = -refund
+        pending = int(await self._r.get(inflight) or 0)
+        async with self._r.pipeline() as pipe:
+            pipe.incrby(key, delta)
+            pipe.expire(key, BUDGET_KEY_TTL_SECONDS)
+            if generation is not None:
+                pipe.set(epoch_key, generation)
+                pipe.expire(epoch_key, BUDGET_KEY_TTL_SECONDS)
+            if pending > 0:
+                pipe.decr(inflight)
+            result = await pipe.execute()
+        new_used = int(result[0])
+        if new_used < 0:
+            # 兜底路径无法在 INCRBY 内做条件钳制：发现负数立即纠正回 0。
+            await self._r.set(key, 0, ex=BUDGET_KEY_TTL_SECONDS)
+            logger.warning("budget settle fallback clamped negative used key=%s", key)
+        logger.warning("budget settle degraded to non-atomic execution_key=%s", key)
+
+    async def charge(
+        self,
+        execution_id: uuid.UUID | str,
+        tokens: int,
+        *,
+        generation: int | None = None,
+    ) -> None:
+        """记入一笔已发生但未预占的实际用量（如 MCP sampling），不触碰 inflight。
+
+        带 generation 时同样丢弃旧代次写入；乐观冲突重试耗尽后退化为原子 INCRBY，
+        失败向上抛出（由调用方记录 ERROR 或重试，不静默丢失）。
+        """
+        amount = int(tokens)
+        if amount <= 0:
+            return
+        key = self._key(execution_id)
+        epoch_key = self._epoch_key(execution_id)
+        async with self._r.pipeline() as pipe:
+            for _ in range(_OPTIMISTIC_RETRIES):
+                try:
+                    await pipe.watch(key, epoch_key)
+                    if generation is not None:
+                        current_epoch = int(await pipe.get(epoch_key) or 0)
+                        if current_epoch > generation:
+                            await pipe.unwatch()
+                            logger.info(
+                                "stale budget charge discarded execution=%s generation=%s<%s",
+                                execution_id,
+                                generation,
+                                current_epoch,
+                            )
+                            return
+                    current = int(await pipe.get(key) or 0)
+                    pipe.multi()
+                    if generation is not None:
+                        pipe.set(epoch_key, generation)
+                        pipe.expire(epoch_key, BUDGET_KEY_TTL_SECONDS)
+                    pipe.set(key, current + amount)
+                    pipe.expire(key, BUDGET_KEY_TTL_SECONDS)
+                    await pipe.execute()
+                    return
+                except WatchError:
+                    continue
+        logger.warning(
+            "budget charge optimistic retries exhausted; falling back execution=%s",
+            execution_id,
+        )
+        if generation is not None:
+            current_epoch = int(await self._r.get(epoch_key) or 0)
+            if current_epoch > generation:
+                logger.info("stale budget charge discarded in fallback")
+                return
+        async with self._r.pipeline() as pipe:
+            if generation is not None:
+                pipe.set(epoch_key, generation)
+                pipe.expire(epoch_key, BUDGET_KEY_TTL_SECONDS)
+            pipe.incrby(key, amount)
+            pipe.expire(key, BUDGET_KEY_TTL_SECONDS)
+            await pipe.execute()
+        logger.warning("budget charge degraded to non-atomic execution_key=%s", key)
 
     async def used(self, execution_id: uuid.UUID | str) -> int:
         return int(await self._r.get(self._key(execution_id)) or 0)
 
     async def reconcile(
-        self, execution_id: uuid.UUID | str, used: int, *, reset_inflight: bool = False
+        self,
+        execution_id: uuid.UUID | str,
+        used: int,
+        *,
+        reset_inflight: bool = False,
+        generation: int | None = None,
     ) -> int:
         """以事件流的 tokenUsed 为准校准 Redis 预占（对账）。
 
@@ -147,33 +320,60 @@ class BudgetLedger:
           在途部分，此时覆盖会抹掉预占并导致超发；
         - 恢复/接管（reset_inflight=True）：旧执行器已不在，未完成节点重放时
           会重新 reserve，因此先清空在途计数，再把键重设为事件流汇总额，
-          回收「COMMAND_COMPLETED 已落、settle 未执行」的泄漏。
-
-        返回回冲额度（>0 表示收回了未结算的预占；0 表示一致或跳过）。
+          回收「COMMAND_COMPLETED 已落、settle 未执行」的泄漏。带 generation
+          时同时把代次抬到新租约代次，旧进程后续的结算会被丢弃。
         """
         key = self._key(execution_id)
         inflight = self._inflight_key(execution_id)
-        if reset_inflight:
-            await self._r.delete(inflight)
-        pending = int(await self._r.get(inflight) or 0)
-        if pending > 0:
-            return 0
-
+        epoch_key = self._epoch_key(execution_id)
         async with self._r.pipeline() as pipe:
             for _ in range(5):
                 try:
-                    await pipe.watch(key)
-                    current = await pipe.get(key)
-                    if current is None:
+                    await pipe.watch(key, inflight, epoch_key)
+                    if generation is not None:
+                        current_epoch = int(await pipe.get(epoch_key) or 0)
+                        if current_epoch > generation:
+                            await pipe.unwatch()
+                            logger.info(
+                                "stale budget reconcile discarded execution=%s generation=%s<%s",
+                                execution_id,
+                                generation,
+                                current_epoch,
+                            )
+                            return 0
+                    if reset_inflight:
+                        current_raw = await pipe.get(key)
+                        current = int(current_raw or 0)
+                        pipe.multi()
+                        if generation is not None:
+                            pipe.set(epoch_key, generation)
+                            pipe.expire(epoch_key, BUDGET_KEY_TTL_SECONDS)
+                        pipe.delete(inflight)
+                        if used > 0:
+                            pipe.set(key, used)
+                            pipe.expire(key, BUDGET_KEY_TTL_SECONDS)
+                        elif current_raw is not None:
+                            pipe.delete(key)
+                        await pipe.execute()
+                        return max(current - used, 0) if current_raw is not None else 0
+                    pending = int(await pipe.get(inflight) or 0)
+                    if pending > 0:
+                        await pipe.unwatch()
+                        return 0
+                    current_raw = await pipe.get(key)
+                    if current_raw is None:
                         if used > 0:
                             pipe.multi()
+                            if generation is not None:
+                                pipe.set(epoch_key, generation)
+                                pipe.expire(epoch_key, BUDGET_KEY_TTL_SECONDS)
                             pipe.set(key, used)
                             pipe.expire(key, BUDGET_KEY_TTL_SECONDS)
                             await pipe.execute()
                         else:
                             await pipe.unwatch()
                         return 0
-                    reserved = int(current)
+                    reserved = int(current_raw)
                     if reserved == used:
                         await pipe.unwatch()
                         return 0
@@ -184,4 +384,4 @@ class BudgetLedger:
                     return reserved - used
                 except WatchError:
                     continue
-        return 0
+        raise RuntimeError(f"budget reconcile exhausted retries execution={execution_id}")

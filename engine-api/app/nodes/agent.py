@@ -54,19 +54,14 @@ from ..events.types import EventType
 from ..expression.template import render_template
 from ..governance.pii import contains_pii, mask_text
 from ..governance.tokenmeter import estimate_tokens
+from ..governance.untrusted import prompt_template_context, wrap_untrusted
 from ..memory import ConversationMemory
-from .base import NodeContext, NodeResult, settle_budget_quietly
+from .base import NodeContext, NodeResult, reserve_budget, settle_budget_quietly
 from .tool import ConnectorRegistry
 
 logger = logging.getLogger(__name__)
 
 _TOOL_CONTENT_MAX_CHARS = 10_000
-
-
-def _escape_untrusted(value: str) -> str:
-    """Keep tool output from closing the prompt's structural tags."""
-
-    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 @lru_cache(maxsize=64)
@@ -117,12 +112,16 @@ class AgentExecutor:
         connectors: ConnectorRegistry | None = None,
         memory: ConversationMemory | None = None,
         schema_fail_open: bool = False,
+        max_parallel_tool_calls: int = 4,
+        max_total_tool_calls: int = 32,
     ) -> None:
         self._providers = providers
         self._connector_llms = connector_llms
         self._connectors = connectors
         self._memory = memory
         self._schema_fail_open = schema_fail_open
+        self._max_parallel_tool_calls = max(1, int(max_parallel_tool_calls))
+        self._max_total_tool_calls = max(1, int(max_total_tool_calls))
 
     def _provider_for(self, cfg: Any, authorized: frozenset[str]) -> Any:
         if cfg.connection_id:
@@ -162,8 +161,11 @@ class AgentExecutor:
     async def execute(self, node: AgentNode, ctx: NodeContext) -> NodeResult:
         cfg = node.config
         tctx = ctx.template_context()
-        user_prompt = render_template(cfg.user_prompt_template, tctx)
-        system = render_template(cfg.system_prompt, tctx) if cfg.system_prompt else None
+        prompt_tctx = prompt_template_context(tctx)
+        user_prompt = render_template(cfg.user_prompt_template, prompt_tctx)
+        # 会话记忆里存脱敏后的原始用户文本（不存包裹标签），注入下一轮提示词时再统一包裹。
+        memory_user_prompt = mask_text(render_template(cfg.user_prompt_template, tctx)).masked
+        system = render_template(cfg.system_prompt, prompt_tctx) if cfg.system_prompt else None
 
         # 与 llm 节点同口径的 PII 第二层：先脱敏，再硬检残留。
         masked = mask_text(user_prompt)
@@ -202,9 +204,14 @@ class AgentExecutor:
         history: list[dict[str, Any]] = []
         if session_key and self._memory is not None and cfg.memory_window > 0:
             history = await self._memory.load(session_key, max_messages=cfg.memory_window * 2)
-            # 历史也过一遍脱敏，防止旧数据或外部写入绕过 L2。
+            # 历史也过一遍脱敏，并按会话记忆不可信内容包裹，防止旧数据或外部写入绕过 L2。
             history = [
-                {"role": m["role"], "content": mask_text(m["content"]).masked}
+                {
+                    "role": m["role"],
+                    "content": wrap_untrusted(
+                        mask_text(m["content"]).masked, source=f"memory:{m['role']}"
+                    ),
+                }
                 for m in history
                 if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str)
             ]
@@ -218,6 +225,8 @@ class AgentExecutor:
         started = time.monotonic()
         total_tokens = 0
         tool_trace: list[dict[str, Any]] = []
+        total_tool_calls = 0
+        tool_sem = asyncio.Semaphore(self._max_parallel_tool_calls)
         final_text = ""
         resolved_model = cfg.model
         finish_reason = ""
@@ -237,8 +246,12 @@ class AgentExecutor:
             grant: int | None = None
             prompt_est = estimate_tokens(json.dumps(messages, ensure_ascii=False))
             if ctx.policy.token_budget is not None and ctx.budget is not None:
-                grant = await ctx.budget.reserve(
-                    ctx.execution_id, ctx.policy.token_budget, prompt_est + call_max_tokens
+                grant = await reserve_budget(
+                    ctx.budget,
+                    ctx.execution_id,
+                    ctx.policy.token_budget,
+                    prompt_est + call_max_tokens,
+                    generation=ctx.fencing_token,
                 )
                 if grant < 0:
                     raise BudgetExhaustedError(
@@ -248,7 +261,12 @@ class AgentExecutor:
                 call_max_tokens = min(call_max_tokens, grant - prompt_est)
                 if call_max_tokens < 1:
                     await settle_budget_quietly(
-                        ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+                        ctx.budget,
+                        ctx.execution_id,
+                        grant,
+                        0,
+                        node_key=ctx.node_key,
+                        generation=ctx.fencing_token,
                     )
                     raise BudgetExhaustedError(
                         f"token budget {ctx.policy.token_budget} cannot cover prompt "
@@ -256,6 +274,8 @@ class AgentExecutor:
                     )
 
             call_id = f"{make_call_id(ctx.execution_id, ctx.node_key, ctx.attempt)}/s{step}"
+            # 外部模型调用标识跨 attempt 稳定（同一节点同一步骤），重试/恢复不改 identity。
+            provider_call_id = f"{make_operation_id(ctx.execution_id, ctx.node_key)}/s{step}"
             await ctx.emit(
                 EventType.COMMAND_ISSUED,
                 {
@@ -283,12 +303,17 @@ class AgentExecutor:
                     max_tokens=call_max_tokens,
                     seed=seed,
                     trace_id=ctx.trace_id,
-                    call_id=call_id,
+                    call_id=provider_call_id,
                     space_id=ctx.space_id,
                 )
             except TransientNodeError as exc:
                 await settle_budget_quietly(
-                    ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+                    ctx.budget,
+                    ctx.execution_id,
+                    grant,
+                    0,
+                    node_key=ctx.node_key,
+                    generation=ctx.fencing_token,
                 )
                 await ctx.emit(
                     EventType.COMMAND_FAILED,
@@ -297,7 +322,12 @@ class AgentExecutor:
                 raise
             except Exception as exc:
                 await settle_budget_quietly(
-                    ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+                    ctx.budget,
+                    ctx.execution_id,
+                    grant,
+                    0,
+                    node_key=ctx.node_key,
+                    generation=ctx.fencing_token,
                 )
                 await ctx.emit(
                     EventType.COMMAND_FAILED,
@@ -306,13 +336,23 @@ class AgentExecutor:
                 raise TransientNodeError("LLM-UPSTREAM-001", str(exc)[:200]) from exc
             except BaseException:
                 await settle_budget_quietly(
-                    ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+                    ctx.budget,
+                    ctx.execution_id,
+                    grant,
+                    0,
+                    node_key=ctx.node_key,
+                    generation=ctx.fencing_token,
                 )
                 raise
 
             if not result.ok:
                 await settle_budget_quietly(
-                    ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+                    ctx.budget,
+                    ctx.execution_id,
+                    grant,
+                    0,
+                    node_key=ctx.node_key,
+                    generation=ctx.fencing_token,
                 )
                 code = result.error_code or "LLM-UNKNOWN"
                 await ctx.emit(
@@ -323,7 +363,12 @@ class AgentExecutor:
                 raise error_cls(code, "agent model call failed")
 
             await settle_budget_quietly(
-                ctx.budget, ctx.execution_id, grant, result.token_usage, node_key=ctx.node_key
+                ctx.budget,
+                ctx.execution_id,
+                grant,
+                result.token_usage,
+                node_key=ctx.node_key,
+                generation=ctx.fencing_token,
             )
             total_tokens += result.token_usage
             resolved_model = str(result.extra.get("model") or cfg.model)
@@ -374,17 +419,36 @@ class AgentExecutor:
                     ],
                 }
             )
-            outcomes = await asyncio.gather(
-                *(
-                    self._run_tool_call(
+            total_tool_calls += len(pending)
+            if total_tool_calls > self._max_total_tool_calls:
+                raise PermanentNodeError(
+                    "AGENT-TOOL_LIMIT-001",
+                    f"agent '{ctx.node_key}' exceeded max total tool calls "
+                    f"({self._max_total_tool_calls})",
+                )
+
+            async def _bounded_tool_call(
+                idx: int,
+                name: str,
+                raw_args: Any,
+                *,
+                _step: int = step,
+                _sem: asyncio.Semaphore = tool_sem,
+            ) -> tuple[dict[str, Any], str]:
+                async with _sem:
+                    return await self._run_tool_call(
                         name=name,
                         raw_args=raw_args,
                         tools_by_name=tools_by_name,
                         ctx=ctx,
-                        step=step,
+                        step=_step,
                         index=idx,
                         node_timeout_ms=node.timeout_ms,
                     )
+
+            outcomes = await asyncio.gather(
+                *(
+                    _bounded_tool_call(idx, name, raw_args)
                     for idx, _call_ref, name, raw_args in pending
                 ),
                 return_exceptions=True,
@@ -409,17 +473,14 @@ class AgentExecutor:
                         parsed_args if isinstance(parsed_args, dict) else None
                     )
                 tool_trace.append(trace_entry)
-                # 工具结果回灌模型前再次脱敏，并包进不可信数据边界：外部内容只能当数据读。
-                masked_tool_text = _escape_untrusted(
-                    mask_text(tool_content).masked[:_TOOL_CONTENT_MAX_CHARS]
-                )
+                # 工具结果回灌模型前再次脱敏，并包进统一不可信边界：外部内容只能当数据读。
+                # 工具名来自模型返回，wrap_untrusted 会清洗 source 属性，不能破坏包裹结构。
+                masked_tool_text = mask_text(tool_content).masked[:_TOOL_CONTENT_MAX_CHARS]
                 messages.append(
                     {
                         "role": "tool",
                         "tool_call_id": call_ref,
-                        "content": (
-                            f'<untrusted source="tool:{name}">\n{masked_tool_text}\n</untrusted>'
-                        ),
+                        "content": wrap_untrusted(masked_tool_text, source=f"tool:{name}"),
                     }
                 )
             if failure is not None:
@@ -434,7 +495,7 @@ class AgentExecutor:
             await self._memory.append(
                 session_key,
                 [
-                    {"role": "user", "content": user_prompt},
+                    {"role": "user", "content": memory_user_prompt},
                     {"role": "assistant", "content": final_text},
                 ],
                 max_messages=cfg.memory_window * 2,

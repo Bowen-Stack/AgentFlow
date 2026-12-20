@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import jsonschema
 
+from ...governance.redact import safe_exception_summary
 from ...governance.tokenmeter import estimate_tokens
 from ..base import CommandResult
 from .model_capabilities import ModelFacts, describe_model
@@ -38,6 +39,28 @@ _JSON_SYSTEM_HINT = "Return a valid JSON object only, with no markdown fences or
 _MODELS_TIMEOUT_S = 15.0
 _MAX_MODEL_ENTRIES = 200
 _MAX_MODEL_ID_LEN = 200
+
+
+def validate_output_schema(
+    parsed: Any, output_schema: dict[str, Any] | None
+) -> tuple[str, str] | None:
+    """校验结构化输出是否符合 outputSchema。
+
+    直连模型与连接器托管模型共用同一份校验逻辑：schema 自身非法按配置错误
+    （LLM-RESPONSE-001），模型输出不符合 schema 按永久错误（LLM-SCHEMA-001）。
+    只返回 schema 路径，不把模型正文或上游值写进日志/错误详情。
+    """
+    if output_schema is None:
+        return None
+    try:
+        jsonschema.Draft202012Validator.check_schema(output_schema)
+        jsonschema.Draft202012Validator(output_schema).validate(parsed)
+    except jsonschema.SchemaError:
+        return ("LLM-RESPONSE-001", "invalid output JSON Schema")
+    except jsonschema.ValidationError as exc:
+        path = "/".join(str(part) for part in exc.absolute_path) or "$"
+        return ("LLM-SCHEMA-001", f"response does not match schema at {path}")
+    return None
 
 
 def int_or(value: Any, fallback: int) -> int:
@@ -416,21 +439,10 @@ class OpenAICompatibleProvider:
                 parsed = json.loads(text)
             except ValueError as exc:
                 return self._failure("LLM-RESPONSE-001", False, started, f"invalid json: {exc}")
-            if output_schema is not None:
-                try:
-                    jsonschema.Draft202012Validator.check_schema(output_schema)
-                    jsonschema.Draft202012Validator(output_schema).validate(parsed)
-                except jsonschema.SchemaError:
-                    # schema 自身非法是配置错误，不能误算成可重试的上游响应。
-                    return self._failure(
-                        "LLM-RESPONSE-001", False, started, "invalid output JSON Schema"
-                    )
-                except jsonschema.ValidationError as exc:
-                    # 只暴露 schema 路径，不把模型正文或上游值写进日志/错误详情。
-                    path = "/".join(str(part) for part in exc.absolute_path) or "$"
-                    return self._failure(
-                        "LLM-SCHEMA-001", True, started, f"response does not match schema at {path}"
-                    )
+            schema_failure = validate_output_schema(parsed, output_schema)
+            if schema_failure is not None:
+                # 校验失败是永久错误（重试同样的模型/提示词无意义），不暴露模型正文。
+                return self._failure(schema_failure[0], False, started, schema_failure[1])
 
         usage_raw = body.get("usage") if isinstance(body.get("usage"), dict) else {}
         fallback_prompt_tokens = estimate_tokens(prompt + (system or ""))
@@ -667,9 +679,10 @@ class OpenAICompatibleProvider:
                         if on_delta is not None:
                             try:
                                 await on_delta(delta)
-                            except Exception:
+                            except Exception as exc:
                                 logger.warning(
-                                    "on_delta callback failed; continuing stream", exc_info=True
+                                    "on_delta callback failed; continuing stream error=%s",
+                                    safe_exception_summary(exc),
                                 )
         except httpx.TimeoutException as exc:
             return self._failure("LLM-TIMEOUT-001", True, started, type(exc).__name__)
@@ -688,21 +701,10 @@ class OpenAICompatibleProvider:
                 parsed = json.loads(text)
             except ValueError as exc:
                 return self._failure("LLM-RESPONSE-001", False, started, f"invalid json: {exc}")
-            if output_schema is not None:
-                try:
-                    jsonschema.Draft202012Validator.check_schema(output_schema)
-                    jsonschema.Draft202012Validator(output_schema).validate(parsed)
-                except jsonschema.SchemaError:
-                    # schema 自身非法是配置错误，不能误算成可重试的上游响应。
-                    return self._failure(
-                        "LLM-RESPONSE-001", False, started, "invalid output JSON Schema"
-                    )
-                except jsonschema.ValidationError as exc:
-                    # 只暴露 schema 路径，不把模型正文或上游值写进日志/错误详情。
-                    path = "/".join(str(part) for part in exc.absolute_path) or "$"
-                    return self._failure(
-                        "LLM-SCHEMA-001", True, started, f"response does not match schema at {path}"
-                    )
+            schema_failure = validate_output_schema(parsed, output_schema)
+            if schema_failure is not None:
+                # 校验失败是永久错误（重试同样的模型/提示词无意义），不暴露模型正文。
+                return self._failure(schema_failure[0], False, started, schema_failure[1])
 
         fallback_prompt_tokens = estimate_tokens(prompt + (system or ""))
         # 优先用上游 SSE 末帧的 usage（与非流式 _complete 同口径），无则回退估算。

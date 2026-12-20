@@ -12,9 +12,14 @@ from typing import Any
 import httpx
 
 from ...errors import PermanentNodeError, TransientNodeError
+from ...observability.trace import new_traceparent
 
 _SEARCH_PATH = "/internal/knowledge/search"
 _CHUNKS_PATH = "/internal/knowledge/chunks"
+
+
+def _trace_headers(trace_id: str) -> dict[str, str]:
+    return {"traceparent": new_traceparent(trace_id), "X-Trace-Id": trace_id}
 
 
 class KnowledgeSearchClient:
@@ -51,7 +56,9 @@ class KnowledgeSearchClient:
         }
         try:
             resp = await self._client.post(
-                _SEARCH_PATH, json=body, headers={**self._headers, "X-Trace-Id": trace_id}
+                _SEARCH_PATH,
+                json=body,
+                headers={**self._headers, **_trace_headers(trace_id)},
             )
         except httpx.TimeoutException as exc:
             raise TransientNodeError(
@@ -100,7 +107,9 @@ class KnowledgeSearchClient:
         }
         try:
             resp = await self._client.post(
-                _CHUNKS_PATH, json=body, headers={**self._headers, "X-Trace-Id": trace_id}
+                _CHUNKS_PATH,
+                json=body,
+                headers={**self._headers, **_trace_headers(trace_id)},
             )
         except httpx.TimeoutException as exc:
             raise TransientNodeError(

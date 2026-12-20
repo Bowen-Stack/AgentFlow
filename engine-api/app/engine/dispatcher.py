@@ -25,12 +25,13 @@ from ..events.log import EventLog
 from ..events.store import EventStore
 from ..events.types import EXECUTION_STATUS_OF_EVENT, TERMINAL_EVENTS, EventType
 from ..governance.pii import mask_text
-from ..nodes.base import Policy
+from ..governance.redact import safe_exception_summary
+from ..nodes.base import Policy, reconcile_budget
 from ..nodes.registry import NodeExecutor
 from ..observability.metrics import EXECUTION_TOTAL, LEASE_CONTENTION_TOTAL, REPLAY_TOTAL
 from ..observability.tracing import execution_span
 from .lease import Lease
-from .replay import rebuild_state_hydrated
+from .replay import hydrate_events, rebuild_state_hydrated
 from .requests import ExecuteRequest
 from .scheduler import Scheduler
 from .state import ExecutionState
@@ -81,6 +82,10 @@ class Dispatcher:
                 "note": "dispatcher is shutting down",
             }
         events = await self._store.read_all(req.execution_id)
+        if events:
+            # 溢出事件（审批挂起、副作用完成、节点完成）先按事件序号回填完整
+            # 载荷，审批超时/分支裁决与状态折叠都依赖原始结构化字段。
+            events = await hydrate_events(self._store, req.execution_id, events)
         if events and events[-1].event_type in TERMINAL_EVENTS:
             return {
                 "executionId": str(req.execution_id),
@@ -135,8 +140,12 @@ class Dispatcher:
                 # 预算对账：旧执行器已不在，未完成节点重放时会重新 reserve，因此
                 # 清空在途计数后按事件流汇总额重建。不重置会把上一轮残留的
                 # 在途计数带进新执行器，让 checkpoint 的 reconcile 一直空转。
-                await self._budget.reconcile(
-                    req.execution_id, state.token_used, reset_inflight=True
+                await reconcile_budget(
+                    self._budget,
+                    req.execution_id,
+                    state.token_used,
+                    reset_inflight=True,
+                    generation=lease.fencing_token,
                 )
             else:
                 state = ExecutionState(
@@ -289,9 +298,14 @@ class Dispatcher:
             # 续约循环/关停主动硬取消属于正常收口，不让任务以 CancelledError
             # 泄漏给恢复扫描或调用方；事件库保持 OPEN 由接管者续跑。
             logger.info("execution %s interrupted after lease loss/shutdown", req.execution_id)
-        except Exception:
-            # 不吞异常也不落事件：事件库保持 OPEN，恢复扫描会接管
-            logger.exception("execution %s worker crashed", req.execution_id)
+        except Exception as exc:
+            # 不吞异常也不落事件：事件库保持 OPEN，恢复扫描会接管。
+            # 日志只保留错误码与脱敏摘要，不写完整堆栈（可能含用户输入）。
+            logger.error(
+                "execution %s worker crashed code=NODE-INTERNAL-001 error=%s",
+                req.execution_id,
+                safe_exception_summary(exc),
+            )
         finally:
             renew_stop.set()
             # Redis 半开时 renew_task / lease.release 可能既不返回也不抛：
@@ -381,7 +395,11 @@ class Dispatcher:
                 await self._event_log.append(
                     execution_id,
                     EventType.EXECUTION_CANCELLED,
-                    {"requestedBy": "control-plane"},
+                    {
+                        "requestedBy": "control-plane",
+                        "tokenUsed": state.token_used,
+                        "stepsUsed": state.steps_used,
+                    },
                     fencing_token=state.fencing_token,
                     apply=state.apply,
                 )
@@ -405,8 +423,11 @@ class Dispatcher:
                 await self._recovery_retry_loop()
         except asyncio.CancelledError:
             raise
-        except Exception:
-            logger.exception("background recovery failed")
+        except Exception as exc:
+            logger.error(
+                "background recovery failed code=EXEC-RECOVERY-001 error=%s",
+                safe_exception_summary(exc),
+            )
 
     async def recover_on_startup(self) -> None:
         """启动扫描：立即恢复租约已过期的执行，其余按租约到期时间安排重试。
@@ -421,8 +442,11 @@ class Dispatcher:
     async def _recover_startup_once(self) -> None:
         try:
             open_ids = await self._store.open_executions()
-        except Exception:
-            logger.exception("recovery scan failed")
+        except Exception as exc:
+            logger.error(
+                "recovery scan failed code=EXEC-RECOVERY-001 error=%s",
+                safe_exception_summary(exc),
+            )
             return
         if not open_ids:
             return
@@ -431,8 +455,12 @@ class Dispatcher:
         for execution_id in open_ids:
             try:
                 spec = await self._store.get_spec(execution_id)
-            except Exception:
-                logger.exception("recovery spec read failed for %s", execution_id)
+            except Exception as exc:
+                logger.error(
+                    "recovery spec read failed execution=%s code=EXEC-RECOVERY-001 error=%s",
+                    execution_id,
+                    safe_exception_summary(exc),
+                )
                 continue
             if spec is None:
                 logger.error("open execution %s has no spec; skipping", execution_id)
@@ -485,8 +513,12 @@ class Dispatcher:
                 attempts = entry[1]
                 try:
                     spec = await self._store.get_spec(execution_id)
-                except Exception:
-                    logger.exception("recovery spec read failed for %s", execution_id)
+                except Exception as exc:
+                    logger.error(
+                        "recovery spec read failed execution=%s code=EXEC-RECOVERY-001 error=%s",
+                        execution_id,
+                        safe_exception_summary(exc),
+                    )
                     continue
                 if spec is None:
                     logger.error("open execution %s has no spec; skipping", execution_id)
@@ -557,16 +589,30 @@ class Dispatcher:
                     logger.warning("preview %s is leased elsewhere; will retry", execution_id)
                     return
                 try:
+                    state = await rebuild_state_hydrated(
+                        execution_id,
+                        await hydrate_events(self._store, execution_id, events),
+                        self._store,
+                    )
                     await self._event_log.append(
                         execution_id,
                         EventType.EXECUTION_CANCELLED,
-                        {"requestedBy": "preview-finalizer", "reason": "preview scope closed"},
+                        {
+                            "requestedBy": "preview-finalizer",
+                            "reason": "preview scope closed",
+                            "tokenUsed": state.token_used,
+                            "stepsUsed": state.steps_used,
+                        },
                         fencing_token=lease.fencing_token,
                     )
                 finally:
                     await lease.release()
-        except Exception:
-            logger.exception("failed to force terminal state for preview %s", execution_id)
+        except Exception as exc:
+            logger.error(
+                "failed to force terminal state for preview %s code=EXEC-RECOVERY-001 error=%s",
+                execution_id,
+                safe_exception_summary(exc),
+            )
             return  # 保留 spec：让下一轮恢复扫描重新收口，绝不留下无标记的 OPEN
 
         for key in (f"af:lease:{execution_id}", f"af:cancel:{execution_id}"):
@@ -576,8 +622,12 @@ class Dispatcher:
                 logger.warning("preview cleanup failed for %s: %s", key, exc)
         try:
             await self._store.delete_spec(execution_id)
-        except Exception:
-            logger.exception("failed to delete spec for preview %s", execution_id)
+        except Exception as exc:
+            logger.error(
+                "failed to delete spec for preview %s code=EXEC-RECOVERY-001 error=%s",
+                execution_id,
+                safe_exception_summary(exc),
+            )
 
     async def _recover_one(
         self,
@@ -634,7 +684,9 @@ class Dispatcher:
         decision = (decision or "").upper()
         if decision not in ("APPROVED", "REJECTED", "TIMEOUT"):
             return {"ok": False, "status": "INVALID_DECISION"}
-        events = await self._store.read_all(execution_id)
+        events = await hydrate_events(
+            self._store, execution_id, await self._store.read_all(execution_id)
+        )
         if not events:
             return {"ok": False, "status": "NOT_FOUND"}
         state = await rebuild_state_hydrated(execution_id, events, self._store)
@@ -671,7 +723,9 @@ class Dispatcher:
             return {"ok": False, "status": "BUSY"}
         try:
             # 租约到手后重新折叠：可能与上面读到的事件不同（并发裁决 / 超时扫描）
-            events = await self._store.read_all(execution_id)
+            events = await hydrate_events(
+                self._store, execution_id, await self._store.read_all(execution_id)
+            )
             state = await rebuild_state_hydrated(execution_id, events, self._store)
             state.fencing_token = lease.fencing_token
             gate = _gate_for(events, node_key)
@@ -753,10 +807,11 @@ class Dispatcher:
         try:
             gates = await self._store.suspended_gates()
         except Exception as exc:
-            # 依赖抖动时每轮扫描都会失败：WARNING 只留一句话，堆栈降到 DEBUG，
-            # 否则 PG 断连一分钟就能刷出几十屏 traceback。
-            logger.warning("gate sweep scan failed: %s", exc)
-            logger.debug("gate sweep scan failed", exc_info=True)
+            # 依赖抖动时每轮扫描都会失败：只留一行脱敏摘要，不写堆栈。
+            logger.warning(
+                "gate sweep scan failed code=EXEC-GATE_SWEEP-001 error=%s",
+                safe_exception_summary(exc),
+            )
             return 0
         now = datetime.now(UTC)
         handled = 0
@@ -785,8 +840,10 @@ class Dispatcher:
                 try:
                     await self.sweep_gates()
                 except Exception as exc:
-                    logger.warning("gate sweeper failed: %s", exc)
-                    logger.debug("gate sweeper failed", exc_info=True)
+                    logger.warning(
+                        "gate sweeper failed code=EXEC-GATE_SWEEP-001 error=%s",
+                        safe_exception_summary(exc),
+                    )
 
         self._gate_task = asyncio.create_task(loop())
 
@@ -817,8 +874,10 @@ class Dispatcher:
                         else:
                             await self._recover_one(eid, attempts=1)
                 except Exception as exc:
-                    logger.warning("recovery sweep failed: %s", exc)
-                    logger.debug("recovery sweep failed", exc_info=True)
+                    logger.warning(
+                        "recovery sweep failed code=EXEC-RECOVERY-001 error=%s",
+                        safe_exception_summary(exc),
+                    )
 
         self._sweep_task = asyncio.create_task(loop())
 

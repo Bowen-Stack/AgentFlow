@@ -37,15 +37,29 @@ class ParallelExecutor:
         tasks = [asyncio.create_task(one(name)) for name in cfg.branches]
         if cfg.join == "first_success":
             return await _first_success(tasks)
-        results = await asyncio.gather(*tasks)
-
-        errors = [(n, e) for n, _, e in results if e is not None]
-        if errors:
-            first = errors[0]
+        # join=all：首个分支失败即取消其余分支，避免注定失败的并行节点继续
+        # 消耗模型额度 / 执行外部副作用到自然结束。
+        pending: set[asyncio.Task] = set(tasks)
+        merged: dict[str, Any] = {}
+        first_error: tuple[str, Exception] | None = None
+        try:
+            while pending and first_error is None:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    name, out, err = task.result()
+                    if err is not None:
+                        first_error = (name, err)
+                        break
+                    merged[name] = out
+        finally:
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+        if first_error is not None:
             raise PermanentNodeError(
-                "PARALLEL-BRANCH-FAILED", f"branch '{first[0]}' failed: {first[1]}"
+                "PARALLEL-BRANCH-FAILED", f"branch '{first_error[0]}' failed: {first_error[1]}"
             )
-        merged = {name: out for name, out, _ in results}
         return NodeResult(
             output={"merged": merged, "result": merged},
             input_snapshot={"join": "all", "branches": list(cfg.branches)},

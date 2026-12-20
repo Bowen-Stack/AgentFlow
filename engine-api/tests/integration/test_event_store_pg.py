@@ -59,7 +59,7 @@ async def store(pg_dsn):
         # side_effect_ledger 外键引用 execution_event(seq)，必须同批 TRUNCATE
         await conn.execute(
             "TRUNCATE execution_event, execution_tracker, execution_spec, node_io,"
-            " side_effect_ledger"
+            " side_effect_ledger, event_overflow"
         )
     yield s
     await s.close()
@@ -184,6 +184,67 @@ async def test_overflow_spills_to_node_io(store):
     assert ev.payload["_overflow"] is True
     io = await store.get_node_io(eid, "n1")
     assert io["out"]["payload"]["output"]["text"] == big  # 完整内容在 node_io
+
+
+async def test_overflow_events_are_stored_per_seq_and_isolated_by_type(store):
+    eid = uuid.uuid4()
+    big_output = "B" * 5000
+    big_result = "A" * 5000
+    nc = await store.append(
+        eid,
+        "NodeCompleted",
+        {"attempt": 1, "output": {"blob": big_output}, "tokenUsed": 3},
+        node_key="charge",
+    )
+    se = await store.append(
+        eid,
+        "SideEffectCompleted",
+        {
+            "operationId": f"{eid}/charge",
+            "fingerprint": "fp",
+            "status": "COMPLETED",
+            "result": {"blob": big_result},
+        },
+        node_key="charge",
+    )
+    assert nc.payload["_overflow"] is True and se.payload["_overflow"] is True
+    payloads = await store.get_overflow_payloads(eid, [nc.seq, se.seq])
+    assert payloads[nc.seq]["output"]["blob"] == big_output
+    assert payloads[se.seq]["result"]["blob"] == big_result
+    assert (await store.get_overflow_payload(eid, nc.seq))["output"]["blob"] == big_output
+    # SideEffectCompleted 不得覆盖同节点 NodeCompleted 的 node_io(OUT)
+    io = await store.get_node_io(eid, "charge")
+    assert io["out"]["payload"]["output"]["blob"] == big_output
+
+
+async def test_overflow_gate_suspended_keeps_fields_and_suspended_gates_hydrates(store):
+    eid = uuid.uuid4()
+    big_prompt = "p" * 5000
+    await store.append(
+        eid,
+        "GateSuspended",
+        {
+            "approversRule": {"type": "ROLE", "role": "ADMIN"},
+            "prompt": big_prompt,
+            "timeoutMs": 60000,
+            "timeoutAt": "2026-12-20T00:00:00+00:00",
+            "onTimeout": "DEFAULT_BRANCH",
+            "defaultBranch": "approved",
+        },
+        node_key="gate",
+    )
+    events = await store.read_all(eid)
+    gate_event = next(e for e in events if e.event_type == EventType.GATE_SUSPENDED)
+    assert gate_event.payload["_overflow"] is True
+    assert gate_event.payload["timeoutAt"] == "2026-12-20T00:00:00+00:00"
+    assert gate_event.payload["onTimeout"] == "DEFAULT_BRANCH"
+    assert gate_event.payload["defaultBranch"] == "approved"
+    assert gate_event.payload["approversRule"] == {"type": "ROLE", "role": "ADMIN"}
+
+    gates = await store.suspended_gates()
+    gate = next(g for g in gates if g[0] == eid)
+    assert gate[2]["prompt"] == big_prompt
+    assert gate[2]["timeoutAt"] == "2026-12-20T00:00:00+00:00"
 
 
 async def test_spec_roundtrip(store):

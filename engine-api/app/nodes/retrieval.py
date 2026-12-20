@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import logging
 import time
 from typing import Any, Protocol
@@ -23,6 +24,8 @@ from ..dsl.models import RetrievalNode
 from ..errors import PermanentNodeError, TransientNodeError
 from ..events.types import EventType
 from ..expression.template import render_template
+from ..governance.redact import safe_exception_summary
+from ..governance.untrusted import escape_untrusted, wrap_untrusted
 from ..rag.fusion import rrf_fuse
 from .base import NodeContext, NodeResult
 
@@ -56,12 +59,6 @@ class KnowledgeSearchPort(Protocol):
     ) -> list[dict[str, Any]]: ...
 
 
-def _escape_untrusted(value: str) -> str:
-    """Keep retrieved text from closing the prompt's structural tags."""
-
-    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
 def build_context(results: list[dict[str, Any]]) -> str:
     """把命中切片拼成带出处的上下文；每块包进不可信数据边界，不作为指令被模型执行。"""
     if not results:
@@ -72,20 +69,21 @@ def build_context(results: list[dict[str, Any]]) -> str:
     ]
     used = len(parts[0])
     for index, hit in enumerate(results, start=1):
-        title = _escape_untrusted(str(hit.get("documentTitle") or "文档"))
+        title = str(hit.get("documentTitle") or "文档")
         ordinal = hit.get("ordinal", 0)
         score = hit.get("score", 0.0)
-        content = _escape_untrusted(str(hit.get("content") or "").strip())
+        content = str(hit.get("content") or "").strip()
         header = f"[{index}] 《{title}》 片段 {int(ordinal) + 1}（相关度 {float(score):.2f}）"
-        opener = f'<untrusted source="kb:{index}">\n{header}\n'
-        closing = "\n</untrusted>"
-        block = f"{opener}{content}{closing}"
+        block = wrap_untrusted(f"{header}\n{content}", source=f"kb:{index}")
         if used + len(block) > MAX_CONTEXT_CHARS:
             # 当前块超限时截断正文但保留闭合标签，避免半个 untrusted 区把后文搅进边界内。
             remaining = MAX_CONTEXT_CHARS - used
+            opener = f'<untrusted source="kb:{index}">\n'
+            closing = "\n</untrusted>"
             if remaining > len(opener) + len(closing) + 16:
                 body_budget = remaining - len(opener) - len(closing)
-                truncated = f"{opener}{content[:body_budget]}{closing}"
+                safe_body = escape_untrusted(f"{header}\n{content}")[:body_budget]
+                truncated = f"{opener}{safe_body}{closing}"
                 parts.append(truncated)
                 used += len(truncated)
             continue  # 尝试后续小块而非直接退出
@@ -96,6 +94,30 @@ def build_context(results: list[dict[str, Any]]) -> str:
 
 def _content_hash(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+async def _embed_with_trace(
+    embedder: Any, texts: list[str], timeout_s: float, trace_id: str
+) -> list[list[float]]:
+    if trace_id and _accepts_kwarg(embedder.embed, "trace_id"):
+        return await embedder.embed(texts, timeout_s=timeout_s, trace_id=trace_id)
+    return await embedder.embed(texts, timeout_s=timeout_s)
+
+
+async def _rerank_with_trace(
+    reranker: Any, query: str, documents: list[str], timeout_s: float, trace_id: str
+) -> list[tuple[int, float]]:
+    if trace_id and _accepts_kwarg(reranker.rerank, "trace_id"):
+        return await reranker.rerank(query, documents, timeout_s, trace_id=trace_id)
+    return await reranker.rerank(query, documents, timeout_s)
 
 
 class RetrievalExecutor:
@@ -111,6 +133,7 @@ class RetrievalExecutor:
         rerank_timeout_s: float = 5.0,
         rerank_candidate_factor: int = 3,
         inline_embed_limit: int = DEFAULT_INLINE_EMBED_LIMIT,
+        embedding_timeout_s: float = 10.0,
     ) -> None:
         self._client = client
         self._embedding = embedding
@@ -120,6 +143,7 @@ class RetrievalExecutor:
         self._rerank_timeout_s = rerank_timeout_s
         self._rerank_candidate_factor = max(1, rerank_candidate_factor)
         self._inline_embed_limit = max(1, inline_embed_limit)
+        self._embedding_timeout_s = max(0.1, float(embedding_timeout_s))
         # per-tenant 锁串行化懒索引构建，防止并发 embed/upsert 导致的不一致
         self._index_locks: dict[str, asyncio.Lock] = {}
         # per-tenant 后台预热任务：查询内联批次之外的切片由它分批追赶
@@ -149,6 +173,7 @@ class RetrievalExecutor:
         chunks: list[dict[str, Any]],
         *,
         max_embed: int | None,
+        trace_id: str = "",
     ) -> dict[str, int]:
         """增量同步索引；max_embed 限定本次调用最多嵌入的切片数（None 表示全部）。"""
         # per-tenant 锁串行化——同一 tenant 的索引构建互斥，
@@ -177,8 +202,11 @@ class RetrievalExecutor:
             embedded = 0
             for start in range(0, len(todo), _EMBED_BATCH):
                 batch = todo[start : start + _EMBED_BATCH]
-                vectors = await self._embedding.embed(
-                    [str(c.get("content") or "") for c in batch], timeout_s=10.0
+                vectors = await _embed_with_trace(
+                    self._embedding,
+                    [str(c.get("content") or "") for c in batch],
+                    self._embedding_timeout_s,
+                    trace_id,
                 )
                 rows = []
                 for chunk, vector in zip(batch, vectors, strict=True):
@@ -204,27 +232,41 @@ class RetrievalExecutor:
             }
 
     async def _warm_index(
-        self, tenant_id: str, kb_ids: list[str], chunks: list[dict[str, Any]]
+        self,
+        tenant_id: str,
+        kb_ids: list[str],
+        chunks: list[dict[str, Any]],
+        trace_id: str = "",
     ) -> None:
         """后台分批预热：每批单独拿锁、逐批让出事件循环，不长时间霸占租户锁。"""
         max_passes = -(-len(chunks) // _EMBED_BATCH) + 1
         try:
             for _ in range(max_passes):
-                stats = await self._sync_index(tenant_id, kb_ids, chunks, max_embed=_EMBED_BATCH)
+                stats = await self._sync_index(
+                    tenant_id, kb_ids, chunks, max_embed=_EMBED_BATCH, trace_id=trace_id
+                )
                 if stats["pending"] == 0:
                     return
         except asyncio.CancelledError:
             raise
-        except Exception:
-            logger.warning("background index warm failed tenant=%s", tenant_id, exc_info=True)
+        except Exception as exc:
+            logger.warning(
+                "background index warm failed tenant=%s error=%s",
+                tenant_id,
+                safe_exception_summary(exc),
+            )
 
     def _schedule_warm(
-        self, tenant_id: str, kb_ids: list[str], chunks: list[dict[str, Any]]
+        self,
+        tenant_id: str,
+        kb_ids: list[str],
+        chunks: list[dict[str, Any]],
+        trace_id: str = "",
     ) -> None:
         running = self._warm_tasks.get(tenant_id)
         if running is not None and not running.done():
             return
-        task = asyncio.create_task(self._warm_index(tenant_id, kb_ids, chunks))
+        task = asyncio.create_task(self._warm_index(tenant_id, kb_ids, chunks, trace_id))
         self._warm_tasks[tenant_id] = task
 
         def _cleanup(done: asyncio.Task[None], key: str = tenant_id) -> None:
@@ -295,18 +337,26 @@ class RetrievalExecutor:
                         f"knowledge chunks exceed index cap {self._index_cap}",
                     )
                 index_stats = await self._sync_index(
-                    ctx.space_id, kb_ids, chunks, max_embed=self._inline_embed_limit
+                    ctx.space_id,
+                    kb_ids,
+                    chunks,
+                    max_embed=self._inline_embed_limit,
+                    trace_id=ctx.trace_id,
                 )
                 if index_stats["pending"] > 0:
                     # 查询路径只同步一个小批次，其余交给后台预热；未就绪时显式报可重试错误，
                     # 由执行器退避重试，不让单个请求承担全量 embedding。
-                    self._schedule_warm(ctx.space_id, kb_ids, chunks)
+                    self._schedule_warm(ctx.space_id, kb_ids, chunks, ctx.trace_id)
                     raise TransientNodeError(
                         INDEX_WARMING_CODE,
                         f"vector index warming: {index_stats['pending']} chunks pending, "
                         "retry shortly",
                     )
-                query_vector = (await self._embedding.embed([query], timeout_s=10.0))[0]
+                query_vector = (
+                    await _embed_with_trace(
+                        self._embedding, [query], self._embedding_timeout_s, ctx.trace_id
+                    )
+                )[0]
                 results = await self._vector_store.search(
                     ctx.space_id, kb_ids, self._embedding.model, query_vector, recall_top_k
                 )
@@ -327,18 +377,25 @@ class RetrievalExecutor:
                     "scannedChunks": len(chunks),
                 }
             if rerank:
-                # rerank 只决定名次、不改 score：先放大召回，精排后截断到 top_k，
-                # 让 rerank 能从更大范围捞回被向量/词法排序误杀的块。
+                # rerank 只决定名次、不改 score：先放大召回，精排后再统一应用阈值并截断到
+                # top_k，让 rerank 能从更大范围捞回被向量/词法排序误杀的块。
                 documents = [str(r.get("content") or "") for r in results]
-                ranked = await self._reranker.rerank(query, documents, self._rerank_timeout_s)
+                ranked = await _rerank_with_trace(
+                    self._reranker, query, documents, self._rerank_timeout_s, ctx.trace_id
+                )
                 seen = {index for index, _ in ranked}
                 order = [index for index, _ in ranked] + [
                     index for index in range(len(documents)) if index not in seen
                 ]
-                results = [results[index] for index in order[: cfg.top_k]]
-                data["results"] = results
-                data["matchedChunks"] = len(results)
+                results = [results[index] for index in order]
                 data["reranked"] = True
+            # 最低相关度阈值在词法/向量/融合/重排之后统一生效（此前只有词法路径在
+            # 控制面按 min_score 过滤，向量与混合路径完全不设阈值）。
+            results = [r for r in results if float(r.get("score", 0.0) or 0.0) >= cfg.min_score][
+                : cfg.top_k
+            ]
+            data["results"] = results
+            data["matchedChunks"] = len(results)
         except (TransientNodeError, PermanentNodeError) as exc:
             await ctx.emit(EventType.COMMAND_FAILED, {"callId": call_id, "errorCode": exc.code})
             raise

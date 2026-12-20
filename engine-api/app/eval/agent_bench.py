@@ -416,8 +416,13 @@ class ScriptedToolProvider:
         # AgentExecutor 对用户输入过一层 PII 脱敏，会把全角问号/逗号等规范成半角，
         # 回放时按同样口径建索引，避免脚本 provider 因标点归一化匹配不上。
         from ..governance.pii import mask_text
+        from ..governance.untrusted import wrap_untrusted
 
-        self._by_input = {mask_text(c["input"]).masked: c for c in dataset["cases"]}
+        # Agent 先把用户变量包进 <untrusted> 再做 PII 规范化，回放键按同一顺序构造。
+        self._by_input = {
+            wrap_untrusted(mask_text(c["input"]).masked, source="var:question"): c
+            for c in dataset["cases"]
+        }
 
     async def chat_with_tools(
         self, *, messages: list[dict[str, Any]], **kwargs: Any

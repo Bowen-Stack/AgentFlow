@@ -5,17 +5,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from ..config import Settings
 from ..dsl.models import CamelModel
 from ..dsl.validate import ValidationResult, validate_dsl
-from ..engine.replay import rebuild_state_hydrated
+from ..engine.replay import hydrate_events, rebuild_state_hydrated
 from ..engine.requests import ExecuteRequest, PolicyIn
 from ..errors import EngineError
 from ..events.store import EventStore
@@ -32,8 +32,23 @@ class ValidateRequest(CamelModel):
 
 class GateResolveRequest(CamelModel):
     decision: Literal["APPROVED", "REJECTED", "TIMEOUT"]
-    resolved_by: str = ""
-    comment: str | None = None
+    resolved_by: str = Field("", max_length=128)
+    comment: str | None = Field(None, max_length=2000)
+
+
+class KnowledgeVectorDeleteRequest(CamelModel):
+    """内部向量清理请求：租户 + 知识库，可选再限定文档。tenantId 必填。"""
+
+    tenant_id: str = Field(min_length=1, max_length=128)
+    knowledge_base_id: str = Field(min_length=1, max_length=128)
+    document_id: str | None = Field(None, min_length=1, max_length=128)
+
+    @field_validator("tenant_id", "knowledge_base_id", "document_id")
+    @classmethod
+    def _not_blank(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("must not be blank")
+        return value
 
 
 class LlmModelItem(CamelModel):
@@ -62,6 +77,24 @@ def _settings(request: Request) -> Settings:
 
 def _store(request: Request) -> EventStore:
     return request.app.state.store
+
+
+@router.post("/knowledge/vectors/delete")
+async def delete_knowledge_vectors(
+    body: KnowledgeVectorDeleteRequest, request: Request
+) -> dict[str, int]:
+    """清理知识库向量（供工作流服务删除文档/知识库时调用）。
+
+    只删除 tenantId 匹配的记录：指定 documentId 时按「租户+知识库+文档」精确
+    删除，否则按「租户+知识库」清空该库全部文档（含所有向量化模型）。
+    """
+    vector_store = getattr(request.app.state, "vector_store", None)
+    if vector_store is None:
+        raise EngineError("EXEC-DEPENDENCY-001", "vector store is not configured")
+    deleted = await vector_store.delete_scope(
+        body.tenant_id, body.knowledge_base_id, body.document_id
+    )
+    return {"deleted": int(deleted)}
 
 
 @router.post("/dsl/validate")
@@ -116,14 +149,16 @@ class NodePreviewRequest(CamelModel):
     """
 
     dsl: dict[str, Any]
-    node_key: str
+    node_key: str = Field(min_length=1, max_length=128)
     variables: dict[str, Any] = Field(default_factory=dict)
-    tenant_id: str = "preview"
-    space_id: str = "preview"
-    requested_by: str = "preview"
-    authorized_connector_ids: list[str] = Field(default_factory=list)
-    token_budget: int | None = None
-    timeout_ms: int = 120_000
+    tenant_id: str = Field("preview", min_length=1, max_length=128)
+    space_id: str = Field("preview", min_length=1, max_length=128)
+    requested_by: str = Field("preview", min_length=1, max_length=128)
+    authorized_connector_ids: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(
+        default_factory=list, max_length=200
+    )
+    token_budget: int | None = Field(None, ge=1, le=10_000_000)
+    timeout_ms: int = Field(120_000, ge=1_000, le=120_000)
 
 
 def _last_event(events: list[Any], node_key: str, event_type: EventType) -> dict[str, Any] | None:
@@ -184,7 +219,7 @@ async def preview_node(body: NodePreviewRequest, request: Request) -> dict[str, 
         finished = await dispatcher.wait(execution_id, body.timeout_ms / 1000)
 
         store = _store(request)
-        events = await store.read_all(execution_id)
+        events = await hydrate_events(store, execution_id, await store.read_all(execution_id))
         state = await rebuild_state_hydrated(execution_id, events, store)
 
         target = state.nodes.get(body.node_key)

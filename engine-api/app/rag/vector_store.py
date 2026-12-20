@@ -31,7 +31,8 @@ class KnowledgeVectorStore:
                 " (chunk_id, tenant_id, kb_id, document_id, document_title, ordinal,"
                 " content, content_hash, model, embedding)"
                 " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::vector)"
-                " ON CONFLICT (chunk_id, model) DO UPDATE SET"
+                " ON CONFLICT (tenant_id, chunk_id, model) DO UPDATE SET"
+                " kb_id = EXCLUDED.kb_id, document_id = EXCLUDED.document_id,"
                 " content = EXCLUDED.content, content_hash = EXCLUDED.content_hash,"
                 " document_title = EXCLUDED.document_title, ordinal = EXCLUDED.ordinal,"
                 " embedding = EXCLUDED.embedding, updated_at = now()",
@@ -51,6 +52,34 @@ class KnowledgeVectorStore:
                     for row in rows
                 ],
             )
+
+    async def delete_scope(
+        self,
+        tenant_id: str,
+        kb_id: str,
+        document_id: str | None = None,
+    ) -> int:
+        """按 租户 + 知识库（可选再限定文档）删除向量；tenant_id 始终是谓词，
+        不会跨租户删除。返回删除行数。"""
+        async with self._pool.acquire() as conn:
+            if document_id is not None:
+                status = await conn.execute(
+                    "DELETE FROM knowledge_chunk_embedding"
+                    " WHERE tenant_id = $1 AND kb_id = $2 AND document_id = $3",
+                    tenant_id,
+                    kb_id,
+                    document_id,
+                )
+            else:
+                status = await conn.execute(
+                    "DELETE FROM knowledge_chunk_embedding WHERE tenant_id = $1 AND kb_id = $2",
+                    tenant_id,
+                    kb_id,
+                )
+        try:
+            return int(status.split()[-1])
+        except (ValueError, IndexError):  # 防御：驱动返回非标准状态串
+            return 0
 
     async def delete_stale(
         self, tenant_id: str, kb_ids: list[str], model: str, keep: set[str]

@@ -14,6 +14,7 @@ from ..dsl.models import LoopNode
 from ..errors import LoopLimitExceededError, PermanentNodeError
 from ..expression.safeexpr import evaluate
 from .base import NodeContext, NodeResult
+from .concurrency import drain_cancel_on_error
 
 
 class LoopExecutor:
@@ -40,18 +41,8 @@ class LoopExecutor:
                 )
 
         tasks = [asyncio.create_task(one(i, item)) for i, item in enumerate(items)]
-        try:
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-        except Exception:
-            for t in tasks:
-                t.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
-        # 如果有任何失败，取第一个真实异常抛出
-        for r in results:
-            if isinstance(r, BaseException) and not isinstance(r, asyncio.CancelledError):
-                raise r
-        results = [r for r in results if not isinstance(r, BaseException)]
+        # 任一迭代失败即取消仍在运行的迭代，不等待其余迭代跑完。
+        results = await drain_cancel_on_error(tasks)
 
         output: dict[str, Any] = {"items": results, "count": len(results)}
         if cfg.collect is not None:

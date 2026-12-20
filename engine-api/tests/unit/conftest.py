@@ -27,6 +27,7 @@ class InMemoryEventStore:
     def __init__(self, *, max_bytes: int | None = None) -> None:
         self.events: list[Event] = []
         self.io: dict[tuple, dict] = {}
+        self.overflow: dict[tuple[uuid.UUID, int], dict] = {}
         self.specs: dict[uuid.UUID, dict] = {}
         self._seq = 0
         self.max_bytes = max_bytes
@@ -66,14 +67,21 @@ class InMemoryEventStore:
         raw = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
         stored = json.loads(json.dumps(payload, default=str))
         spill = node_io_spill
+        overflow_payload: dict | None = None
         if self.max_bytes is not None and len(raw) > self.max_bytes and node_key is not None:
-            # EventStore.append 一致：完整内容落 node_io，事件只存引用+digest
+            # EventStore.append 一致：完整内容按事件序号落 event_overflow，事件只存引用+digest
+            overflow_payload = payload
             spill = payload
             stored = {
                 "_overflow": True,
                 "digest": hashlib.sha256(raw).hexdigest(),
                 "size": len(raw),
             }
+            from app.events.store import _OVERFLOW_KEEP_FIELDS
+
+            for field in _OVERFLOW_KEEP_FIELDS.get(etype, ()):
+                if field in payload:
+                    stored[field] = payload[field]
         ev = Event(
             seq=self._seq,
             execution_id=execution_id,
@@ -85,8 +93,12 @@ class InMemoryEventStore:
             fencing_token=writer_token,
         )
         self.events.append(ev)
-        if spill is not None and node_key is not None:
-            await self.put_node_io(execution_id, node_key, "OUT", spill)
+        if overflow_payload is not None:
+            self.overflow[(execution_id, ev.seq)] = overflow_payload
+        if node_key is not None and etype == EventType.NODE_COMPLETED:
+            spill = node_io_spill if node_io_spill is not None else overflow_payload
+            if spill is not None:
+                await self.put_node_io(execution_id, node_key, "OUT", spill)
         return ev
 
     async def ping(self) -> None:
@@ -144,7 +156,8 @@ class InMemoryEventStore:
                     r.node_key == ev.node_key and r.aggregate_version > ev.aggregate_version
                     for r in resolved
                 ):
-                    out.append((execution_id, ev.node_key, ev.payload))
+                    full = self.overflow.get((execution_id, ev.seq), ev.payload)
+                    out.append((execution_id, ev.node_key, full))
         return out
 
     async def put_spec(self, execution_id, spec):
@@ -166,6 +179,13 @@ class InMemoryEventStore:
             return {"payload": v["payload"], "contentHash": v["contentHash"]} if v else None
 
         return {"in": get("IN"), "out": get("OUT")}
+
+    async def get_overflow_payloads(self, execution_id, seqs):
+        return {
+            seq: self.overflow[(execution_id, seq)]
+            for seq in seqs
+            if (execution_id, seq) in self.overflow
+        }
 
 
 class NullPublisher:

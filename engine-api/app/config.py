@@ -105,6 +105,9 @@ class Settings(BaseSettings):
     llm_stream: bool = False  # LLM 节点逐 token 流式（OutputDelta 展示事件）；opt-in，默认关闭
     # agent 工具参数 schema 非法时默认拒绝；仅在迁移旧 DSL 时允许临时 fail-open。
     agent_schema_fail_open: bool = False
+    # Agent 单步并行执行的工具调用上限与整个节点的工具调用总数上限。
+    agent_max_parallel_tool_calls: int = 4
+    agent_max_total_tool_calls: int = 32
 
     # 模型网关（opt-in）：主模型瞬时失败时按顺序降级到 fallback 模型；
     # 连续失败达阈值熔断冷却，冷却后半开探测。留空 = 不启用路由，行为不变。
@@ -126,6 +129,25 @@ class Settings(BaseSettings):
     langfuse_secret_key: str = ""
     # 非回环 endpoint 必须显式 opt-in：pk/sk 组成的 Basic 凭据默认只发往本机
     langfuse_allow_private: bool = False
+
+    # ---------- 数据保留期（与 Java application.yml agentflow.retention 同名环境变量） ----------
+    # 只归档/清理已终态且超过保留期的执行；0 天表示对应数据集不清理，enabled=false 全部停用。
+    retention_enabled: bool = True  # AF_RETENTION_ENABLED
+    retention_event_days: int = Field(90, ge=0)  # AF_RETENTION_EVENT_DAYS
+    retention_node_io_days: int = Field(90, ge=0)  # AF_RETENTION_NODE_IO_DAYS
+    retention_batch_size: int = Field(500, ge=1)  # AF_RETENTION_BATCH_SIZE
+    # 定期后台清理间隔（秒）；Java 用 cron 每日一次，引擎用固定间隔等价实现。
+    retention_sweep_interval_s: int = Field(6 * 3600, ge=1)  # AF_RETENTION_SWEEP_INTERVAL_S
+
+    @property
+    def event_days(self) -> int:
+        """与 Java agentflow.retention.event-days 同义访问器。"""
+        return self.retention_event_days
+
+    @property
+    def node_io_days(self) -> int:
+        """与 Java agentflow.retention.node-io-days 同义访问器。"""
+        return self.retention_node_io_days
 
 
 _WEAK_INTERNAL_TOKENS = {"dev-internal-token", ""}
