@@ -48,7 +48,17 @@
 | GET | `/internal/events?afterSeq=&limit=` | 全局事件尾读（Projector 用） |
 | GET | `/internal/executions/{id}/events?afterSeq=` | 单执行事件（SSE catch-up 用） |
 | GET | `/internal/executions/{id}/nodes/{key}/io` | 节点 I/O（gateway 已做权限） |
+| POST | `/internal/knowledge/vectors/delete` | 清理知识库向量（供 workflow-service 删除文档/知识库后调用）。体：`{tenantId, knowledgeBaseId, documentId?}`；`documentId` 省略时按「租户+知识库」删除该库全部向量，提供时按「租户+知识库+文档」精确删除。`tenantId` 必填且始终作为删除谓词，不跨租户删除。响应：`{deleted: <删除行数>}` |
 | GET | `/internal/health` `/internal/metrics` | 健康/指标 |
+
+**知识库向量清理（engine 内部接口，配合控制面删除文档/知识库）**
+
+- 路径：`POST /internal/knowledge/vectors/delete`，需 `X-Internal-Token`（网关注入的引擎内部凭据）。
+- 请求体（camelCase）：`{"tenantId": "<必填>", "knowledgeBaseId": "<必填>", "documentId": "<可选>"}`
+  - 带 `documentId`：删除该租户指定知识库下该文档的全部向量（含所有向量化模型）；
+  - 省略 `documentId`：删除该租户指定知识库下全部向量。
+- 响应：`200 {"deleted": <删除行数>}`；`tenantId`/documentId 为空或参数越界返回 `400 COM-VALIDATION-001`。
+- 隔离：`tenantId` 始终作为删除谓词，跨租户记录不会被删除；向量表主键为 `(tenant_id, chunk_id, model)`，重新写入同一 chunk 时同步更新 `kb_id`/`document_id` 归属。
 
 Java 侧四个服务统一暴露 `GET /health`（不走 `/api/v1` 前缀，免认证）：网关探 Redis，workflow / connector 探 MySQL + Redis，audit 探 MySQL。200 为 `UP`，503 为 `DEGRADED`；生产守护下不回依赖明细。探针实现留在各服务内，`common` 只提供 `HealthProbe` 抽象——保持 common 不依赖 `java.sql`（§13.1 架构门禁）。
 

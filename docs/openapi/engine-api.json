@@ -47,12 +47,17 @@
         "properties": {
           "authorizedConnectorIds": {
             "items": {
+              "maxLength": 128,
+              "minLength": 1,
               "type": "string"
             },
+            "maxItems": 200,
             "title": "Authorizedconnectorids",
             "type": "array"
           },
           "definitionId": {
+            "maxLength": 128,
+            "minLength": 1,
             "title": "Definitionid",
             "type": "string"
           },
@@ -64,6 +69,7 @@
           "executionSeed": {
             "anyOf": [
               {
+                "maxLength": 256,
                 "type": "string"
               },
               {
@@ -73,6 +79,8 @@
             "title": "Executionseed"
           },
           "idempotencyKey": {
+            "maxLength": 256,
+            "minLength": 1,
             "title": "Idempotencykey",
             "type": "string"
           },
@@ -91,22 +99,32 @@
             "type": "boolean"
           },
           "spaceId": {
+            "maxLength": 128,
+            "minLength": 1,
             "title": "Spaceid",
             "type": "string"
           },
           "tenantId": {
+            "maxLength": 128,
+            "minLength": 1,
             "title": "Tenantid",
             "type": "string"
           },
           "traceId": {
+            "maxLength": 128,
+            "minLength": 1,
             "title": "Traceid",
             "type": "string"
           },
           "triggeredBy": {
+            "maxLength": 128,
+            "minLength": 1,
             "title": "Triggeredby",
             "type": "string"
           },
           "versionId": {
+            "maxLength": 128,
+            "minLength": 1,
             "title": "Versionid",
             "type": "string"
           },
@@ -136,6 +154,7 @@
           "comment": {
             "anyOf": [
               {
+                "maxLength": 2000,
                 "type": "string"
               },
               {
@@ -155,6 +174,7 @@
           },
           "resolvedBy": {
             "default": "",
+            "maxLength": 128,
             "title": "Resolvedby",
             "type": "string"
           }
@@ -176,6 +196,43 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "KnowledgeVectorDeleteRequest": {
+        "additionalProperties": false,
+        "description": "内部向量清理请求：租户 + 知识库，可选再限定文档。tenantId 必填。",
+        "properties": {
+          "documentId": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Documentid"
+          },
+          "knowledgeBaseId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Knowledgebaseid",
+            "type": "string"
+          },
+          "tenantId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Tenantid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenantId",
+          "knowledgeBaseId"
+        ],
+        "title": "KnowledgeVectorDeleteRequest",
         "type": "object"
       },
       "LlmModelItem": {
@@ -283,8 +340,11 @@
         "properties": {
           "authorizedConnectorIds": {
             "items": {
+              "maxLength": 128,
+              "minLength": 1,
               "type": "string"
             },
+            "maxItems": 200,
             "title": "Authorizedconnectorids",
             "type": "array"
           },
@@ -294,32 +354,44 @@
             "type": "object"
           },
           "nodeKey": {
+            "maxLength": 128,
+            "minLength": 1,
             "title": "Nodekey",
             "type": "string"
           },
           "requestedBy": {
             "default": "preview",
+            "maxLength": 128,
+            "minLength": 1,
             "title": "Requestedby",
             "type": "string"
           },
           "spaceId": {
             "default": "preview",
+            "maxLength": 128,
+            "minLength": 1,
             "title": "Spaceid",
             "type": "string"
           },
           "tenantId": {
             "default": "preview",
+            "maxLength": 128,
+            "minLength": 1,
             "title": "Tenantid",
             "type": "string"
           },
           "timeoutMs": {
             "default": 120000,
+            "maximum": 120000.0,
+            "minimum": 1000.0,
             "title": "Timeoutms",
             "type": "integer"
           },
           "tokenBudget": {
             "anyOf": [
               {
+                "maximum": 10000000.0,
+                "minimum": 1.0,
                 "type": "integer"
               },
               {
@@ -347,6 +419,8 @@
           "deadlineMs": {
             "anyOf": [
               {
+                "maximum": 86400000.0,
+                "minimum": 1.0,
                 "type": "integer"
               },
               {
@@ -358,6 +432,8 @@
           "maxSteps": {
             "anyOf": [
               {
+                "maximum": 10000.0,
+                "minimum": 1.0,
                 "type": "integer"
               },
               {
@@ -369,6 +445,8 @@
           "tokenBudget": {
             "anyOf": [
               {
+                "maximum": 10000000.0,
+                "minimum": 1.0,
                 "type": "integer"
               },
               {
@@ -993,6 +1071,49 @@
           }
         },
         "summary": "Health Ready"
+      }
+    },
+    "/internal/knowledge/vectors/delete": {
+      "post": {
+        "description": "清理知识库向量（供工作流服务删除文档/知识库时调用）。\n\n只删除 tenantId 匹配的记录：指定 documentId 时按「租户+知识库+文档」精确\n删除，否则按「租户+知识库」清空该库全部文档（含所有向量化模型）。",
+        "operationId": "delete_knowledge_vectors_internal_knowledge_vectors_delete_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KnowledgeVectorDeleteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "title": "Response Delete Knowledge Vectors Internal Knowledge Vectors Delete Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Knowledge Vectors"
       }
     },
     "/internal/llm/models": {
