@@ -260,6 +260,57 @@ class ProjectorWriterTest {
     }
 
     @Test
+    void nodeCompletedAccruesTokenUsedMinusSamplingTokenUsed() {
+        // AF3-23 去重：MCP sampling 已由 SamplingBudgetRecorder 记账，投影器只累加非 sampling 部分
+        writer.writeBatch(List.of(event(1, "NodeCompleted",
+                Map.of("tokenUsed", 120, "samplingTokenUsed", 20, "attempt", 1))));
+
+        verify(budgets).accrue(eq("exec-1"), anyString(), eq(100), eq(10_000), eq(50_000L));
+    }
+
+    @Test
+    void nodeCompletedWithoutSamplingFieldAccruesFullTokenUsed() {
+        writer.writeBatch(List.of(event(1, "NodeCompleted",
+                Map.of("tokenUsed", 120, "attempt", 1))));
+
+        verify(budgets).accrue(eq("exec-1"), anyString(), eq(120), eq(10_000), eq(50_000L));
+    }
+
+    @Test
+    void samplingTokenUsedLargerThanTokenUsedClampsAccrualToZero() {
+        writer.writeBatch(List.of(event(1, "NodeCompleted",
+                Map.of("tokenUsed", 50, "samplingTokenUsed", 80, "attempt", 1))));
+
+        verify(budgets).accrue(eq("exec-1"), anyString(), eq(0), eq(10_000), eq(50_000L));
+    }
+
+    @Test
+    void invalidSamplingTokenUsedIsTreatedAsZero() {
+        writer.writeBatch(List.of(
+                event(1, "NodeCompleted",
+                        Map.of("tokenUsed", 10, "samplingTokenUsed", "not-a-number")),
+                event(2, "NodeCompleted",
+                        Map.of("tokenUsed", 20, "samplingTokenUsed", -5)),
+                event(3, "NodeCompleted",
+                        Map.of("tokenUsed", 30, "samplingTokenUsed", Double.NaN)),
+                event(4, "NodeCompleted",
+                        Map.of("tokenUsed", 40, "samplingTokenUsed", true))));
+
+        verify(budgets).accrue(eq("exec-1"), anyString(), eq(10), eq(10_000), eq(50_000L));
+        verify(budgets).accrue(eq("exec-1"), anyString(), eq(20), eq(10_000), eq(50_000L));
+        verify(budgets).accrue(eq("exec-1"), anyString(), eq(30), eq(10_000), eq(50_000L));
+        verify(budgets).accrue(eq("exec-1"), anyString(), eq(40), eq(10_000), eq(50_000L));
+    }
+
+    @Test
+    void negativeTokenUsedDoesNotProduceNegativeAccrual() {
+        writer.writeBatch(List.of(event(1, "NodeCompleted",
+                Map.of("tokenUsed", -10, "samplingTokenUsed", 20))));
+
+        verify(budgets).accrue(eq("exec-1"), anyString(), eq(0), eq(10_000), eq(50_000L));
+    }
+
+    @Test
     void duplicateEventSeqDoesNotAccrueTwice() {
         // 同一事件 seq 被两个副本/重放投影时，INSERT IGNORE 返回 0，不重复计费
         when(cursors.findLastSeq("engine-events")).thenReturn(0L);

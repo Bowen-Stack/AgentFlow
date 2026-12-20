@@ -219,7 +219,7 @@ public class ProjectorWriter implements ProjectionSideEffects {
                 // 事件 seq 唯一键保证多副本/重放时只累加一次；
                 // Redis 租约 fail-open 时也不再重复计费。
                 if (budgetSeen.claim(e.seq(), e.executionId()) == 1) {
-                    accrueNode(e.executionId(), asInt(p.get("tokenUsed")));
+                    accrueNode(e.executionId(), billableTokens(p));
                 }
             }
             case "NodeFailed" -> upsertNode(e, "FAILED", p, null,
@@ -238,6 +238,33 @@ public class ProjectorWriter implements ProjectionSideEffects {
                 // 不进节点索引；重试以新 attempt 行呈现（唯一键含 attempt）
             }
         }
+    }
+
+    /**
+     * 月度账本应累加的节点 token：引擎把 MCP sampling 的 token 计入
+     * NodeCompleted.tokenUsed（并在顶层带 samplingTokenUsed）。sampling 部分已由
+     * connector-service 的 {@code SamplingBudgetRecorder} 记入同一本账，这里必须扣除，
+     * 否则同一笔 sampling 会被记两次。缺失/非法（非数字、负数、NaN/Inf）按 0 处理，
+     * 结果不小于 0（异常载荷不会导致负额度）。
+     */
+    static int billableTokens(Map<String, Object> payload) {
+        int tokenUsed = Math.max(0, asInt(payload.get("tokenUsed")));
+        int sampling = samplingTokensOf(payload.get("samplingTokenUsed"));
+        return Math.max(0, tokenUsed - sampling);
+    }
+
+    private static int samplingTokensOf(Object raw) {
+        if (!(raw instanceof Number number)) {
+            return 0;
+        }
+        double value = number.doubleValue();
+        if (Double.isNaN(value) || Double.isInfinite(value) || value <= 0) {
+            return 0;
+        }
+        if (value >= Integer.MAX_VALUE) {
+            return Integer.MAX_VALUE;
+        }
+        return (int) value;
     }
 
     private void accrueNode(String executionId, int tokens) {

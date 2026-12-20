@@ -538,11 +538,70 @@ public class ExecutionService {
                     String.valueOf(result.getOrDefault("status", "UNKNOWN")),
                     modelOf(dsl, nodeKey),
                     traceSize(result.get("trace")),
-                    asInt(result.get("totalTokens")),
+                    previewBillableTokens(result),
                     result.get("latencyMs") instanceof Number n ? n.intValue() : null));
         } catch (Exception e) {
             log.warn("preview usage not recorded for {}:{}: {}", definitionId, nodeKey, e.toString());
         }
+    }
+
+    /**
+     * 试跑应计入月度账本的 token：引擎预览的 totalTokens 可能包含 MCP sampling 的 token，
+     * 而 sampling 已由 connector-service 的 SamplingBudgetRecorder 记入同一本账，必须扣除。
+     * 优先用响应顶层的 samplingTokenUsed（如引擎提供），否则读取本次预览执行的事件流，
+     * 累加 NodeCompleted.samplingTokenUsed；读取失败时按 0 处理（不让试跑因记账附加查询失败）。
+     */
+    private int previewBillableTokens(Map<String, Object> result) {
+        int total = Math.max(0, asInt(result.get("totalTokens")));
+        int sampling = nonNegativeSamplingTokens(result.get("samplingTokenUsed"));
+        if (sampling == 0) {
+            sampling = sumPreviewSamplingTokens(result.get("executionId"));
+        }
+        return Math.max(0, total - sampling);
+    }
+
+    private int sumPreviewSamplingTokens(Object executionId) {
+        if (!(executionId instanceof String id) || id.isBlank()) {
+            return 0;
+        }
+        int sum = 0;
+        try {
+            long cursor = 0L;
+            for (int pageNo = 0; pageNo < 20; pageNo++) {
+                var page = engine.executionEvents(id, cursor, 500);
+                if (page == null || page.events() == null || page.events().isEmpty()) {
+                    break;
+                }
+                long next = cursor;
+                for (var event : page.events()) {
+                    next = Math.max(next, event.seq());
+                    if ("NodeCompleted".equals(event.eventType()) && event.payload() != null) {
+                        sum = (int) Math.min(Integer.MAX_VALUE,
+                                (long) sum + nonNegativeSamplingTokens(
+                                        event.payload().get("samplingTokenUsed")));
+                    }
+                }
+                if (next <= cursor || page.events().size() < 500) {
+                    break;
+                }
+                cursor = next;
+            }
+        } catch (RuntimeException e) {
+            log.debug("preview sampling usage lookup failed for {}: {}", executionId, e.toString());
+            return 0;
+        }
+        return sum;
+    }
+
+    private static int nonNegativeSamplingTokens(Object raw) {
+        if (!(raw instanceof Number number)) {
+            return 0;
+        }
+        double value = number.doubleValue();
+        if (Double.isNaN(value) || Double.isInfinite(value) || value <= 0) {
+            return 0;
+        }
+        return value >= Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) value;
     }
 
     /** 目标节点的模型名：试跑账单要能回答「这次调试花在哪个模型上」。 */
