@@ -1,5 +1,6 @@
 package com.agentflow.connector.service;
 
+import com.agentflow.common.cache.RedisCircuitGuard;
 import com.agentflow.common.error.BusinessException;
 import com.agentflow.common.error.ErrorCode;
 import com.agentflow.common.tenant.TenantContext.TenantInfo;
@@ -100,10 +101,17 @@ public class ConnectorService {
 
     public List<ConnectorView> list(TenantInfo tenant) {
         List<String> chain = chainOf(tenant.tenantId());
+        List<ConnectorRow> rows = repo.listByTenants(chain);
+        // AF3-47：凭据存在性一次批量查询，避免列表页按行 N+1 查 tool_credential
+        Set<String> withCredential = repo.connectorIdsWithCredential(
+                rows.stream().map(ConnectorRow::id).toList());
+        if (withCredential == null) {
+            withCredential = Set.of();
+        }
         List<ConnectorView> views = new ArrayList<>();
-        for (ConnectorRow row : repo.listByTenants(chain)) {
+        for (ConnectorRow row : rows) {
             boolean inherited = !row.tenantId().equals(tenant.tenantId());
-            views.add(view(row, inherited, repo.findCredential(row.id()).isPresent()));
+            views.add(view(row, inherited, withCredential.contains(row.id())));
         }
         return views;
     }
@@ -159,6 +167,7 @@ public class ConnectorService {
         requireOwned(tenant, id);
         requireAdmin(tenant);
         repo.softDelete(id, tenant.tenantId());
+        repo.deleteCredential(id, tenant.tenantId());
         audit.record(tenant, traceId, "CONN_DELETED", Map.of("connectorId", id));
     }
 
@@ -647,9 +656,16 @@ public class ConnectorService {
         byte[] trimmed = java.util.Arrays.copyOf(signature, 16);
         String state = base64(payload.getBytes(StandardCharsets.UTF_8)) + "." + base64(trimmed);
         // SETNX EX 600：nonce 只能登记一次；TTL 与 state 有效期一致，失败不影响签发（签名串本身仍带 nonce）
+        if (!RedisCircuitGuard.allow(redis)) {
+            org.slf4j.LoggerFactory.getLogger(ConnectorService.class)
+                    .warn("oauth state nonce circuit open; callbacks will fail closed");
+            return state;
+        }
         try {
             redis.opsForValue().setIfAbsent(oauthStateKey(nonce), userId, OAUTH_STATE_TTL);
+            RedisCircuitGuard.success(redis);
         } catch (RuntimeException ex) {
+            RedisCircuitGuard.failure(redis);
             // Redis 不可用时 verifyState 会 fail-closed 拒绝，不会放行不安全请求
             org.slf4j.LoggerFactory.getLogger(ConnectorService.class)
                     .warn("oauth state nonce store unavailable at issue", ex);
@@ -680,7 +696,19 @@ public class ConnectorService {
                 throw new BusinessException(ErrorCode.COM_VALIDATION_001, "oauth state expired");
             }
             // 原子消费：GETDEL 保证同一 state 只能用一次；重放时返回 null
-            String owner = redis.opsForValue().getAndDelete(oauthStateKey(fields[4]));
+            if (!RedisCircuitGuard.allow(redis)) {
+                throw new BusinessException(ErrorCode.WF_STATE_001,
+                        "oauth state store unavailable; retry later");
+            }
+            String owner;
+            try {
+                owner = redis.opsForValue().getAndDelete(oauthStateKey(fields[4]));
+                RedisCircuitGuard.success(redis);
+            } catch (RuntimeException ex) {
+                RedisCircuitGuard.failure(redis);
+                throw new BusinessException(ErrorCode.WF_STATE_001,
+                        "oauth state store unavailable; retry later");
+            }
             if (owner == null || !owner.equals(currentUserId)) {
                 throw new BusinessException(ErrorCode.COM_VALIDATION_001, "oauth state replayed or unknown");
             }

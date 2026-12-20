@@ -688,8 +688,10 @@ DSL 增加 `defaults.llm`（`connectionId` + `model`），画布新建 llm 节�
 
 1. **公开路径白名单**（`PublicPaths.PREFIXES`）只放 `/api/v1/hooks/`，注释明确「只给凭据在
    路径里的入口用，其余不用通配符」；`/api/v1/triggers/**` 仍走 JWT + `TenantFilter`。
-2. **签名可选、校验从严**：带 `X-AF-Signature` 就必校验，`MessageDigest.isEqual` 常量时间
-   比较；`X-AF-Timestamp` 与服务器偏差超过 300 秒直接拒。不带签名时令牌本身就是 bearer。
+2. **签名可选、校验从严**（V010 历史口径；V026 起新触发器默认 `requireSignature=true`，规范串为
+   `timestamp + "." + nonce + "." + body`，现行完整语义见 `docs/02-design/api-contract.md` §4.1.1）：
+   带 `X-AF-Signature` 就必校验，`MessageDigest.isEqual` 常量时间比较；`X-AF-Timestamp` 与服务器偏差
+   超过 300 秒直接拒。不带签名时令牌本身就是 bearer（仅限显式 `requireSignature=false` 或 V026 前存量触发器）。
 3. **限流在服务内**：Redis 固定窗口 `af:hook:rate:{triggerId}:{分钟}`，60 次/分钟。
    `RateLimitFilter` 不覆盖 hooks（它按 JWT 主体计数），所以这一层由 `TriggerService` 自己做。
 4. **降权执行**：`triggerFromExternal` 走与用户触发同一个 `dispatch`（幂等、版本解析、政策

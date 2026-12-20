@@ -48,12 +48,14 @@ final class McpConnectorClient {
             samplingInvoke;
     /** 成功结果写幂等缓存（mcpInvoke 里原本调 outer.safeSet）。 */
     private final BiConsumer<String, String> cacheWriter;
+    /** sampling 反向调用模型的预算记账（AF3-23）；可空（单测）。 */
+    private final SamplingUsageSink usageSink;
 
     McpConnectorClient(ConnectorRepository repo, SandboxPolicy sandbox,
                        BoundedBodyReader bodyReader, HttpClient http, ConnectorAuthApplier auth,
                        Function<ConnectorInvoker.InvokeCommand, ConnectorInvoker.InvokeResult>
                                samplingInvoke,
-                       BiConsumer<String, String> cacheWriter) {
+                       BiConsumer<String, String> cacheWriter, SamplingUsageSink usageSink) {
         this.repo = repo;
         this.sandbox = sandbox;
         this.bodyReader = bodyReader;
@@ -61,6 +63,7 @@ final class McpConnectorClient {
         this.auth = auth;
         this.samplingInvoke = samplingInvoke;
         this.cacheWriter = cacheWriter;
+        this.usageSink = usageSink;
     }
 
     /** 一次 MCP 会话：sessionId 可为 null（无状态服务端），version 为协商后的协议版本。 */
@@ -335,8 +338,16 @@ final class McpConnectorClient {
                 return;
             }
             JsonNode upstream = ConnectorInvoker.JSON.valueToTree(sampled.data());
-            samplingTokens[0] += upstream.path("usage").path("prompt_tokens").asLong(0);
-            samplingTokens[1] += upstream.path("usage").path("completion_tokens").asLong(0);
+            long promptTokens = upstream.path("usage").path("prompt_tokens").asLong(0);
+            long completionTokens = upstream.path("usage").path("completion_tokens").asLong(0);
+            samplingTokens[0] += promptTokens;
+            samplingTokens[1] += completionTokens;
+            // AF3-23：反向调用模型也是真实费用，计入调用方租户（及祖先）的月度预算账本
+            if (usageSink != null) {
+                long total = promptTokens + completionTokens;
+                usageSink.record(cmd.tenantId(), 1,
+                        (int) Math.min(Integer.MAX_VALUE, Math.max(0, total)));
+            }
             JsonNode content = upstream.path("choices").path(0).path("message").path("content");
             String text = content.isTextual() ? content.asText() : McpProtocol.joinText(content);
             Map<String, Object> result = new LinkedHashMap<>();

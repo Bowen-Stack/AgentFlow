@@ -128,6 +128,23 @@ class ExecutionServiceTest {
     }
 
     @Test
+    void negativePolicyValuesAreRejectedInsteadOfSilentlyClamped() {
+        givenDefinitionAndVersion();
+        for (ExecutionService.PolicyRequest policy : java.util.List.of(
+                new ExecutionService.PolicyRequest(-5, null, null),
+                new ExecutionService.PolicyRequest(0, null, null),
+                new ExecutionService.PolicyRequest(null, 0, null),
+                new ExecutionService.PolicyRequest(null, null, -1))) {
+            var error = assertThrows(BusinessException.class, () -> service.trigger(
+                    editor, "d1", null, "idem-12345678", Map.of(), policy, "trace-1"));
+
+            assertEquals(ErrorCode.COM_VALIDATION_001, error.errorCode());
+        }
+        verify(engine, never()).submitExecution(any());
+        verify(executions, never()).insert(any());
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void piiMaskedBeforeDispatch() {
         givenDefinitionAndVersion();
@@ -420,6 +437,43 @@ class ExecutionServiceTest {
         assertEquals(2, captor.getValue().nodeCount());
         assertEquals("SUCCEEDED", captor.getValue().status());
         assertEquals(1200, captor.getValue().latencyMs());
+    }
+
+    @Test
+    void previewExcludesSamplingTokensBookedByConnectorService() {
+        givenDefinitionAndVersion();
+        when(engine.previewNode(any())).thenReturn(Map.of(
+                "status", "SUCCEEDED", "totalTokens", 321, "latencyMs", 1200,
+                "executionId", "preview-exec-1",
+                "trace", java.util.List.of(Map.of("key", "draft"))));
+        when(engine.executionEvents(eq("preview-exec-1"), eq(0L), eq(500)))
+                .thenReturn(new EngineGatewayClient.EventsPage(java.util.List.of(
+                        new EngineGatewayClient.EngineEvent(1L, "preview-exec-1",
+                                "NodeCompleted", "draft", Map.of(
+                                "tokenUsed", 321, "samplingTokenUsed", 121), 2, null)),
+                        1L));
+
+        service.preview(editor, "d1", "draft", Map.of("nodes", java.util.List.of()), Map.of());
+
+        var captor = ArgumentCaptor.forClass(UsageService.PreviewRecord.class);
+        verify(usage).recordPreview(eq("space-1"), captor.capture());
+        assertEquals(200, captor.getValue().tokenUsed(), "321 - 121 sampling tokens");
+    }
+
+    @Test
+    void previewPrefersTopLevelSamplingTokenUsed() {
+        givenDefinitionAndVersion();
+        when(engine.previewNode(any())).thenReturn(Map.of(
+                "status", "SUCCEEDED", "totalTokens", 321, "samplingTokenUsed", 21,
+                "trace", java.util.List.of(Map.of("key", "draft"))));
+
+        service.preview(editor, "d1", "draft", Map.of("nodes", java.util.List.of()), Map.of());
+
+        var captor = ArgumentCaptor.forClass(UsageService.PreviewRecord.class);
+        verify(usage).recordPreview(eq("space-1"), captor.capture());
+        assertEquals(300, captor.getValue().tokenUsed());
+        verify(engine, never()).executionEvents(anyString(),
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyInt());
     }
 
     @Test

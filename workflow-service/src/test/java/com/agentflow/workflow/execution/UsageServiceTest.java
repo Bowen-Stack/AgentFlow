@@ -13,7 +13,7 @@ import static org.mockito.Mockito.when;
 
 import com.agentflow.common.tenant.TenantContext.TenantInfo;
 import com.agentflow.workflow.workflow.WorkflowDefinitionMapper;
-import java.time.LocalDate;
+import com.agentflow.common.billing.BillingPeriod;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -61,9 +61,9 @@ class UsageServiceTest {
                 .thenReturn(List.of(definition("d1", "客服问答"), definition("d2", "日报生成")));
         when(executions.usageDaily(anyString(), anyString())).thenReturn(
                 List.of(new WorkflowExecutionMapper.DailyUsageRow(
-                        LocalDate.now().toString(), 300)));
+                        BillingPeriod.today().toString(), 300)));
         when(previews.daily(anyString(), anyString())).thenReturn(List.of());
-        when(previews.monthToDate(anyString(), anyString()))
+        when(previews.monthToDate(anyString(), anyString(), anyString()))
                 .thenReturn(new PreviewUsageMapper.PreviewMonthRow(4, 60));
         when(nodes.usageByModel(anyString(), anyString())).thenReturn(
                 List.of(new NodeExecutionMapper.ModelUsageRow("deepseek-chat", 3, 300)));
@@ -113,13 +113,13 @@ class UsageServiceTest {
                 .thenReturn(List.of());
         when(executions.usageDaily(anyString(), anyString())).thenReturn(List.of());
         when(previews.daily(anyString(), anyString())).thenReturn(List.of(
-                new PreviewUsageMapper.PreviewDailyRow(LocalDate.now().toString(), 42)));
+                new PreviewUsageMapper.PreviewDailyRow(BillingPeriod.today().toString(), 42)));
 
         Map<String, Object> summary = service.summary(tenant, 5);
 
         List<Map<String, Object>> daily = (List<Map<String, Object>>) summary.get("daily");
         assertEquals(5, daily.size());
-        assertEquals(LocalDate.now().minusDays(4).toString(), daily.get(0).get("date"));
+        assertEquals(BillingPeriod.today().minusDays(4).toString(), daily.get(0).get("date"));
         assertEquals(0L, daily.get(0).get("tokens"));
         assertEquals(42L, daily.get(4).get("previewTokens"));
         // 没有账本行时用配置的默认限额，不能让前端的进度条因为空行而除以零
@@ -177,7 +177,7 @@ class UsageServiceTest {
         when(previews.totals(anyString(), anyString()))
                 .thenReturn(new PreviewUsageMapper.PreviewTotalsRow(0, 0, 0));
         when(budgets.find(anyString(), anyString())).thenReturn(Optional.empty());
-        when(previews.monthToDate(anyString(), anyString())).thenReturn(null);
+        when(previews.monthToDate(anyString(), anyString(), anyString())).thenReturn(null);
         when(executions.usageByDefinition(anyString(), anyString())).thenReturn(List.of());
         when(previews.byDefinition(anyString(), anyString())).thenReturn(List.of());
         when(definitions.listByTenant(anyString(), any(), any(), anyLong(), anyInt()))

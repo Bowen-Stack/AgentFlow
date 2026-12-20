@@ -3,13 +3,17 @@ package com.agentflow.workflow.projector;
 import com.agentflow.workflow.engine.EngineGatewayClient.EngineEvent;
 import com.agentflow.workflow.execution.BudgetLedgerMapper;
 import com.agentflow.workflow.execution.BudgetLedgerSeenMapper;
+import com.agentflow.workflow.execution.BudgetService;
 import com.agentflow.workflow.execution.NodeExecutionMapper;
+import com.agentflow.workflow.execution.ProjectionSideEffects;
 import com.agentflow.workflow.execution.ProjectorCursorMapper;
 import com.agentflow.workflow.execution.WorkflowExecutionMapper;
 import com.agentflow.workflow.gate.GateApprovers;
 import com.agentflow.workflow.gate.GateTaskMapper;
 import com.agentflow.workflow.notification.NotificationMapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.OffsetDateTime;
@@ -19,13 +23,16 @@ import java.util.Map;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** 事件 → MySQL 执行索引的投影写入（与同事务推进游标，幂等可重放）。 */
 @Service
-public class ProjectorWriter {
+public class ProjectorWriter implements ProjectionSideEffects {
 
     private static final Logger log = LoggerFactory.getLogger(ProjectorWriter.class);
 
@@ -34,6 +41,8 @@ public class ProjectorWriter {
     private final ProjectorCursorMapper cursors;
     private final BudgetLedgerMapper budgets;
     private final BudgetLedgerSeenMapper budgetSeen;
+    /** 真实 Spring 装配下用它按租户链记账与结算预占；旧单测不注入时退回单租户 accrue。 */
+    private final BudgetService budgetService;
     private final GateTaskMapper gateTasks;
     private final NotificationMapper notifications;
     private final GateApprovers approvers;
@@ -41,6 +50,10 @@ public class ProjectorWriter {
     private final long monthlyTokenLimit;
     private final String projectorKey;
     private final ObjectMapper json = new ObjectMapper();
+    /** 运行时由 Spring 注入；旧单测不注入时 writeBatch 直接在当前线程执行。 */
+    private TransactionTemplate txTemplate;
+    private ProjectorDeadLetterMapper deadLetters;
+    private Counter deadLetterCounter;
 
     public ProjectorWriter(WorkflowExecutionMapper executions, NodeExecutionMapper nodes,
                            ProjectorCursorMapper cursors, BudgetLedgerMapper budgets,
@@ -51,6 +64,21 @@ public class ProjectorWriter {
                            @Value("${agentflow.tenant.monthly-token-limit:50000}")
                            long tokenLimit,
                            @Value("${agentflow.projector.space-id:}") String spaceId) {
+        this(executions, nodes, cursors, budgets, budgetSeen, gateTasks, notifications,
+                approvers, callLimit, tokenLimit, spaceId, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ProjectorWriter(WorkflowExecutionMapper executions, NodeExecutionMapper nodes,
+                           ProjectorCursorMapper cursors, BudgetLedgerMapper budgets,
+                           BudgetLedgerSeenMapper budgetSeen,
+                           GateTaskMapper gateTasks, NotificationMapper notifications,
+                           GateApprovers approvers,
+                           @Value("${agentflow.tenant.monthly-call-limit:10000}") int callLimit,
+                           @Value("${agentflow.tenant.monthly-token-limit:50000}")
+                           long tokenLimit,
+                           @Value("${agentflow.projector.space-id:}") String spaceId,
+                           BudgetService budgetService) {
         this.executions = executions;
         this.nodes = nodes;
         this.cursors = cursors;
@@ -61,8 +89,32 @@ public class ProjectorWriter {
         this.approvers = approvers;
         this.monthlyCallLimit = callLimit;
         this.monthlyTokenLimit = tokenLimit;
+        this.budgetService = budgetService;
         // 游标按 space 分区——分片部署时各 space 有独立游标，互不干扰
         this.projectorKey = spaceId.isEmpty() ? "engine-events" : "engine-events:" + spaceId;
+    }
+
+    @Autowired(required = false)
+    public void setTransactionManager(PlatformTransactionManager transactionManager) {
+        if (transactionManager != null) {
+            this.txTemplate = new TransactionTemplate(transactionManager);
+            this.txTemplate.setPropagationBehavior(
+                    TransactionTemplate.PROPAGATION_REQUIRES_NEW);
+        }
+    }
+
+    @Autowired(required = false)
+    public void setDeadLetters(ProjectorDeadLetterMapper deadLetters) {
+        this.deadLetters = deadLetters;
+    }
+
+    @Autowired(required = false)
+    public void setMeterRegistry(MeterRegistry registry) {
+        if (registry != null) {
+            this.deadLetterCounter = Counter.builder("af_projector_dead_lettered_events_total")
+                    .description("Events isolated to projector_dead_letter after projection failure")
+                    .register(registry);
+        }
     }
 
     public long currentCursor() {
@@ -70,15 +122,67 @@ public class ProjectorWriter {
         return v == null ? 0L : v;
     }
 
-    @Transactional
+    /**
+     * 投影一批事件。
+     *
+     * <p>AF3-24：每条事件在独立事务里「投影 + 推进游标」；任意一条失败只回滚它自己的
+     * 写入并落入 {@code projector_dead_letter}（保留原始载荷与错误原因、告警计数），
+     * 游标照常越过它继续处理后面的行——一条脏事件不再卡住所有租户的状态写回。
+     * 事务模板在单元测试里可以缺席（直接同步执行），运行时由 Spring 注入。
+     */
     public long writeBatch(List<EngineEvent> events) {
         long maxSeq = 0L;
         for (EngineEvent e : events) {
-            project(e);
+            try {
+                runInNewTx(() -> {
+                    project(e);
+                    cursors.upsert(projectorKey, e.seq());
+                });
+            } catch (RuntimeException ex) {
+                handleDeadLetter(e, ex);
+            }
             maxSeq = Math.max(maxSeq, e.seq());
         }
-        cursors.upsert(projectorKey, maxSeq);
         return maxSeq;
+    }
+
+    private void handleDeadLetter(EngineEvent event, RuntimeException error) {
+        log.error("projector event isolated to dead letter: seq={} type={} execution={} error={}",
+                event.seq(), event.eventType(), event.executionId(), error.toString());
+        if (deadLetterCounter != null) {
+            deadLetterCounter.increment();
+        }
+        if (deadLetters == null) {
+            // 无死信依赖（旧单测/手工构造）：保持旧的失败即抛出语义
+            throw error;
+        }
+        String payloadJson = writeJsonSafe(event.payload());
+        String message = truncate(error.getClass().getSimpleName() + ": "
+                + (error.getMessage() == null ? "" : error.getMessage()), 900);
+        runInNewTx(() -> {
+            deadLetters.upsert(event, payloadJson, message);
+            cursors.upsert(projectorKey, event.seq());
+        });
+    }
+
+    private String writeJsonSafe(Object value) {
+        try {
+            return json.writeValueAsString(value == null ? Map.of() : value);
+        } catch (Exception e) {
+            return "{}";
+        }
+    }
+
+    private static String truncate(String value, int max) {
+        return value.length() <= max ? value : value.substring(0, max);
+    }
+
+    private void runInNewTx(Runnable action) {
+        if (txTemplate == null) {
+            action.run();
+            return;
+        }
+        txTemplate.executeWithoutResult(status -> action.run());
     }
 
     @SuppressWarnings("unchecked")
@@ -86,20 +190,27 @@ public class ProjectorWriter {
         Map<String, Object> p = e.payload() == null ? Map.of() : e.payload();
         switch (e.eventType()) {
             case "ExecutionStarted" -> executions.markRunning(e.executionId(), "RUNNING");
-            case "ExecutionCompleted" -> executions.markTerminal(
-                    e.executionId(), "SUCCEEDED",
-                    asInt(p.get("tokenUsed")), asInt(p.get("stepsUsed")), null);
-            case "ExecutionFailed" -> executions.markTerminal(
-                    e.executionId(), "FAILED",
-                    asInt(p.get("tokenUsed")), asInt(p.get("stepsUsed")),
-                    (String) p.get("errorCode"));
+            case "ExecutionCompleted" -> {
+                executions.markTerminal(e.executionId(), "SUCCEEDED",
+                        asInt(p.get("tokenUsed")), asInt(p.get("stepsUsed")), null);
+                onTerminalSideEffects(e.executionId());
+            }
+            case "ExecutionFailed" -> {
+                executions.markTerminal(e.executionId(), "FAILED",
+                        asInt(p.get("tokenUsed")), asInt(p.get("stepsUsed")),
+                        (String) p.get("errorCode"));
+                onTerminalSideEffects(e.executionId());
+            }
             case "ExecutionCancelled" -> {
                 executions.markTerminal(e.executionId(), "CANCELLED", 0, 0, null);
                 // 挂起中的执行被取消：待办立即失效，否则审批人还能点一个已死的执行
-                gateTasks.cancelByExecution(e.executionId());
+                onTerminalSideEffects(e.executionId());
             }
-            case "ExecutionTimedOut" -> executions.markTerminal(
-                    e.executionId(), "TIMED_OUT", 0, 0, "EXEC-DEADLINE_EXCEEDED");
+            case "ExecutionTimedOut" -> {
+                executions.markTerminal(e.executionId(), "TIMED_OUT", 0, 0,
+                        "EXEC-DEADLINE_EXCEEDED");
+                onTerminalSideEffects(e.executionId());
+            }
             case "NodeScheduled" -> upsertNode(e, "SCHEDULED", p, null, null, null);
             case "NodeStarted" -> upsertNode(e, "RUNNING", p, null, null, null);
             case "NodeCompleted" -> {
@@ -108,8 +219,7 @@ public class ProjectorWriter {
                 // 事件 seq 唯一键保证多副本/重放时只累加一次；
                 // Redis 租约 fail-open 时也不再重复计费。
                 if (budgetSeen.claim(e.seq(), e.executionId()) == 1) {
-                    budgets.accrue(e.executionId(), BudgetLedgerMapper.currentPeriod(),
-                            asInt(p.get("tokenUsed")), monthlyCallLimit, monthlyTokenLimit);
+                    accrueNode(e.executionId(), billableTokens(p));
                 }
             }
             case "NodeFailed" -> upsertNode(e, "FAILED", p, null,
@@ -130,36 +240,112 @@ public class ProjectorWriter {
         }
     }
 
+    /**
+     * 月度账本应累加的节点 token：引擎把 MCP sampling 的 token 计入
+     * NodeCompleted.tokenUsed（并在顶层带 samplingTokenUsed）。sampling 部分已由
+     * connector-service 的 {@code SamplingBudgetRecorder} 记入同一本账，这里必须扣除，
+     * 否则同一笔 sampling 会被记两次。缺失/非法（非数字、负数、NaN/Inf）按 0 处理，
+     * 结果不小于 0（异常载荷不会导致负额度）。
+     */
+    static int billableTokens(Map<String, Object> payload) {
+        int tokenUsed = Math.max(0, asInt(payload.get("tokenUsed")));
+        int sampling = samplingTokensOf(payload.get("samplingTokenUsed"));
+        return Math.max(0, tokenUsed - sampling);
+    }
+
+    private static int samplingTokensOf(Object raw) {
+        if (!(raw instanceof Number number)) {
+            return 0;
+        }
+        double value = number.doubleValue();
+        if (Double.isNaN(value) || Double.isInfinite(value) || value <= 0) {
+            return 0;
+        }
+        if (value >= Integer.MAX_VALUE) {
+            return Integer.MAX_VALUE;
+        }
+        return (int) value;
+    }
+
+    private void accrueNode(String executionId, int tokens) {
+        if (budgetService != null) {
+            var brief = executions.findBrief(executionId);
+            if (brief != null) {
+                budgetService.accrue(brief.tenantId(), BudgetLedgerMapper.currentPeriod(), 1,
+                        tokens);
+                return;
+            }
+        }
+        budgets.accrue(executionId, BudgetLedgerMapper.currentPeriod(), tokens,
+                monthlyCallLimit, monthlyTokenLimit);
+    }
+
+    private void settleBudget(String executionId) {
+        if (budgetService != null) {
+            budgetService.settleExecution(executionId);
+        }
+    }
+
     /** GateSuspended → 执行置 SUSPENDED + 待办 + 通知（审批人快照冻结在此刻）。 */
     @SuppressWarnings("unchecked")
     private void suspendGate(EngineEvent e, Map<String, Object> p) {
-        executions.markSuspended(e.executionId());
-        var brief = executions.findBrief(e.executionId());
+        ensureGateSuspended(e.executionId(), e.nodeKey(), p);
+    }
+
+    /**
+     * 挂起执行的幂等副作用：执行置 SUSPENDED + 创建审批待办（唯一键执行/节点）+ 给审批人发通知
+     * （通知 id 由业务键派生）。
+     *
+     * <p>对账任务（{@link com.agentflow.workflow.execution.ExecutionReaper}）发现引擎已挂起但
+     * 投影缺失时也调用这里，确保「只补状态、不建待办」的旧问题不再出现。
+     */
+    @Override
+    @SuppressWarnings("unchecked")
+    @Transactional
+    public void ensureGateSuspended(String executionId, String nodeKey, Map<String, Object> p) {
+        Map<String, Object> payload = p == null ? Map.of() : p;
+        executions.markSuspended(executionId);
+        var brief = executions.findBrief(executionId);
         if (brief == null) {
-            log.warn("gate suspended for unknown execution {}; skip projection", e.executionId());
+            log.warn("gate suspended for unknown execution {}; skip projection", executionId);
             return;
         }
-        Map<String, Object> rule = p.get("approversRule") instanceof Map<?, ?> m
+        // 已有待办（例如投影重放或对账重试）：不重建，避免覆盖已冻结的审批人/提示词
+        if (gateTasks.findOne(executionId, nodeKey) != null) {
+            return;
+        }
+        Map<String, Object> rule = payload.get("approversRule") instanceof Map<?, ?> m
                 ? (Map<String, Object>) m : Map.of();
         List<String> gateApprovers = approvers.resolve(brief.tenantId(), rule);
-        String prompt = p.get("prompt") == null ? "" : String.valueOf(p.get("prompt"));
+        String prompt = payload.get("prompt") == null ? "" : String.valueOf(payload.get("prompt"));
         gateTasks.insert(new GateTaskMapper.GateRow(
-                0L, UUID.randomUUID().toString(), e.executionId(), e.nodeKey(),
+                0L, UUID.randomUUID().toString(), executionId, nodeKey,
                 brief.tenantId(), brief.definitionId(), prompt,
                 writeJson(gateApprovers), writeJson(rule), "PENDING", null, null, null,
-                timestampOf(p.get("timeoutAt")), (String) p.get("defaultBranch"), null));
+                timestampOf(payload.get("timeoutAt")), (String) payload.get("defaultBranch"), null));
 
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("executionId", e.executionId());
-        payload.put("nodeKey", e.nodeKey());
-        payload.put("prompt", prompt);
-        payload.put("definitionId", brief.definitionId());
-        String payloadJson = writeJson(payload);
+        Map<String, Object> notify = new LinkedHashMap<>();
+        notify.put("executionId", executionId);
+        notify.put("nodeKey", nodeKey);
+        notify.put("prompt", prompt);
+        notify.put("definitionId", brief.definitionId());
+        String payloadJson = writeJson(notify);
         for (String userId : gateApprovers) {
             notifications.insert(new NotificationMapper.NotificationRow(
-                    0L, notificationId(e.executionId(), e.nodeKey(), userId),
+                    0L, notificationId(executionId, nodeKey, userId),
                     brief.tenantId(), userId, "GATE_PENDING", payloadJson, null, null));
         }
+    }
+
+    /**
+     * 终态副作用（幂等）：撤回挂起中的审批待办 + 释放额度预占。
+     * 投影器与对账任务共用同一入口，避免两条路径各写一套。
+     */
+    @Override
+    @Transactional
+    public void onTerminalSideEffects(String executionId) {
+        gateTasks.cancelByExecution(executionId);
+        settleBudget(executionId);
     }
 
     /** GateResolved → 待办收敛 + 执行回到 RUNNING（引擎会立刻续跑）。 */

@@ -1,0 +1,19 @@
+[Unit]
+Description=AgentFlow MySQL logical backup (ops/backup/mysql-backup.sh)
+Documentation=file:///opt/agentflow/docs/03-operations/backup-restore.md
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# 部署前：把仓库放到 /opt/agentflow，并准备 /etc/agentflow/mysql-backup.env（chmod 600），
+# 内容至少包含 MYSQL_PASSWORD / BACKUP_DIR / RETENTION_DAYS 等，见 backup-restore.md。
+User=root
+Group=root
+WorkingDirectory=/opt/agentflow
+EnvironmentFile=/etc/agentflow/mysql-backup.env
+ExecStart=/opt/agentflow/ops/backup/mysql-backup.sh
+UMask=0077
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

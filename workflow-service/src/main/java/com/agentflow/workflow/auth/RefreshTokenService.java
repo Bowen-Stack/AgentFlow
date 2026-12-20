@@ -67,6 +67,11 @@ public class RefreshTokenService {
         return issue(row.userId(), row.familyId());
     }
 
+    /** 注销账号：吊销该用户全部刷新令牌（含已使用/活动族）。 */
+    public void revokeAllForUser(String userId) {
+        mapper.revokeAllForUser(userId);
+    }
+
     public void revoke(String rawToken) {
         var row = mapper.findByHash(sha256(rawToken));
         if (row != null) {

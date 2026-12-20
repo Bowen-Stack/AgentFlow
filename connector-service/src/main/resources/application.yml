@@ -29,6 +29,18 @@ agentflow:
     master-key: ${AF_CRED_MASTER_KEY}
     # 轮换窗口内的旧主密钥（base64，逗号分隔），用于解密旧密文；轮换完成并全量重加密后清空
     previous-keys: ${AF_CRED_MASTER_KEY_PREVIOUS:}
+  billing:
+    timezone: ${AF_BILLING_TIMEZONE:Asia/Shanghai}
+  redis-circuit:
+    cooldown-ms: ${AF_REDIS_CIRCUIT_COOLDOWN_MS:5000}
+  http:
+    max-json-body-bytes: ${AF_MAX_JSON_BODY_BYTES:1048576}
+  tenant:
+    monthly-call-limit: ${AF_MONTHLY_CALL_LIMIT:10000}
+    monthly-token-limit: ${AF_MONTHLY_TOKEN_LIMIT:50000}
+  connector:
+    side-effect-reap-interval-ms: ${AF_SIDE_EFFECT_REAP_INTERVAL_MS:30000}
+    side-effect-reap-batch: ${AF_SIDE_EFFECT_REAP_BATCH:100}
   sandbox:
     allow-insecure-http: ${AF_SANDBOX_ALLOW_HTTP:false}
     allow-loopback: ${AF_SANDBOX_ALLOW_LOOPBACK:false}

@@ -5,6 +5,7 @@ import com.agentflow.common.security.JwtService;
 import com.agentflow.common.web.PublicPaths;
 import com.agentflow.gateway.security.CurrentUserAttributeFilter;
 import com.agentflow.gateway.security.EngineInternalTokenFilter;
+import com.agentflow.gateway.security.MetricsAccessFilter;
 import com.agentflow.gateway.security.ProblemAccessDeniedHandler;
 import com.agentflow.gateway.security.ProblemAuthenticationEntryPoint;
 import java.nio.charset.StandardCharsets;
@@ -52,6 +53,28 @@ import org.springframework.security.web.access.intercept.AuthorizationFilter;
  */
 @Configuration
 public class GatewaySecurityConfiguration {
+
+    /**
+     * 监控指标端点（AF-15）：默认只允许内网或平台 ADMIN 访问；健康检查不在本链内，保持匿名可用。
+     */
+    @Bean
+    @Order(0)
+    public SecurityFilterChain metricsRoutes(
+            HttpSecurity http, JwtDecoder gatewayJwtDecoder,
+            @Value("${agentflow.metrics.expose-public:false}") boolean exposePublic,
+            @Value("${agentflow.metrics.allowed-cidrs:127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7,fe80::/10}")
+            String allowedCidrs) throws Exception {
+        http.securityMatcher("/actuator/prometheus", "/actuator/prometheus/**")
+                .csrf(AbstractHttpConfigurer::disable)
+                .httpBasic(AbstractHttpConfigurer::disable)
+                .formLogin(AbstractHttpConfigurer::disable)
+                .logout(AbstractHttpConfigurer::disable)
+                .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(a -> a.anyRequest().permitAll())
+                .addFilterBefore(new MetricsAccessFilter(exposePublic, allowedCidrs,
+                        gatewayJwtDecoder), AuthorizationFilter.class);
+        return http.build();
+    }
 
     @Bean
     @Order(1)

@@ -59,6 +59,12 @@ agentflow:
     # 单轮投影最多读取的页数与最长耗时：积压时分多轮消化，不独占调度线程。
     projector-max-batches: ${AF_PROJECTOR_MAX_BATCHES:10}
     projector-max-duration-ms: ${AF_PROJECTOR_MAX_DURATION_MS:5000}
+    # 普通下游调用短超时与熔断（AF3-31）；试跑单独用长超时
+    call-timeout-ms: ${AF_ENGINE_CALL_TIMEOUT_MS:5000}
+    preview-timeout-ms: ${AF_ENGINE_PREVIEW_TIMEOUT_MS:150000}
+    call-circuit:
+      failure-threshold: ${AF_ENGINE_CALL_CB_FAILURE_THRESHOLD:5}
+      cooldown-ms: ${AF_ENGINE_CALL_CB_COOLDOWN_MS:10000}
   # 登录页的演示账号提示（凭据与种子数据一致）。生产守护开启时无论此值如何都不会下发。
   # 默认 false：忘配环境变量时不会把演示管理员凭据下发给匿名访客；本地开发由
   # scripts/start-dev.* 显式置 AF_DEMO_ACCOUNTS=true 开启。
@@ -78,6 +84,35 @@ agentflow:
     # 成本中心月度账本初始限额（子租户有效限额沿祖先链取最小）
     monthly-call-limit: ${AF_MONTHLY_CALL_LIMIT:10000}
     monthly-token-limit: ${AF_MONTHLY_TOKEN_LIMIT:50000}
+    # 每次执行/试跑预占的估计 token（结束后释放预占、按实际用量结算）
+    reserve-tokens-per-execution: ${AF_RESERVE_TOKENS_PER_EXECUTION:1000}
+  billing:
+    # 账期/用量统计统一时区（AF3-41），默认与既有行为一致
+    timezone: ${AF_BILLING_TIMEZONE:Asia/Shanghai}
+  redis-circuit:
+    # Redis 不可用后的短熔断窗口（AF3-05 遗留）：窗口内直接走各调用点的降级/放行策略
+    cooldown-ms: ${AF_REDIS_CIRCUIT_COOLDOWN_MS:5000}
+  http:
+    # JSON 请求体大小上限（AF3-60）
+    max-json-body-bytes: ${AF_MAX_JSON_BODY_BYTES:1048576}
+  sse:
+    # 每用户最多同时持有的实时连接数（AF-13）
+    max-connections-per-user: ${AF_SSE_MAX_CONNECTIONS_PER_USER:5}
+  knowledge:
+    cleanup-interval-ms: ${AF_KNOWLEDGE_CLEANUP_INTERVAL_MS:5000}
+    cleanup-batch: ${AF_KNOWLEDGE_CLEANUP_BATCH:20}
+    cleanup-max-attempts: ${AF_KNOWLEDGE_CLEANUP_MAX_ATTEMPTS:10}
+  retention:
+    enabled: ${AF_RETENTION_ENABLED:true}
+    # 执行/节点索引保留天数，0 = 不清理；超过后归档到 *_archive 再删除在线行
+    execution-days: ${AF_RETENTION_EXECUTION_DAYS:90}
+    # 审计保留期：默认 0（永久保留，保守）；开启前需 DBA 移除 append-only 触发器
+    audit-days: ${AF_RETENTION_AUDIT_DAYS:0}
+    # 以下两项由 engine-api 执行（Java 只暴露配置，不跨库删除）
+    event-days: ${AF_RETENTION_EVENT_DAYS:90}
+    node-io-days: ${AF_RETENTION_NODE_IO_DAYS:90}
+    batch-size: ${AF_RETENTION_BATCH_SIZE:500}
+    cron: "${AF_RETENTION_CRON:0 15 3 * * *}"
   preview:
     # 单节点试跑按用户限流（每用户每分钟最多 N 次）；超限返回 AGT-RATE_LIMIT-001
     rate-limit-per-minute: ${AF_PREVIEW_RATE_LIMIT_PER_MINUTE:20}

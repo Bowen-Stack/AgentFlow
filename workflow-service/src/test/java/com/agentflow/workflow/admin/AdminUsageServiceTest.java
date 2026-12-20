@@ -13,7 +13,7 @@ import com.agentflow.workflow.execution.NodeExecutionMapper;
 import com.agentflow.workflow.execution.PreviewUsageMapper;
 import com.agentflow.workflow.execution.WorkflowExecutionMapper;
 import com.agentflow.workflow.tenant.TenantMapper;
-import java.time.YearMonth;
+import com.agentflow.common.billing.BillingPeriod;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
@@ -45,7 +45,7 @@ class AdminUsageServiceTest {
         Mockito.when(budget.listByPeriod("2026-11")).thenReturn(List.of(
                 new BudgetLedgerMapper.BudgetLedgerRow("org", "2026-11", 0, 0, 1_000, 10_000),
                 new BudgetLedgerMapper.BudgetLedgerRow("space", "2026-11", 900, 9_500, 9_000, 90_000)));
-        Mockito.when(previews.monthByTenant("2026-11")).thenReturn(List.of(
+        Mockito.when(previews.monthByTenant(Mockito.anyString(), Mockito.anyString())).thenReturn(List.of(
                 new PreviewUsageMapper.PreviewTenantMonthRow("space", 40, 500)));
         Mockito.when(executions.usageByTenantSince(Mockito.anyString())).thenReturn(List.of(
                 new WorkflowExecutionMapper.UsageRow("space", "SUCCEEDED", 8, 9_000),
@@ -75,8 +75,8 @@ class AdminUsageServiceTest {
     @Test
     void periodIsNormalizedAndEmptyFallsBackToCurrentMonth() {
         // `2026-8` 不是合法的 YearMonth 写法；静默当成本月会让管理员看错月份
-        assertEquals(YearMonth.now().toString(), AdminUsageService.normalizePeriod(null));
-        assertEquals(YearMonth.now().toString(), AdminUsageService.normalizePeriod(" "));
+        assertEquals(BillingPeriod.currentPeriod(), AdminUsageService.normalizePeriod(null));
+        assertEquals(BillingPeriod.currentPeriod(), AdminUsageService.normalizePeriod(" "));
         assertEquals("2026-11", AdminUsageService.normalizePeriod("2026-11"));
 
         var error = assertThrows(BusinessException.class,

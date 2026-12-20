@@ -1,5 +1,6 @@
 package com.agentflow.workflow.auth;
 
+import com.agentflow.common.cache.RedisCircuitGuard;
 import com.agentflow.common.error.BusinessException;
 import com.agentflow.common.error.ErrorCode;
 import com.agentflow.common.security.JwtService;
@@ -84,9 +85,14 @@ public class AuthService {
             throw new BusinessException(ErrorCode.USR_AUTH_001, "invalid credentials");
         }
         failures.remove(failKey);
+        if (!RedisCircuitGuard.allow(redis)) {
+            return issueFor(user);
+        }
         try {
             redis.delete(failKey);
+            RedisCircuitGuard.success(redis);
         } catch (RuntimeException e) {
+            RedisCircuitGuard.failure(redis);
             // 成功登录已证明凭据正确；清计数失败只影响下一次失败窗口的起点。
             log.warn("login failure counter cleanup failed: {}", e.toString());
         }
@@ -100,14 +106,20 @@ public class AuthService {
     public void acquireRegistrationPermit(String remoteKey) {
         String key = REGISTER_KEY_PREFIX + remoteKey;
         long count;
-        try {
-            Long c = redis.execute(FAIL_COUNT_SCRIPT, List.of(key),
-                    String.valueOf(WINDOW_MS / 1000));
-            count = c == null ? 0L : c;
-        } catch (RuntimeException e) {
-            log.warn("registration rate limit redis unavailable, falling back to in-process: {}",
-                    e.toString());
+        if (!RedisCircuitGuard.allow(redis)) {
             count = incrementInProcess(key);
+        } else {
+            try {
+                Long c = redis.execute(FAIL_COUNT_SCRIPT, List.of(key),
+                        String.valueOf(WINDOW_MS / 1000));
+                RedisCircuitGuard.success(redis);
+                count = c == null ? 0L : c;
+            } catch (RuntimeException e) {
+                RedisCircuitGuard.failure(redis);
+                log.warn("registration rate limit redis unavailable, falling back to in-process: {}",
+                        e.toString());
+                count = incrementInProcess(key);
+            }
         }
         if (count > MAX_REGISTER_ATTEMPTS) {
             throw new BusinessException(ErrorCode.USR_RATE_LIMIT_001, "too many attempts");
@@ -115,8 +127,13 @@ public class AuthService {
     }
 
     private void checkLimit(String key, int max) {
+        if (!RedisCircuitGuard.allow(redis)) {
+            checkLocalLimit(key, max);
+            return;
+        }
         try {
             String count = redis.opsForValue().get(key);
+            RedisCircuitGuard.success(redis);
             if (count != null && Long.parseLong(count) >= max) {
                 throw new BusinessException(ErrorCode.USR_RATE_LIMIT_001, "too many attempts");
             }
@@ -124,9 +141,14 @@ public class AuthService {
         } catch (BusinessException e) {
             throw e;
         } catch (RuntimeException e) {
+            RedisCircuitGuard.failure(redis);
             log.warn("login rate limit redis unavailable, falling back to in-process: {}",
                     e.toString());
         }
+        checkLocalLimit(key, max);
+    }
+
+    private void checkLocalLimit(String key, int max) {
         Window w = failures.get(key);
         if (w != null && w.inWindow() && w.count.get() >= max) {
             throw new BusinessException(ErrorCode.USR_RATE_LIMIT_001, "too many attempts");
@@ -134,10 +156,16 @@ public class AuthService {
     }
 
     private void recordFailure(String key) {
+        if (!RedisCircuitGuard.allow(redis)) {
+            incrementInProcess(key);
+            return;
+        }
         try {
             redis.execute(FAIL_COUNT_SCRIPT, List.of(key), String.valueOf(WINDOW_MS / 1000));
+            RedisCircuitGuard.success(redis);
             return;
         } catch (RuntimeException e) {
+            RedisCircuitGuard.failure(redis);
             log.warn("login failure counter redis unavailable, falling back to in-process: {}",
                     e.toString());
         }

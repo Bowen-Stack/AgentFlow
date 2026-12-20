@@ -4,9 +4,11 @@ import com.agentflow.common.security.ProductionGuard;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.core.env.Environment;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 /** 连接器服务：工具注册、凭据加密托管、出网沙箱、OAuth2 授权。 */
 @SpringBootApplication
+@EnableScheduling
 public class ConnectorServiceApplication {
 
     public static void main(String[] args) {

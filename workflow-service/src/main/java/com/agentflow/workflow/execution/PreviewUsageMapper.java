@@ -49,12 +49,15 @@ public interface PreviewUsageMapper {
     List<RecentPreviewRow> recent(@Param("tenantId") String tenantId,
                                   @Param("limit") int limit);
 
-    /** 本月试跑计进账本的部分：用来把额度条切成「执行 / 试跑」两段。 */
+    /**
+     * 本月试跑计进账本的部分：用来把额度条切成「执行 / 试跑」两段。
+     * 账期边界由 Java 按统一计费时区算好后传入（AF3-41），SQL 不再用 DATE_FORMAT 取本地月。
+     */
     @Select("SELECT COALESCE(SUM(node_count),0) AS calls, COALESCE(SUM(token_used),0) AS tokens"
             + " FROM preview_usage WHERE tenant_id = #{tenantId}"
-            + " AND DATE_FORMAT(created_at, '%Y-%m') = #{period}")
+            + " AND created_at >= #{from} AND created_at < #{to}")
     PreviewMonthRow monthToDate(@Param("tenantId") String tenantId,
-                                @Param("period") String period);
+                                @Param("from") String from, @Param("to") String to);
 
     /** 按模型分解（试跑侧）：正式执行的模型来自 node_execution，两张表在服务层合并。 */
     @Select("SELECT COALESCE(model,'') AS model, COUNT(*) AS cnt,"
@@ -81,8 +84,9 @@ public interface PreviewUsageMapper {
     /** 本账期各租户的试跑合计：一次查完，避免按租户逐个查。 */
     @Select("SELECT tenant_id AS tenantId, COALESCE(SUM(node_count),0) AS calls,"
             + " COALESCE(SUM(token_used),0) AS tokens FROM preview_usage"
-            + " WHERE DATE_FORMAT(created_at, '%Y-%m') = #{period} GROUP BY tenant_id")
-    List<PreviewTenantMonthRow> monthByTenant(@Param("period") String period);
+            + " WHERE created_at >= #{from} AND created_at < #{to} GROUP BY tenant_id")
+    List<PreviewTenantMonthRow> monthByTenant(@Param("from") String from,
+                                               @Param("to") String to);
 
     /** 平台级按模型分解（试跑侧），与执行侧的 {@code usageByModelAll} 在服务层合并。 */
     @Select("SELECT COALESCE(model,'') AS model, COUNT(*) AS cnt,"

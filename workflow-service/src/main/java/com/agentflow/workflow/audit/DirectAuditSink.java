@@ -1,6 +1,8 @@
 package com.agentflow.workflow.audit;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.sql.Timestamp;
+import java.time.Instant;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
@@ -39,16 +41,28 @@ public class DirectAuditSink implements AuditSink {
     public void deliver(AuditMessage msg) throws Exception {
         try {
             jdbc.update("INSERT INTO audit_event (id, tenant_id, trace_id, execution_id,"
-                            + " actor_id, event_type, payload_redacted, token_used, latency_ms)"
-                            + " VALUES (?,?,?,?,?,?,?,?,?)",
+                            + " actor_id, event_type, payload_redacted, token_used, latency_ms,"
+                            + " occurred_at)"
+                            + " VALUES (?,?,?,?,?,?,?,?,?,?)",
                     msg.id(), msg.tenantId(),
                     msg.traceId() == null ? "-" : msg.traceId(),
                     msg.executionId(), msg.actorId(), msg.eventType(),
                     msg.payloadRedacted() == null ? null
                             : JSON.writeValueAsString(msg.payloadRedacted()),
-                    msg.tokenUsed(), msg.latencyMs());
+                    msg.tokenUsed(), msg.latencyMs(), occurredAt(msg));
         } catch (DuplicateKeyException e) {
             log.debug("audit already persisted id={} type={}", msg.id(), msg.eventType());
         }
+    }
+
+    private static Timestamp occurredAt(AuditMessage msg) {
+        if (msg.occurredAt() != null && !msg.occurredAt().isBlank()) {
+            try {
+                return Timestamp.from(Instant.parse(msg.occurredAt()));
+            } catch (RuntimeException ignored) {
+                // 非法时间串退回当前时间
+            }
+        }
+        return new Timestamp(System.currentTimeMillis());
     }
 }

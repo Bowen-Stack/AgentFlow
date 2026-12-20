@@ -66,6 +66,7 @@ flowchart LR
 | [OpenAPI 基线](openapi/) | 引擎与四个 Java 服务的入库 spec |
 | [产品指南](product-guide.md) | 功能矩阵、界面操作、模型清单 |
 | [已知限制](known-limitations.md) | 能力边界与有意取舍 |
+| [运维文档索引](README.md#03-operations--运维) | 备份恢复、升级与 Flyway checksum、监控告警、按 digest 回滚 |
 
 ## 5. 能力边界
 

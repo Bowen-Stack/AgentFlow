@@ -69,7 +69,7 @@ case "$case_name" in
     say "  - /internal/health readiness 是否探 Redis 并返回 503（LB 摘除）"
     say "  - 不出现误导性 'worker crashed' 刷屏"
     say "恢复：DEBUG SLEEP 到期 / network connect / 删除 iptables 规则"
-    say "判据：接管时延 < SLO（见 drill_slo_alerts.yaml）；无永久僵死执行；恢复后 PING 通。"
+    say "判据：接管时延 < SLO（指标与告警见 ops/monitoring/README.md 与 ops/monitoring/prometheus/rules/agentflow.rules.yml）；无永久僵死执行；恢复后 PING 通。"
     ;;
 
   mq-backlog)

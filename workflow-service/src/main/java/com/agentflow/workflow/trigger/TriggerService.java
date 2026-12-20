@@ -1,5 +1,6 @@
 package com.agentflow.workflow.trigger;
 
+import com.agentflow.common.cache.RedisCircuitGuard;
 import com.agentflow.common.error.BusinessException;
 import com.agentflow.common.error.ErrorCode;
 import com.agentflow.common.tenant.TenantContext.TenantInfo;
@@ -89,6 +90,10 @@ public class TriggerService {
     /** 触发器默认时区：生产由配置注入，单测 new 时保持历史默认值兼容。 */
     @Value("${agentflow.trigger.default-timezone:Asia/Shanghai}")
     private String defaultTimezone = "Asia/Shanghai";
+
+    /** Webhook 请求体上限（AF3-53）：默认 64KB，超过直接 413，避免超大 JSON 拖垮解析/审计。 */
+    @Value("${agentflow.trigger.max-body-bytes:65536}")
+    private int maxWebhookBodyBytes = 65_536;
 
     public TriggerService(WorkflowTriggerMapper triggers, WorkflowDefinitionMapper definitions,
                           ExecutionService executions, AuditPublisher audit,
@@ -259,6 +264,10 @@ public class TriggerService {
             throw new BusinessException(ErrorCode.WF_STATE_001, "trigger is disabled");
         }
         enforceRate(row.id());
+        if (rawBody != null && rawBody.getBytes(StandardCharsets.UTF_8).length > maxWebhookBodyBytes) {
+            throw new BusinessException(ErrorCode.COM_PAYLOAD_001,
+                    "webhook body exceeds " + maxWebhookBodyBytes + " bytes");
+        }
         verifySignature(row, rawBody == null ? "" : rawBody, signature, timestampHeader, nonce);
 
         Map<String, Object> payload = readJsonObject(rawBody);
@@ -449,9 +458,16 @@ public class TriggerService {
      */
     public boolean claimFire(String triggerId, Instant now) {
         String key = "af:sched:claim:" + triggerId + ":" + now.getEpochSecond();
+        if (!RedisCircuitGuard.allow(redis)) {
+            return true;
+        }
         try {
-            return Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(key, "1", CLAIM_TTL));
+            boolean claimed = Boolean.TRUE.equals(
+                    redis.opsForValue().setIfAbsent(key, "1", CLAIM_TTL));
+            RedisCircuitGuard.success(redis);
+            return claimed;
         } catch (Exception e) {
+            RedisCircuitGuard.failure(redis);
             log.warn("schedule claim unavailable, fall back to idempotency key: {}", e.toString());
             return true;
         }
@@ -485,33 +501,100 @@ public class TriggerService {
             base = floor;
         }
         ZoneId zone = ZoneId.of(row.timezone());
-        List<Instant> missed = new ArrayList<>();
-        ZonedDateTime cursor = base.atZone(zone);
-        for (int i = 0; i < MAX_SLOTS_PER_SCAN; i++) {
-            ZonedDateTime next = cron.next(cursor);
-            if (next == null || next.toInstant().isAfter(now)) {
-                break;
-            }
-            missed.add(next.toInstant());
-            cursor = next;
-        }
-        if (missed.isEmpty()) {
+        // AF3-21：从当前时间反向推算最近的档位。旧实现从游标正向扫描到 MAX_SLOTS_PER_SCAN 就停，
+        // 秒级触发器停机较久时停在「很久以前」的那一档，把过期档位当成最近档位补跑。
+        Instant latest = latestSlotAfter(cron, zone, base, now);
+        if (latest == null) {
             return SlotPlan.NONE;
         }
-        Instant latest = missed.get(missed.size() - 1);
+        int missed = countSlots(cron, zone, base, now, MAX_SLOTS_PER_SCAN);
         // 首次到点不算「错过」：新建的触发器无论什么策略都该跑当前这一档
         MisfirePolicy policy = row.lastFiredAt() == null && row.lastSlotAt() == null
                 ? MisfirePolicy.CATCH_UP_LATEST
                 : MisfirePolicy.parseOrDefault(row.misfirePolicy());
         return switch (policy) {
-            case SKIP -> new SlotPlan(List.of(), latest, missed.size());
-            case CATCH_UP_LATEST -> new SlotPlan(List.of(latest), null, missed.size() - 1);
+            case SKIP -> new SlotPlan(List.of(), latest, missed);
+            case CATCH_UP_LATEST -> new SlotPlan(List.of(latest), null, Math.max(0, missed - 1));
             case CATCH_UP_ALL -> {
-                int dropped = Math.max(0, missed.size() - MAX_CATCHUP_SLOTS);
-                yield new SlotPlan(List.copyOf(missed.subList(dropped, missed.size())), null,
-                        dropped);
+                List<Instant> recent = new ArrayList<>();
+                Instant upper = now;
+                for (int i = 0; i < MAX_CATCHUP_SLOTS; i++) {
+                    Instant slot = latestSlotAfter(cron, zone, base, upper);
+                    if (slot == null) {
+                        break;
+                    }
+                    recent.add(slot);
+                    upper = slot.minusNanos(1);
+                }
+                java.util.Collections.reverse(recent);
+                int dropped = Math.max(0, missed - recent.size());
+                yield new SlotPlan(List.copyOf(recent), null, dropped);
             }
         };
+    }
+
+    /**
+     * (base, upper] 区间内最近的档位：从 upper 向前指数扩窗，找到包含档位的最小窗口后
+     * 正向扫出窗口内最后一档。每步按 cron 匹配跳转（而不是逐秒试探），
+     * 对秒级与每天一次的任务都只需 O(log 窗口) 次 next()。
+     */
+    private static Instant latestSlotAfter(CronExpression cron, ZoneId zone, Instant base,
+                                           Instant upper) {
+        if (upper == null || !upper.isAfter(base)) {
+            return null;
+        }
+        long step = 1L;
+        while (true) {
+            Instant windowStart = upper.minusSeconds(step);
+            boolean reachedBase = !windowStart.isAfter(base);
+            if (reachedBase) {
+                windowStart = base;
+            }
+            Instant last = lastSlotInWindow(cron, zone, windowStart, base, upper);
+            if (last != null) {
+                return last;
+            }
+            if (reachedBase) {
+                return null;
+            }
+            step = Math.min(step * 2, CATCHUP_WINDOW.toSeconds());
+        }
+    }
+
+    private static Instant lastSlotInWindow(CronExpression cron, ZoneId zone, Instant windowStart,
+                                            Instant base, Instant upper) {
+        Instant start = windowStart.isAfter(base) ? windowStart : base;
+        ZonedDateTime cursor = start.atZone(zone);
+        Instant last = null;
+        for (int i = 0; i < MAX_SLOTS_PER_SCAN; i++) {
+            ZonedDateTime next = cron.next(cursor);
+            if (next == null) {
+                break;
+            }
+            Instant instant = next.toInstant();
+            if (instant.isAfter(upper)) {
+                break;
+            }
+            last = instant;
+            cursor = next;
+        }
+        return last;
+    }
+
+    /** 统计 (base, upper] 之间到点的档位数，供审计里的 skipped 使用；超过上限的按上限记。 */
+    private static int countSlots(CronExpression cron, ZoneId zone, Instant base, Instant upper,
+                                  int cap) {
+        ZonedDateTime cursor = base.atZone(zone);
+        int count = 0;
+        while (count < cap) {
+            ZonedDateTime next = cron.next(cursor);
+            if (next == null || next.toInstant().isAfter(upper)) {
+                break;
+            }
+            count++;
+            cursor = next;
+        }
+        return count;
     }
 
     /** 便捷封装：只要最近那一档（{@code SKIP} 或不到点时返回 null）。 */
@@ -600,11 +683,15 @@ public class TriggerService {
     private void enforceRate(String triggerId) {
         String window = String.valueOf(System.currentTimeMillis() / 1000 / 60);
         String key = "af:hook:rate:" + triggerId + ":" + window;
+        if (!RedisCircuitGuard.allow(redis)) {
+            return;
+        }
         try {
             Long count = redis.opsForValue().increment(key);
             if (count != null && count == 1L) {
                 redis.expire(key, java.time.Duration.ofSeconds(120));
             }
+            RedisCircuitGuard.success(redis);
             if (count != null && count > MAX_WEBHOOK_PER_MINUTE) {
                 throw new BusinessException(ErrorCode.AGT_RATE_LIMIT_001,
                         "webhook rate limit exceeded");
@@ -612,6 +699,7 @@ public class TriggerService {
         } catch (BusinessException e) {
             throw e;
         } catch (RuntimeException e) {
+            RedisCircuitGuard.failure(redis);
             // Redis 故障时放行并留痕：与网关限流同一 fail-open 取舍，
             // 宁可短时少一层保护，也不能让所有 webhook 因缓存不可用而 500。
             log.warn("webhook rate limit unavailable, passing through: trigger={} reason={}",
@@ -669,9 +757,16 @@ public class TriggerService {
     private void rememberNonce(WorkflowTriggerMapper.Row row, String nonce, String timestamp) {
         String key = "af:hook:nonce:" + row.id() + ":" + nonce;
         final Boolean first;
+        if (!RedisCircuitGuard.allow(redis)) {
+            log.warn("webhook nonce store circuit open: trigger={}", row.id());
+            throw new BusinessException(ErrorCode.WF_STATE_001,
+                    "cannot verify webhook nonce; retry later");
+        }
         try {
             first = redis.opsForValue().setIfAbsent(key, timestamp, NONCE_TTL);
+            RedisCircuitGuard.success(redis);
         } catch (RuntimeException e) {
+            RedisCircuitGuard.failure(redis);
             log.warn("webhook nonce store unavailable: trigger={} error={}", row.id(), e.toString());
             throw new BusinessException(ErrorCode.WF_STATE_001,
                     "cannot verify webhook nonce; retry later");
@@ -832,8 +927,8 @@ public class TriggerService {
             return parsed instanceof Map<?, ?> map
                     ? new LinkedHashMap<>((Map<String, Object>) map) : Map.of();
         } catch (Exception e) {
-            throw new BusinessException(ErrorCode.WF_STATE_001,
-                    "payload must be a JSON object");
+            throw new BusinessException(ErrorCode.COM_VALIDATION_001,
+                    "request body must be a JSON object");
         }
     }
 }

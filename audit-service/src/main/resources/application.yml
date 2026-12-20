@@ -36,6 +36,10 @@ agentflow:
     consumer-group: af-audit-service
   audit:
     mq-idempotency-ttl-hours: 168
+  redis-circuit:
+    cooldown-ms: ${AF_REDIS_CIRCUIT_COOLDOWN_MS:5000}
+  http:
+    max-json-body-bytes: ${AF_MAX_JSON_BODY_BYTES:1048576}
 
 logging:
   pattern:

@@ -67,6 +67,7 @@ public class ConnectorInvoker {
     private final ConnectorAuthApplier auth;
     private final McpConnectorClient mcp;
     private final RedisCallCache cache;
+    private final SamplingUsageSink samplingUsage;
 
     /** 测试用：不注入账本时退化为空实现，保持既有单测行为不变。 */
     public ConnectorInvoker(ConnectorRepository repo, CredentialCipher cipher,
@@ -82,20 +83,28 @@ public class ConnectorInvoker {
         this(repo, cipher, redis, sandbox, treePort, ledger, BoundedBodyReader.shared());
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
     public ConnectorInvoker(ConnectorRepository repo, CredentialCipher cipher,
                             StringRedisTemplate redis, SandboxPolicy sandbox,
                             TenantTreePort treePort, SideEffectLedger ledger,
                             BoundedBodyReader bodyReader) {
+        this(repo, cipher, redis, sandbox, treePort, ledger, bodyReader, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ConnectorInvoker(ConnectorRepository repo, CredentialCipher cipher,
+                            StringRedisTemplate redis, SandboxPolicy sandbox,
+                            TenantTreePort treePort, SideEffectLedger ledger,
+                            BoundedBodyReader bodyReader, SamplingUsageSink samplingUsage) {
         this.repo = repo;
         this.sandbox = sandbox;
         this.resolver = new TenantHierarchyResolver(treePort);
         this.ledger = ledger == null ? new NoOpSideEffectLedger() : ledger;
         this.bodyReader = bodyReader;
+        this.samplingUsage = samplingUsage;
         this.auth = new ConnectorAuthApplier(repo, cipher, sandbox, http, bodyReader);
         this.cache = new RedisCallCache(redis);
         this.mcp = new McpConnectorClient(repo, sandbox, bodyReader, http, auth, this::invoke,
-                cache::safeSet);
+                cache::safeSet, samplingUsage);
     }
 
     public record InvokeCommand(String tenantId, String connectorId, String callId,

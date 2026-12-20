@@ -137,7 +137,7 @@ class KnowledgeServiceTest {
 
     @Test
     void crossTenantBaseIsSilentlyIgnored() {
-        when(mapper.findBase("kb-other", "space-1")).thenReturn(null);
+        when(mapper.listOwnedBaseIds(eq("space-1"), anyList())).thenReturn(List.of());
         KnowledgeService.SearchResult result =
                 service.searchInternal("space-1", List.of("kb-other"), "退款", 5, 0.0);
         assertTrue(result.results().isEmpty());
@@ -166,6 +166,7 @@ class KnowledgeServiceTest {
     private void baseExists(String id, String tenantId) {
         when(mapper.findBase(id, tenantId)).thenReturn(new KnowledgeMapper.BaseRow(
                 id, tenantId, "知识库", null, "user-1", null, 1L, 3L));
+        when(mapper.listOwnedBaseIds(eq(tenantId), anyList())).thenReturn(List.of(id));
     }
 
     private static KnowledgeMapper.ChunkRow chunk(String id, String content) {
