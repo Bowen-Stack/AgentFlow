@@ -1,5 +1,6 @@
 package com.agentflow.gateway.filter;
 
+import com.agentflow.common.cache.RedisCircuitGuard;
 import com.agentflow.common.error.ErrorCode;
 import com.agentflow.common.web.FilterExceptionWriter;
 import jakarta.servlet.FilterChain;
@@ -69,10 +70,17 @@ public class KillSwitchFilter extends OncePerRequestFilter {
         if (now - cachedAt.get() < cacheTtlMs) {
             return cached.get();
         }
+        if (!RedisCircuitGuard.allow(redis)) {
+            // 熔断窗口内跳过访问：保留上次缓存值（fail-open 语义不变）
+            cachedAt.set(now);
+            return cached.get();
+        }
         try {
             String v = redis.opsForValue().get(key);
+            RedisCircuitGuard.success(redis);
             cached.set("1".equals(v) || "true".equalsIgnoreCase(v != null ? v : ""));
         } catch (Exception e) {
+            RedisCircuitGuard.failure(redis);
             log.warn("kill switch read failed, fail-open: {}", e.getMessage());
             // fail-open：缓存值保持，不影响非 AI 功能
         }

@@ -38,7 +38,12 @@ public class EngineProxyController {
     private static final Set<String> STRIPPED_CLIENT_HEADERS = Set.of(
             "x-internal-token", "authorization", "cookie", "x-api-key", "proxy-authorization");
 
+    /** 试跑最长 120s（AF-09）：给上游节点真实执行留足余量，单独用一个长超时客户端。 */
+    private static final String PREVIEW_PATH = "/internal/nodes/preview";
+    private static final String SUBMIT_PATH = "/internal/executions";
+
     private final RestClient http;
+    private final RestClient previewHttp;
     private final String engineToken;
     private final EngineCircuitBreaker circuitBreaker;
 
@@ -46,13 +51,28 @@ public class EngineProxyController {
             @Value("${agentflow.engine.base-url:http://127.0.0.1:8000}") String engineBase,
             @Value("${agentflow.engine.internal-token}") String engineToken,
             @Value("${agentflow.engine.circuit-breaker.failure-threshold:5}") int failureThreshold,
-            @Value("${agentflow.engine.circuit-breaker.cooldown-ms:30000}") long cooldownMs) {
+            @Value("${agentflow.engine.circuit-breaker.cooldown-ms:30000}") long cooldownMs,
+            @Value("${agentflow.engine.proxy.read-timeout-ms:5000}") int readTimeoutMs,
+            @Value("${agentflow.engine.proxy.preview-read-timeout-ms:130000}") int previewReadTimeoutMs) {
+        // 普通代理调用（事件尾读、取消、状态查询等）应快速失败（AF3-31）：短读超时 + 熔断，
+        // 依赖不可用时不再挂 30 秒。试跑节点有独立的 120s 执行时限，单独走长超时客户端（AF-09）。
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(2_000);
-        factory.setReadTimeout(30_000);
+        factory.setReadTimeout(Math.max(1_000, readTimeoutMs));
         this.http = RestClient.builder().baseUrl(engineBase).requestFactory(factory).build();
+        SimpleClientHttpRequestFactory previewFactory = new SimpleClientHttpRequestFactory();
+        previewFactory.setConnectTimeout(2_000);
+        previewFactory.setReadTimeout(Math.max(1_000, previewReadTimeoutMs));
+        this.previewHttp = RestClient.builder().baseUrl(engineBase)
+                .requestFactory(previewFactory).build();
         this.engineToken = engineToken;
         this.circuitBreaker = new EngineCircuitBreaker(failureThreshold, cooldownMs);
+    }
+
+    /** 兼容旧单测/手工构造：默认 5s 普通读超时、130s 试跑读超时。 */
+    public EngineProxyController(String engineBase, String engineToken,
+                                 int failureThreshold, long cooldownMs) {
+        this(engineBase, engineToken, failureThreshold, cooldownMs, 5_000, 130_000);
     }
 
     /**
@@ -84,27 +104,51 @@ public class EngineProxyController {
         String uri = path + (query != null ? "?" + query : "");
 
         HttpHeaders outbound = buildOutboundHeaders(request, engineToken);
-        var spec = http.method(HttpMethod.valueOf(request.getMethod())).uri(uri)
+        RestClient client = PREVIEW_PATH.equals(path) ? previewHttp : http;
+        var spec = client.method(HttpMethod.valueOf(request.getMethod())).uri(uri)
                 .headers(out -> out.putAll(outbound));
         if (body != null && body.length > 0) {
             spec.body(body);
         }
+        boolean submit = SUBMIT_PATH.equals(path) && "POST".equalsIgnoreCase(request.getMethod());
         try {
             ResponseEntity<byte[]> resp = spec.exchange((req, res) -> ResponseEntity
                     .status(res.getStatusCode())
                     .headers(res.getHeaders())
                     .body(res.bodyTo(byte[].class)));
-            // 5xx 视为上游故障；4xx 是客户端错误，不触发熔断
+            // 5xx 视为上游故障：触发熔断并统一映射为服务不可用（不透传各服务五花八门的 5xx 体）
             if (resp.getStatusCode().is5xxServerError()) {
                 circuitBreaker.onFailure();
-            } else {
-                circuitBreaker.onSuccess();
+                throw new BusinessException(ErrorCode.AGT_UPSTREAM_001,
+                        "engine service unavailable (upstream "
+                                + resp.getStatusCode().value() + ")");
             }
+            // 4xx 是客户端错误，透传给调用方且不触发熔断
+            circuitBreaker.onSuccess();
             return resp;
+        } catch (BusinessException e) {
+            throw e;
         } catch (RestClientException e) {
             // 连接失败/超时（Spring 包装为 RestClientException）
             circuitBreaker.onFailure();
-            throw e;
+            if (submit && isReadTimeout(e)) {
+                // 派发读超时：引擎可能已经收到并开始执行，必须保持 DISPATCH_UNKNOWN 语义
+                throw new BusinessException(ErrorCode.AGT_UPSTREAM_002,
+                        "engine dispatch unknown: read timeout, engine may have received");
+            }
+            throw new BusinessException(ErrorCode.AGT_UPSTREAM_001,
+                    "engine service unavailable: " + e.getClass().getSimpleName());
         }
+    }
+
+    private static boolean isReadTimeout(Throwable error) {
+        Throwable cause = error;
+        while (cause != null) {
+            if (cause instanceof java.net.SocketTimeoutException) {
+                return true;
+            }
+            cause = cause.getCause();
+        }
+        return false;
     }
 }

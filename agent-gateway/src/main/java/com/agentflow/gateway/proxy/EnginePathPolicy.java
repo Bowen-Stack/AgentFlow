@@ -29,6 +29,7 @@ public final class EnginePathPolicy {
             new Route("POST", Pattern.compile("^/engine/internal/dsl/validate$")),
             new Route("POST", Pattern.compile("^/engine/internal/executions$")),
             new Route("POST", Pattern.compile("^/engine/internal/nodes/preview$")),
+            new Route("POST", Pattern.compile("^/engine/internal/knowledge/vectors/delete$")),
             new Route("GET", Pattern.compile("^/engine/internal/events$")),
             new Route("GET", Pattern.compile("^/engine/internal/executions/" + ID + "/events$")),
             new Route("GET", Pattern.compile("^/engine/internal/executions/" + ID + "/io/" + SEGMENT + "$")),

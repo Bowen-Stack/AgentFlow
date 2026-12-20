@@ -33,7 +33,9 @@ public class CorsConfiguration {
                         .allowedMethods("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
                         .allowedHeaders(
                                 "Authorization", "Content-Type", "X-Request-Id",
-                                "Idempotency-Key", "traceparent", "X-Trace-Id")
+                                "Idempotency-Key", "traceparent", "X-Trace-Id", "X-Space-Id",
+                                "If-Match", "X-AF-Signature", "X-AF-Timestamp", "X-AF-Nonce",
+                                "X-AF-Idempotency-Key")
                         .exposedHeaders("X-Trace-Id")
                         .maxAge(3600);
                 if (wildcard) {
