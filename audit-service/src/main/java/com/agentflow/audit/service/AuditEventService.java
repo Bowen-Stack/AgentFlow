@@ -1,8 +1,11 @@
 package com.agentflow.audit.service;
 
 import com.agentflow.audit.repo.AuditEventMapper;
+import com.agentflow.common.cache.RedisCircuitGuard;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.sql.Timestamp;
 import java.time.Duration;
+import java.time.Instant;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -34,12 +37,12 @@ public class AuditEventService {
         String dedupKey = "af:audit:seen:" + msg.id();
         // 标记值区分"已确认写库"(DONE) 与"占用中/可能崩溃残留"(PENDING)。
         // 后者不能当成重复丢弃：旧实现 SETNX 后崩溃会让事件永久丢失。
+        // Redis 熔断/不可用时直接跳过缓存层，只靠 DB 主键（audit_event.id）去重：
+        // 消费端不再把「缓存写不进去」当成消费失败而让 broker 反复重投。
         String seen = safeGet(dedupKey);
         if ("DONE".equals(seen)) {
             return false;
         }
-        // 首次到达或残留 PENDING：一律尝试写库，由 DB 主键做权威去重。
-        // 用 SETNX 抢占用，仅当 key 不存在时写入 PENDING；抢不到也继续写库（DB 兜底）。
         if (seen == null) {
             safeSetIfAbsent(dedupKey, "PENDING");
         }
@@ -49,7 +52,7 @@ public class AuditEventService {
                     msg.actorId(), msg.eventType(),
                     msg.payloadRedacted() == null ? null
                             : objectMapper.writeValueAsString(msg.payloadRedacted()),
-                    msg.tokenUsed(), msg.latencyMs(), null));
+                    msg.tokenUsed(), msg.latencyMs(), occurredAtOf(msg), null));
             // 写库确认成功，原子覆盖为 DONE（保留原 TTL）
             safeSet(dedupKey, "DONE");
             return true;
@@ -65,36 +68,69 @@ public class AuditEventService {
         }
     }
 
+    /** 事件实际发生时间（消息 occurredAt）；老生产者未带时退回落库时间，至少不丢时间线。 */
+    private static Timestamp occurredAtOf(AuditMessageDto msg) {
+        if (msg.occurredAt() != null && !msg.occurredAt().isBlank()) {
+            try {
+                return Timestamp.from(Instant.parse(msg.occurredAt()));
+            } catch (RuntimeException ignored) {
+                // 非法时间串：落到当前时间
+            }
+        }
+        return new Timestamp(System.currentTimeMillis());
+    }
+
     /** Redis 去重只是加速层，DB 主键才是权威；故障时降级为直接写库并留痕。 */
     private String safeGet(String key) {
+        if (!RedisCircuitGuard.allow(redis)) {
+            return null;
+        }
         try {
-            return redis.opsForValue().get(key);
+            String value = redis.opsForValue().get(key);
+            RedisCircuitGuard.success(redis);
+            return value;
         } catch (RuntimeException e) {
+            RedisCircuitGuard.failure(redis);
             log.warn("audit dedup redis get unavailable, falling back to db: {}", e.toString());
             return null;
         }
     }
 
     private void safeSetIfAbsent(String key, String value) {
+        if (!RedisCircuitGuard.allow(redis)) {
+            return;
+        }
         try {
             redis.opsForValue().setIfAbsent(key, value, dedupTtl);
+            RedisCircuitGuard.success(redis);
         } catch (RuntimeException e) {
+            RedisCircuitGuard.failure(redis);
             log.warn("audit dedup redis set unavailable: {}", e.toString());
         }
     }
 
     private void safeSet(String key, String value) {
+        if (!RedisCircuitGuard.allow(redis)) {
+            return;
+        }
         try {
             redis.opsForValue().set(key, value, dedupTtl);
+            RedisCircuitGuard.success(redis);
         } catch (RuntimeException e) {
+            RedisCircuitGuard.failure(redis);
             log.warn("audit dedup redis mark unavailable: {}", e.toString());
         }
     }
 
     private void safeDelete(String key) {
+        if (!RedisCircuitGuard.allow(redis)) {
+            return;
+        }
         try {
             redis.delete(key);
+            RedisCircuitGuard.success(redis);
         } catch (RuntimeException e) {
+            RedisCircuitGuard.failure(redis);
             log.warn("audit dedup redis cleanup unavailable: {}", e.toString());
         }
     }
