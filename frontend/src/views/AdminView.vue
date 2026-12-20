@@ -2,6 +2,10 @@
 import { computed, onMounted, ref } from 'vue'
 import ConsoleMasthead from '@/components/design/ConsoleMasthead.vue'
 import InviteCodesPanel from '@/components/admin/InviteCodesPanel.vue'
+import TenantLimitsDialog from '@/components/admin/TenantLimitsDialog.vue'
+import ExternalCallsPanel from '@/components/admin/ExternalCallsPanel.vue'
+import KnowledgeCleanupPanel from '@/components/admin/KnowledgeCleanupPanel.vue'
+import RetentionPanel from '@/components/admin/RetentionPanel.vue'
 import { adminApi } from '@/api'
 import type {
   AdminAuditRow,
@@ -16,7 +20,7 @@ import type {
 import { describeError, type DescribedError } from '@/api/errors'
 import { formatInstant } from '@/utils/instant'
 
-const tab = ref<'usage' | 'cross' | 'audit' | 'ops' | 'invites'>('usage')
+const tab = ref<'usage' | 'cross' | 'audit' | 'ops' | 'invites' | 'external' | 'cleanup' | 'retention'>('usage')
 const usage = ref<AdminUsage | null>(null)
 const period = ref(currentMonth())
 const auditItems = ref<AdminAuditRow[]>([])
@@ -25,6 +29,8 @@ const stale = ref<AdminStaleExecution[]>([])
 const sweepReport = ref<AdminSweepReport | null>(null)
 const sweeping = ref(false)
 const error = ref<DescribedError | null>(null)
+const notice = ref<string | null>(null)
+const limitTarget = ref<AdminTenantUsage | null>(null)
 const loading = ref(false)
 /** 审计「加载更多」防重入：同 cursor 并发会把同一页追加两次。 */
 const auditLoading = ref(false)
@@ -194,6 +200,25 @@ function openInvites(): void {
   error.value = null
 }
 
+function openTab(next: 'external' | 'cleanup' | 'retention'): void {
+  tab.value = next
+  error.value = null
+  notice.value = null
+}
+
+function openLimitEditor(row: AdminTenantUsage): void {
+  error.value = null
+  notice.value = null
+  limitTarget.value = row
+}
+
+async function onLimitSaved(tenantId: string): Promise<void> {
+  const name = limitTarget.value?.name ?? tenantId
+  limitTarget.value = null
+  notice.value = `已更新「${name}」的月度限额，当前账期立即生效`
+  await loadUsage()
+}
+
 /** 卡了多久：给人看的时间单位，超过一天就只说「天」。 */
 function durationText(seconds: number): string {
   if (seconds < 60) return `${seconds} 秒`
@@ -260,6 +285,27 @@ onMounted(() => loadUsage())
       >
         邀请码
       </button>
+      <button
+        class="af-btn af-btn--sm"
+        :class="{ 'af-btn--primary': tab === 'external' }"
+        @click="openTab('external')"
+      >
+        外部调用
+      </button>
+      <button
+        class="af-btn af-btn--sm"
+        :class="{ 'af-btn--primary': tab === 'cleanup' }"
+        @click="openTab('cleanup')"
+      >
+        向量清理
+      </button>
+      <button
+        class="af-btn af-btn--sm"
+        :class="{ 'af-btn--primary': tab === 'retention' }"
+        @click="openTab('retention')"
+      >
+        保留期
+      </button>
     </div>
 
     <div
@@ -275,6 +321,13 @@ onMounted(() => loadUsage())
       >
         后端说明：{{ error.detail }}
       </div>
+    </div>
+    <div
+      v-if="notice"
+      class="af-panel"
+      style="margin-bottom: 12px; padding: 8px 12px; border-color: var(--af-accent-border)"
+    >
+      <span class="af-accent">{{ notice }}</span>
     </div>
 
     <div v-if="tab === 'usage'">
@@ -394,6 +447,7 @@ onMounted(() => loadUsage())
                 已用
               </th>
               <th>状态</th>
+              <th>操作</th>
             </tr>
           </thead>
           <tbody>
@@ -484,10 +538,19 @@ onMounted(() => loadUsage())
                   }"
                 >{{ stateLabel(row.state) }}</span>
               </td>
+              <td>
+                <button
+                  class="af-btn af-btn--sm"
+                  title="编辑该租户自己的月度调用次数与 token 上限"
+                  @click="openLimitEditor(row)"
+                >
+                  编辑限额
+                </button>
+              </td>
             </tr>
             <tr v-if="!tenantRows.length">
               <td
-                colspan="8"
+                colspan="9"
                 class="af-faint"
                 style="text-align: center; padding: 20px"
               >
@@ -790,6 +853,18 @@ onMounted(() => loadUsage())
       </div>
     </div>
 
+    <div v-else-if="tab === 'external'">
+      <ExternalCallsPanel />
+    </div>
+
+    <div v-else-if="tab === 'cleanup'">
+      <KnowledgeCleanupPanel />
+    </div>
+
+    <div v-else-if="tab === 'retention'">
+      <RetentionPanel />
+    </div>
+
     <div v-else-if="tab === 'invites'">
       <InviteCodesPanel />
     </div>
@@ -893,6 +968,13 @@ onMounted(() => loadUsage())
         </table>
       </div>
     </div>
+
+    <TenantLimitsDialog
+      v-if="limitTarget"
+      :tenant="limitTarget"
+      @close="limitTarget = null"
+      @saved="onLimitSaved"
+    />
   </div>
 </template>
 

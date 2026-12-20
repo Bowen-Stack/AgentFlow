@@ -8,13 +8,13 @@
 [![release](https://img.shields.io/github/v/release/Bowen-Stack/AgentFlow)](https://github.com/Bowen-Stack/AgentFlow/releases)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-可视化 Agent 工作流编排：画布拖拽编排 DAG（LLM / 工具 / 检索 / 条件 / 循环 / 人工审批），事件溯源执行引擎（崩溃可恢复、按稳定键 `(operationId, fingerprint)` 去重并按能力谱系处理未知结果的外部副作用），全链路治理（租户隔离、预算硬停止、PII 双层脱敏、审计只追加）。定位是**持久执行的工作流引擎**：DAG 拓扑由人静态编排，模型不能动态规划节点；`agent` 节点内部则支持有步数上限的模型自主选工具循环。
+可视化 Agent 工作流编排：画布编排 DAG（13 类节点：LLM / 工具 / MCP / 检索 / Agent / 条件 / 变换 / 循环 / 并行 / 人工审批 / 子工作流 / 起点 / 收口；支持点击添加或拖到画布指定位置），事件溯源执行引擎（崩溃可恢复、按稳定键 `(operationId, fingerprint)` 去重并按能力谱系处理未知结果的外部副作用），全链路治理（租户隔离、预算硬停止、PII 双层脱敏、审计只追加）。定位是**持久执行的工作流引擎**：DAG 拓扑由人静态编排，模型不能动态规划节点；`agent` 节点内部则支持有步数上限的模型自主选工具循环。
 
 > ## ⚠️ 关于「检索」节点的真实状态（必读）
 >
 > LLM 节点走**真实模型**（OpenAI 兼容 `/chat/completions`，需注入 `AF_LLM_BASE_URL` + `AF_LLM_API_KEY`），
 > 但画布上的 **`retrieval`（检索）节点默认是本地词法 BM25（中文单字 + 二元组），不是语义向量召回**：
-> 语义向量与 rerank 需显式配置（`AF_EMBEDDING_*` / `AF_RERANK_*`），且无增量索引重建（详见下方「已知限制」第 9 条）。
+> 语义向量与 rerank 需显式配置（`AF_EMBEDDING_*` / `AF_RERANK_*`），且无增量索引重建（详见 [known-limitations.md](known-limitations.md) 第 9 条）。
 >
 > 也就是说，**「检索」的画布能力与「智能检索」的用户预期之间存在差距**——它匹配的是字面/词组重合，
 > 而非语义相似。请勿把「功能矩阵里检索已实现」误读为「已具备向量语义检索能力」。
@@ -40,7 +40,7 @@ flowchart LR
 ```
 
 - **事件即唯一真相**：MySQL 的 execution/node_execution 只是 PG 事件流的查询投影（Projector 轮询 + 游标）。
-- **幂等与恢复**：稳定幂等键为 `(operationId, fingerprint)`，与 attempt 无关；`callId` 仅为 attempt 级诊断标识，不再用于去重。外部调用前先落 `SideEffectIntended`，结果以 PG 事件账本折叠；恢复按 `REUSE_RESULT / SAFE_REPLAY / QUERY_FIRST / HALT` 决策，`UNKNOWN` 不盲目重放。工具按 `IDEMPOTENT / KEY_BASED / QUERYABLE / NONE` 声明能力。provider 的短期结果缓存与 connector-service 的持久化幂等表（`(operation_id, fingerprint)` 唯一约束）都只是加速/去重路径，不是正确性唯一来源；`aggregate_version` 乐观并发兜底，Redis 租约只做冲突降级。副作用语义按能力谱系表述（见「已知限制」与 [副作用语义与恢复取舍](02-design/side-effect-semantics.md)），不笼统说 at-least-once 或恰好一次。
+- **幂等与恢复**：稳定幂等键为 `(operationId, fingerprint)`，与 attempt 无关；`callId` 仅为 attempt 级诊断标识，不再用于去重。外部调用前先落 `SideEffectIntended`，结果以 PG 事件账本折叠；恢复按 `REUSE_RESULT / SAFE_REPLAY / QUERY_FIRST / HALT` 决策，`UNKNOWN` 不盲目重放。工具按 `IDEMPOTENT / KEY_BASED / QUERYABLE / NONE` 声明能力。provider 的短期结果缓存与 connector-service 的持久化幂等表（`(operation_id, fingerprint)` 唯一约束）都只是加速/去重路径，不是正确性唯一来源；`aggregate_version` 乐观并发兜底，Redis 租约只做冲突降级。副作用语义按能力谱系表述（见 [known-limitations.md](known-limitations.md) 与 [副作用语义与恢复取舍](02-design/side-effect-semantics.md)），不笼统说 at-least-once 或恰好一次。
 - **预算硬停止**：发出 Command 前 Redis 预占并把 maxTokens 钳到剩余额度；结算时**超支追扣**、中文提示词按字符加权估算，避免账本被静默低估。并发分支与上游 usage 延迟下属于尽力钳制，不承诺数学意义上的恒定上界。
 
 ## 功能矩阵
@@ -50,7 +50,7 @@ flowchart LR
 | 能力 | 优先级 / 状态 |
 |---|---|
 | 工作流 CRUD / 草稿 / 版本冻结（不可变+checksum）/ 发布 / 回滚 | P0 |
-| 画布编辑器（Vue Flow，9 类节点、分支连线、DSL 双向、自动保存、校验内联） | P0 |
+| 画布编辑器（Vue Flow，13 类节点、点击添加 / 拖拽落位、分支连线与端点重接、撤销/重做、多选复制粘贴、小地图与视口裁剪、子画布下钻、DSL 双向、自动保存、可点击定位的校验问题列表） | P0 |
 | 执行引擎（拓扑调度、并行上限、重试、超时、取消、checkpoint） | P0 |
 | 事件溯源 + 崩溃恢复（execution_spec 自足 + 启动/周期扫描） | P0 提前实现 |
 | SSE 实时节点状态 + 事件追平 | P0 |
@@ -59,12 +59,16 @@ flowchart LR
 | 预算钳制 / 硬停止、PII 双层脱敏（pii-v2 双端同规则） | P0 |
 | 审计只追加（触发器 + 最小授权 + outbox/relay，不可达时降级直写） | P0 |
 | 真实模型调用（进程级 OpenAI 兼容端点 / 连接器注入凭据），密钥不落库不进日志 | P0 |
-| 单节点试跑：目标节点 + 全部上游真实跑一遍，不落执行记录，结构不支持时明确拒绝 | 已实现 |
+| 单节点试跑：目标节点 + 全部上游真实跑一遍，不落执行记录；循环 / 并行 / 审批 / 子图内 / 上游含这些结构的节点禁用入口并说明原因 | 已实现 |
+| 失败恢复：失败执行可「重试」（沿用相同版本 / 入参 / 策略）与「从失败的节点开始调试」（回画布定位节点并打开试跑） | 已实现 |
+| 账户与数据治理：账户设置导出我的数据 / 注销账号（二次确认、409 具体原因）；管理端租户月度限额编辑、外部调用记录处置（标记结果未知 / 删除）、知识库向量清理任务查看与重试、保留期归档手动触发 | 已实现 |
+| 实时连接保护：每用户 SSE 连接数上限（`AF_SSE_MAX_CONNECTIONS_PER_USER`，默认 5），超限停止自动重连并提示 | 已实现 |
+| 画布易用性：变量与上游输出引用选择器、连接器 / 子工作流下拉、MCP 清单与 Agent 工具结构化编辑、并行分支增删改、变量默认值与说明、节点使用说明、首次引导与示例模板、提示词疑似密钥警告、窄屏只读预览 | 已实现 |
 | 运行入参表单（按变量声明渲染控件，必填前置拦截）；工作流级默认模型 `defaults.llm` | 已实现 |
-| Webhook / 定时触发：令牌入口、HMAC 签名、幂等键、限流、审计（V010） | 已实现 |
+| Webhook / 定时触发：令牌入口（列表打码、完整令牌只在创建/轮换时返回）、HMAC 签名（新触发器默认要求签名）、幂等键、限流、审计（V010） | 已实现 |
 | 模型能力标注：推理型 / 长上下文 / 支持 JSON / 输出上限，推理型给 `maxTokens` 建议；进程端点与模型连接两条来源都带 | 已实现 |
 | 用量与成本中心：执行 / 试跑分列统计、月度额度利用率、按工作流 / 按天 / 按模型分解、额度条区分试跑份额、最近试跑明细（V011 / V013） | 已实现 |
-| 文档知识库：建库 / 导入 `.txt`·`.md` / 切片 / 本地 BM25 检索 / 租户隔离（V009） | 已实现 |
+| 文档知识库：建库 / 导入 `.txt`·`.md` / 上传解析 PDF·Office / 切片 / 本地 BM25 检索（可选 vector / hybrid + rerank）/ 租户隔离（V009） | 已实现 |
 | `retrieval` 节点：真实检索用户文档，`output.text` / `results` / `citations` 供下游引用 | 已实现 |
 | condition / loop / parallel / transform / subworkflow 节点（画布表单配置，子图有独立画布） | P1 |
 | 灰度发布、故障注入测试套件 | P1 |
@@ -76,19 +80,28 @@ flowchart LR
 | 评测集：数据集/用例、真实执行跑分、四种断言、轮询收口 | P3 |
 | A/B 对比：同数据集双版本、通过率→耗时→token 结论口径 | P3 |
 
-画布交互：单击选中节点或连线，`Delete` 删除（删节点会级联删掉它的进出连线），`Esc` 或点空白处取消选中，底部浮条会显示当前选中项并提供删除按钮。`start` 全局唯一：已有 start 时节点面板里的 start 置灰，避免建出第二个起点。
-
-快速编排：双击画布空白处或按 `空格` 唤起节点搜索，输入「审批」「并行」「循环」等中文名回车即落位；落位前若已选中节点，会自动补一条连线。「模板」提供三个经过本地校验的常用骨架（只替换草稿，不影响已发布版本）；「整理布局」按依赖层级折行排布，长链不再被缩成一条细线；`Ctrl+C` / `Ctrl+V` 复制粘贴选中节点（`start` 仍全局唯一）；`Shift` 拖拽框选、`Ctrl` 多选；落线前即时拦下自连、`end` 往外连、重复连线等非法操作。卡片只放高频字段，点「展开完整配置」进原抽屉；「DSL」仍是同一份数据的 JSON 视图。
+画布交互：
+- **添加节点**：左侧节点面板点击添加，或直接把节点拖到画布上的指定位置（新节点落在松开鼠标的位置）；也可双击画布空白处或按 `空格` 唤起节点搜索，输入「审批」「并行」「循环」等中文名回车落位，落位前若已选中节点会自动补一条连线。13 类节点由 `NODE_TYPE_METAS` 统一维护，`start` 全局唯一。
+- **选择与批量操作**：单击选中节点或连线；`Shift` 拖拽框选、`Ctrl` 多选；多选后可拖动整体移动、`Delete` 批量删除、`Ctrl+C` / `Ctrl+V` 复制粘贴多个节点及它们之间的连线（`start` 不会重复粘贴）。`Esc` 或点空白处取消选中；底部浮条显示当前选中项。
+- **撤销 / 重做**：`Ctrl+Z` 撤销、`Ctrl+Shift+Z`（或 `Ctrl+Y`）重做，工具栏也有「撤销 / 重做」按钮；覆盖节点与连线的增删改、节点位置移动、配置修改与变量修改，最多保留 50 步，连续输入和拖动合并为一步。
+- **连线**：从节点端口拖线；拖动已有连线的端点可改接到其他节点，仍遵守自连、`end` 出边、`start` 入边、重复连线与分支规则。从 `condition` / `human_gate` 拉出的连线必须先选择分支才能落线；选中已有分支连线可在浮条里修改分支名。
+- **导航与性能**：节点数 ≥ 5 时右下角显示缩略图，点击或拖动可移动视口；节点数 ≥ 32 时开启 Vue Flow 的视口裁剪（`onlyRenderVisibleElements`），只渲染可见区域内的节点。
+- **窄屏**：窗口宽度小于 900px 时画布自动切换为只读预览并禁用编辑/运行/发布按钮，避免桌面编辑器在小屏上错位；宽屏恢复编辑。
+- **配置辅助**：卡片只放高频字段，点「展开完整配置」进右侧抽屉。抽屉里每个节点类型有简短使用说明；提示词/表达式字段旁有「插入引用」选择器，可从 `vars.*` 与上游节点 `nodes.<key>.output.*` 中选取并插入（模板字段自动包 `{{ }}`，表达式字段插入裸引用）；tool / mcp / subworkflow 使用下拉选择连接器、MCP 资源/提示、工作流，MCP 资源与提示清单可从连接器实时拉取；Agent 节点可选模型来源并用结构化表单编辑工具列表（名称、说明、连接器、操作、幂等能力、parametersSchema）；并行节点提供分支增删改（新增分支自动生成合法最小子图），循环节点结构化编辑 item/index、轮次、collect 与循环体节点列表；JSON 编辑保留在「高级」折叠区。
+- **校验与提示**：顶部「N 处校验问题」可展开完整问题列表，点击任意一条会进入对应子图并选中节点或连线，节点卡片同时显示错误标记。运行前若存在阻塞问题（缺少分支出边、未配置模型等），运行弹窗会列出问题并阻止触发。提示词 / 系统提示词里检测到常见密钥前缀的高熵字符串时会警告并说明系统提示词不是保密位置（只提醒，不阻断保存）。
+- **首次引导**：新用户第一次进入空白画布时会看到三步引导，可直接打开经过本地校验的示例模板（「模板」里另有三个常用骨架，只替换草稿，不影响已发布版本）；工具栏「新手引导」可随时重新打开。
 
 分支连线：选中从 `condition` / `human_gate` 出发的连线，浮条里会多出 `branch` 输入框，下拉给的是该节点的 case 名（审批节点固定 `approved` / `rejected`），也可直接填。同一节点的分支名不允许重复；分支名不在 cases / elseBranch 里时，校验会提示该分支永远走不到。
 
-子图画布：选中 `loop` / `parallel` 节点，在配置抽屉里点「在画布中编辑」进入该节点的 `body` / 某个 `branches` 分支——画布顶部出现面包屑，点根节点可退回整图。子图内是同一个编辑器：拖节点、连边、选中即配；不能放 `start`（入口由上层节点决定），也不需要 `end`（出口由上层节点收口，与引擎一致）。整图则必须留一个 `end`，删掉最后一个会被拒绝并说明原因。子图里的配置仍写回同一份 DSL，退出/刷新都不丢；「高级」里的 JSON 与表单是同一份数据的两个视图。
+子图画布：选中 `loop` / `parallel` 节点，在配置抽屉里点「在画布中编辑」进入该节点的 `body` / 某个 `branches` 分支——画布顶部出现面包屑，点根节点可退回整图。子图内是同一个编辑器：拖节点、连边、选中即配；不能放 `start`（入口由上层节点决定），也不需要 `end`（出口由上层节点收口，与引擎一致）。整图则必须留一个 `end`，删掉最后一个会被拒绝并说明原因。子图里的配置仍写回同一份 DSL，退出/刷新都不丢；「高级」里的 JSON 与表单是同一份数据的两个视图。子图内的节点不支持单节点试跑，入口会禁用并说明原因。
 
 ## 界面
 
 画布编排（内置示例「客户工单分诊」：分诊 → 加急判定 → 并行取证 → 人工审批 → 循环润色 → 回复 → 归档回复 → 收口，另有一条驳回支路）：节点是带分类色标题栏的卡片，模型 / 表达式 / 分支 / 超时等高频参数直接写在卡片上，改完即时落进 DSL；端口按类别着色，连线是曲线。工具条提供「模板 / 搜索节点 / 整理布局 / 复制 / 粘贴 / DSL」，完整配置抽屉与 JSON 视图保留为高级模式。
 
 ![画布](images/canvas.png)
+
+> 截图说明：本文截图对应 2026-11-20 前后的界面版本；当前画布新增了首次引导、校验问题列表与错误标记、节点拖拽落位、撤销/重做、缩略图等 2026-12 第二轮修复内容，截图尚未重新采集，以文字说明与当前代码为准。
 
 模型不再是让人盲填 id 的裸文本框：点卡片上的「模型」会打开常见模型清单（混元 Hy4 / DeepSeek / 智谱 GLM / Kimi / 通义千问 / MiniMax / 豆包 / 硅基流动 / Step / OpenAI / 本地 Ollama），选一个即弹出端点、模型名与 API Key 的表单，「测试并连接」由服务端真实校验并通过后自动写回节点。清单里的「进程默认端点」走启动脚本注入的 `AF_LLM_*`；清单外的服务走「自定义 OpenAI 兼容端点」，原「连接器」页与完整配置抽屉全部保留。
 
@@ -148,20 +161,11 @@ WSL2：把第 3 步换成 `bash scripts/start-dev.sh`（先 `./scripts/stop-dev.
 
 1. **登录**：打开 `http://127.0.0.1:5174`，用 `admin@agentflow.dev` 和本次启动输出的口令（静态种子默认 `agentflow123`）登录，落在「工作流」列表。
 2. **打开画布**：点「示例：客户工单分诊」的名称，或该行的「画布」。右上角是「冻结版本 / 冻结并发布 / 运行」。「运行」按画布当前草稿生成版本快照执行，自建流程改完即可运行；只有要让正式版本对外生效时才需要「冻结并发布」。内置示例已发布 v4，模型与文档检索都走真实链路，两种方式结果一致。
-3. **运行**：点右上角「运行」，弹窗里的 `initialVariables` 是一份 JSON，**按声明类型填**（`urgent` 必须是 `true`/`false`，不能是 `"true"` 或空串）：
-
-   ```json
-   {
-     "ticket": "登录页验证码收不到，客户很急",
-     "urgent": true
-   }
-   ```
-
-   点「触发执行」，页面会自动跳到该次执行的详情页。
+3. **运行**：点右上角「运行」，弹窗会按变量声明渲染表单（文本 / 数字 / 布尔勾选 / object·array 的 JSON 编辑框，右上角可切回 JSON 原文）：`ticket` 填「登录页验证码收不到，客户很急」，`urgent` 勾选为 `true`。若画布存在阻塞校验问题（例如缺少分支出边、节点未配置模型），弹窗会列出问题并禁用「触发执行」，点击问题可直接定位。填好后点「触发执行」，页面会自动跳到该次执行的详情页。
 4. **审批**：流程跑到「加急审批」会停下，状态变 `SUSPENDED`。点顶部「审批」，上方输入框填审批意见（可选），在待办行点「通过」。审批人规则是表达式 `user.platformAdmin == true`，所以只有平台管理员（admin）能看到这条待办。
-5. **看结果**：回到「执行」列表点开那次执行，或点待办里的执行短号。刷新后状态为 `SUCCEEDED`；左栏节点树里能看到并行分支的 `gather#kb#kb_hit`、循环两轮的 `polish#0` / `polish#1`、被跳过的 `notify`。想看驳回支路：再运行一次，在审批中心点「驳回」。
+5. **看结果**：回到「执行」列表点开那次执行，或点待办里的执行短号。刷新后状态为 `SUCCEEDED`；左栏默认用执行图展示节点状态，切到「节点列表」能看到并行分支的 `gather#kb#kb_hit`、循环两轮的 `polish#0` / `polish#1`、被跳过的 `notify`。想看驳回支路：再运行一次，在审批中心点「驳回」。
 
-执行详情页分三栏：**左**是节点树（点任意一行选中），**中**是该节点的输入 / 输出原文，失败时还会就地给出错误码与原因，**右**是 token / steps / traceId / 错误码与最终产出。页面通过 SSE 实时刷新；未结束的执行右上角有「取消执行」。
+执行详情页分三栏：**左**是执行图（可切「节点列表」，点击节点选中），**中**是该节点的输入 / 输出原文，失败时还会就地给出错误码与原因，**右**是 token / steps / traceId / 错误码与最终产出。页面通过 SSE 实时刷新（断线自动退避重连并补发遗漏事件）；未结束的执行右上角有「取消执行」（只读成员不可见）。执行失败或超时时顶部出现恢复入口：「重试」会以事件流里保存的相同版本、入参（写入事件前已做 PII 脱敏）与策略重新触发一次执行；「从失败的节点开始调试」会回到画布定位该节点并打开试跑（不支持的节点会说明禁用原因）。
 
 常见卡点：
 
@@ -173,6 +177,12 @@ WSL2：把第 3 步换成 `bash scripts/start-dev.sh`（先 `./scripts/stop-dev.
 | 运行报 `LLM-NOT_CONFIGURED-001` | 引擎没有拿到 `AF_LLM_*`。在启动脚本之前注入 `AF_LLM_BASE_URL` / `AF_LLM_API_KEY` / `AF_LLM_MODEL`，或在「连接器」页建一条模型连接并在画布上点「模型」接入。 |
 | 触发执行 403 | 用的是 `viewer@agentflow.dev`，该角色不能触发；换 admin 或 editor。 |
 | 审批中心是空的 | 用 `editor@agentflow.dev` 登录看不到 admin 的待办；换 admin。 |
+| 首次启动没有账号 / 忘记口令 | `start-dev` 的演示口令在启动输出里（静态种子默认 `agentflow123`）；新用户由管理员或空间 OWNER/ADMIN 在「管理 → 邀请码」生成邀请码，在登录页「使用邀请码注册」。详见 README 的 FAQ。 |
+| 前后端不同源跨域失败 | 推荐同源部署（前端 nginx / Vite 反代 `/api`）；分域部署需配置 `AF_CORS_ALLOWED_ORIGINS` 为前端正式来源并开启凭据；网关 CORS 已允许 `X-Space-Id`、`If-Match`、`X-AF-Signature`、`X-AF-Timestamp`、`X-AF-Nonce`、`X-AF-Idempotency-Key` 等请求头。 |
+| Webhook 返回 401 / 签名校验失败 | 新触发器默认要求签名：带 `X-AF-Signature: sha256=HMAC_SHA256(secret, timestamp + "." + nonce + "." + rawBody)`、`X-AF-Timestamp`（±300 秒）与 `X-AF-Nonce`（8–128 位，600 秒内一次性），可带 `X-AF-Idempotency-Key`；列表与只读成员看不到完整令牌。 |
+| 「运行」按钮可用但弹窗里「触发执行」是灰的 | 画布存在阻塞校验问题或必填入参未填；按弹窗列出的问题点击定位修复后重试。 |
+| 试跑按钮是灰的 | 循环 / 并行 / 审批 / 子图内 / 上游含这些结构的节点不支持裁剪试跑，hover 可看原因；用「运行」跑完整流程。 |
+| 窄屏下画布不能编辑 | 宽度小于 900px 自动进入只读预览，宽屏恢复。 |
 
 ## 接入真实模型（OpenAI 兼容）
 
@@ -269,7 +279,8 @@ $env:AF_LANGFUSE_SECRET_KEY  = '<AgentFlow project 的 sk>'
 画布工具条「触发」进入该工作流的触发页（`/workflows/:id/triggers`）。触发跑的是**已发布版本**，与画布草稿无关；没发布就先「冻结并发布」，否则触发会以 409 结束。
 
 ```bash
-# Webhook：令牌即入口凭据；新触发器默认必须带签名（requireSignature=true）
+# Webhook：令牌即入口凭据；新触发器默认必须带签名（requireSignature=true），
+# 签名覆盖 timestamp + nonce + 原始请求体
 TS=$(date +%s)
 NONCE=$(openssl rand -hex 16)   # 一次性 nonce，8-128 位 [A-Za-z0-9._~-]
 BODY='{"question":"退款怎么申请"}'
@@ -286,11 +297,11 @@ curl -X POST 'http://127.0.0.1:8080/api/v1/hooks/<token>' \
 
 | 项 | 语义 |
 |---|---|
-| `token` | 24 字节 Base64URL，写在路径里；轮换后旧链接立即失效 |
+| `token` | 24 字节 Base64URL，写在路径里；完整令牌只在创建/轮换时返回一次，列表里是打码值，只读成员看不到完整入口地址；轮换后旧链接立即失效 |
 | 签名是否必填 | 新建触发器默认 `requireSignature=true`（必须带 `X-AF-Signature`；创建/更新时显式传 `requireSignature: false` 才放开）；V026 之前的存量触发器默认可选签名，通过 `PATCH /api/v1/triggers/{triggerId}` 传 `requireSignature: true` 启用 |
 | `X-AF-Signature` | `sha256=HMAC_SHA256(secret, timestamp + "." + nonce + "." + 原始请求体)`；`requireSignature=false` 时若仍携带签名也会完整校验、失败即拒；比较用常量时间；**不再接受旧的 `timestamp + "." + body` 两段规范串** |
-| `X-AF-Timestamp` | 秒级时间戳；带签名时必填，偏差超过 ±300 秒直接拒，且参与 HMAC——剥离时间戳必然验签失败（防重放） |
-| `X-AF-Nonce` | 带签名时必填；8–128 位 `[A-Za-z0-9._~-]`；验签通过后记入 Redis，窗口内重复使用直接拒（`nonce already used`）；Redis 不可用时 fail-closed |
+| `X-AF-Timestamp` | 秒级时间戳；**带签名时必填**，偏差超过 ±300 秒直接拒，且参与 HMAC——剥离时间戳必然验签失败（防重放） |
+| `X-AF-Nonce` | **带签名时必填**；8–128 位 `[A-Za-z0-9._~-]`；验签通过后写入 Redis 一次性记录（TTL 600 秒），窗口内重复使用直接拒（403 `nonce already used`）；无效签名不消耗 nonce；Redis 不可用时 fail-closed（`WF-STATE-001`） |
 | `X-AF-Idempotency-Key` | 同一 key 在同一触发器内重复投递只执行一次，第二次回 `idempotentReplay: true` |
 | 限流 | 每个触发入口 60 次/分钟（Redis 固定窗口），超限 `AGT-RATE_LIMIT-001` |
 | 停用 | 触发页关掉「启用」后入口返回 409，不再执行 |
@@ -447,12 +458,19 @@ git add docs/openapi/engine-api.json
 ```
 
 Java 侧新增或改动 Controller 后，起好全栈再刷四份 spec。`contract-drift` 的 `java-route-guard`
-先做秒级静态粗筛（不等起服务），`e2e` 再用运行时全量 spec 精查（见已知限制 5）：
+先做秒级静态粗筛（不等起服务），`e2e` 再用运行时全量 spec 精查（见 [known-limitations.md](known-limitations.md) 第 5 条）：
 
 ```powershell
 python scripts/dump-openapi-java.py
 git add docs/openapi/java-*.json
 ```
+
+## 生产部署与备份恢复（入口）
+
+- 生产编排：在 `ops/docker-compose.infra.yml` + `ops/docker-compose.app.yml` 之上叠加 `ops/docker-compose.prod.yml`；必填变量模板见 `ops/env/prod.env.example`，缺失即配置失败，应用镜像由 `AF_IMAGE_TAG` 固定，服务带资源上限、日志轮转与安全 Cookie。用法与更完整的说明见 [README 的生产部署、备份与恢复](../README.md#生产部署备份与恢复)。
+- 前端容器使用 `frontend/nginx.conf`：已加 CSP、`X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`、`Permissions-Policy` 等响应头；字体自托管在 `frontend/public/fonts/`（拉丁子集），中文回落系统字体，不请求外部字体服务。
+- 备份与恢复：仓库提供 MySQL / PostgreSQL 逻辑备份与恢复脚本、cron / systemd timer 计划任务示例，见 [`ops/backup/`](../ops/backup/) 与完整文档 [`docs/03-operations/backup-restore.md](03-operations/backup-restore.md)（备份范围、变量说明、恢复步骤与演练）；`AF_CRED_MASTER_KEY` 等部署密钥需随密钥管理系统单独备份，Redis 租约/预算/缓存可重建。备份文件需放入受控磁盘或对象存储并自行配置加密与异地保留（脚本不会上传外部存储）。
+- 监控、升级与数据保留：Prometheus / Alertmanager 最小部署、真实指标告警规则与覆盖边界见 [`ops/monitoring/README.md`](../ops/monitoring/README.md)（`docker compose -f ops/monitoring/docker-compose.monitoring.yml up -d`）；存量库升级与 Flyway checksum 核对见 [`docs/03-operations/upgrade.md`](03-operations/upgrade.md)；执行 / 节点索引归档与审计保留期见 [`docs/03-operations/retention.md`](03-operations/retention.md)（管理端「保留期」面板可手动触发并查看报告）。
 
 ## 安全
 
@@ -505,23 +523,21 @@ git add docs/openapi/java-*.json
 
 仓库内无任何真实密钥；以上默认值仅供本地开发。
 
-## 已知限制
+## 已知限制与设计边界
 
-1. 审计走 outbox：事件与业务写同库同事务落 `audit_outbox`，relay 按 5s×attempts（上限 60s）退避重投；`AF_MQ_ENABLED=false` 或 relay 连续失败达 `AF_AUDIT_DEGRADE_AFTER_ATTEMPTS`（默认 3）次时，出口切到 `direct:audit_event` 直写库，审计照样留痕。**不再无限重投到永远**：载荷反序列化失败直接进 `DEAD`（`payload-unreadable`，保留原始 `message_json`，不投递骨架），投递失败累计达 `AF_AUDIT_DEAD_AFTER_ATTEMPTS`（默认 24）次进 `DEAD`（`delivery-exhausted`）；`purgeSent()` 只清 `SENT`，`DEAD` 行不删。隔离区可列可重放：`GET /api/v1/admin/audit-outbox/dead` / `POST /api/v1/admin/audit-outbox/dead/{id}/replay`（平台 ADMIN）。水位（pending / retrying / dead / 最老积压秒数 / 当前出口）按 `AF_AUDIT_REPORT_INTERVAL_MS`（默认 5 分钟）定时记日志，`dead > 0` 或积压超 600s 升为 WARN。也就是说「放弃投递」从设计上换成了「停止自动重投、转人工介入」。只有在 MQ 与业务库同时不可达时才会丢，且以 `audit LOST` 记 ERROR。
-2. 预算预占的崩溃泄漏窗口由 checkpoint/恢复对账收敛（`BudgetLedger.reconcile`），并用**在途计数**堵住反向超发：checkpoint 时只要还有未结算的预占（`af:budget:{executionId}:inflight` > 0）就跳过对账，不拿只含已完成节点的 `state.token_used` 覆盖 Redis 键；`reserve` / `settle` 在同一事务里递增 / 回冲计数，重复 settle 不会把计数减成负数。崩溃恢复与租约丢失走 `reset_inflight=True`，清空在途计数后按事件流汇总额重建；`start_sweep()` 还会识别「预算键丢了但执行已发过 `COMMAND_ISSUED`」的情况，删掉租约让恢复扫描接管。这是按执行聚合的计数，不是逐 `callId` 的原子账本：同一执行内的并行节点共享一个计数，换来零额外存储与 Redis 全丢可重建。
-3. 沙箱做「域名白名单 + 解析期私网拦截」，未做 DNS 钉扎（rebinding 由生产 egress 代理兜底）。
-4. 引擎不再内置 MQ 消费端：原 `engine-api/app/messaging/` 用标准库自实现 RocketMQ remoting 协议拉取 `af-gate-decision`，虽避免了 librocketmq 平台依赖，但协议栈、重连、偏移与容器 broker 地址重写都是自维护风险。现已把裁决通道收敛为单一可靠路径：控制面 HTTP 回调（快路径）+ `gate_resolve_outbox` 按退避重投（引擎不可达时兜底），并移除 `af-gate-decision` 生产者与引擎内消费端。代价是失去「引擎主动从 broker 拉消息」的极端网络隔离场景；该场景若成为刚需，应改用 RocketMQ 5.x 官方 gRPC 客户端 + 独立 proxy 组件，而不是再手写协议。
-5. Java 侧 OpenAPI 由 springdoc 在运行时生成，四份基线（`docs/openapi/java-*.json`）由 `scripts/dump-openapi-java.py` 抓取入库，检查分两层：`contract-drift` 的 `java-route-guard` 不启动 Spring，直接从 Controller 源码抽出路由集合与基线双向比对（秒级，拦住「改了接口却没刷基线」）；`e2e` 复用已起好的全栈跑 `--check`，比对含请求/响应 schema 的完整 spec。`e2e` 的 `pull_request.paths` 同时列了根 pom 与子模块 pom，改 springdoc 版本或项目版本也会触发精查。生成物去掉 `servers`（那是按请求 Host 拼的部署地址，不是契约）并把 `info.version` 固定为项目版本，换端口或域名不会让基线漂移；改版本号则两边都要刷新，见 `CONTRIBUTING.md`。
-6. `human_gate` 的 `EXPRESSION` 审批人只认受限子集：属性 `user.id` / `user.role` / `user.rank` / `user.platformAdmin` / `space.id`，比较 `== != < <= > >=`、`in` / `not in`、`and` / `or` / `not`，字面量支持字符串、整数、布尔、null 与列表；**不支持函数调用与下标**。三处同文法——发布期在引擎侧以 `ast` 白名单静态校验、运行期由控制面逐候选求值、画布编辑时即时校验；表达式为空或非法一律 fail-closed（无人可批，记 ERROR）。子图（loop/parallel/subworkflow）内不允许 `human_gate`。
-7. 评测与 A/B 用轮询收口（默认 3s），不是事件驱动；用例数上限 50/次。
-8. `loop.body` 与 `parallel.branches` 是子图，画布上有独立子图画布：面包屑逐层进出，层内可增删连线，子图内不能放 `start`、也不要求 `end`（出口由上层节点收口）；JSON 编辑保留为「高级」入口，与表单实时双向同步。校验能定位到 `loop_1.body#body_end` 这样的层内 key。**最多 4 层**在画布下钻、前端即时校验、引擎发布校验三处共用同一口径：到第 5 层明确报错（`子图最多嵌套 4 层` / `subgraph nesting exceeds 4 levels`），而不是无限递归把发布请求拖死，也不是静默跳过校验；到达上限的那一层照常做引用与结构检查。子图内可用 `vars.<itemVar>` / `vars.<indexVar>`，无需声明；不允许出现 `human_gate`（挂起后无法原地续跑）。
-9. `retrieval` 检索为本地词法 BM25（中文单字 + 二元组），不是语义向量召回；向量（`AF_EMBEDDING_*`）与 rerank（`AF_RERANK_*`）为可选增强，无增量索引重建。文档内容默认不出服务端，知识库支持 PDF/Office 上传解析（PDFBox 3.x + POI 5.5.x）。单次检索扫描切片上限 **2000**（默认值；可通过 `AF_RETRIEVAL_INDEX_CAP` 调整），查询请求内同步嵌入的切片数上限 **32**（`AF_RETRIEVAL_INLINE_EMBED_LIMIT`，超出转后台预热任务，未就绪时节点以可重试的 `RETRIEVAL-INDEX-WARMING-001` 提示稍后重试），`topK` 上限 50，单文档上限 200000 字符 / 500 切片；超出导入会在请求期被拒绝，不会静默截断。
-10. 默认模型用 `deepseek-flash`（以控制台 `/models` 清单为准）。DeepSeek 的 `deepseek-flash` / `deepseek-v4-pro` 是推理模型，`max_tokens` 同时约束思维链与正文；给到 1024 时思维链可能吃光预算、正文为空。引擎与前端现在按同一口径从模型名推断推理型（只认 `deepseek` + `flash` / `v4` 这类组合，不会把别家的 `v4` 或 `gpt-4o-mini` 误标），LLM 节点对推理型且 `maxTokens < 4096` 的情况把下发值抬到 4096，预算预占也按抬升后的量算；DSL 不改写，`COMMAND_ISSUED` 事件与 `input_snapshot` 留 `reasoningAdjusted` / `configuredMaxTokens` 便于对账。这只能缓解、不能根治：思维链与正文共用一个上限是上游行为，真超出时节点仍以 `LLM-RESPONSE-001` 失败，不会退回示例文本。
-11. 定时触发由 workflow-service 内的调度器扫表（默认 30s 一轮，`agentflow.trigger.poll-interval-ms` 可调），多副本靠「扫描租约 + claim（键精确到秒）+ 幂等键 `sched-{triggerId}-{档位}`」三层收口，同一档只会有一条执行；租约是尽力而为的优化（Redis 故障时每个副本都会扫），正确性由幂等键保证。cron 支持 5 段（分钟）与 6 段（含秒）：秒位非 0 即秒级触发，幂等键与 claim 都精确到秒，同一分钟内的多个秒档位不会被吞掉；准点精度仍受扫描间隔约束——落在同一次扫描间隔内的多个秒档位会被一次性补回，而不是毫秒级实时，需要更密准点时把扫描间隔调小。停机恢复的补跑策略由 `misfirePolicy` 决定（默认只补最近一档 / 补齐最近 20 档 / 完全跳过），窗口一律 24 小时，所以是「有界补偿」而不是 exactly-once 的追赶：`CATCH_UP_ALL` 也会丢弃 20 档以外的部分，`SKIP` 之后的档位不会追溯。并发上限可以按工作流配（`max_concurrent`，0 = 不限，上界 64），补跑逐档检查余量、跑满就停并把剩下的档位留到下一轮；但它是**保护性软限**：判定是「数在跑的执行再插入」，多入口并发时有 1~2 条的竞态窗口，目标是把一次补跑的洪峰削平，不是精确的配额系统。推迟到下一轮扫描（同一轮内的重试会被 claim 挡住）。`SUSPENDED`（等人工审批）不占名额。Webhook 限流是 Redis 固定窗口 60 次/分钟：跨副本共享计数，但窗口边界处可能瞬时放行到 2 倍，需要严格令牌桶时再换滑动窗口。
-12. 试跑不落执行记录（不进执行列表、不产生版本、不进评测），但**消耗计入成本中心**：明细写 `preview_usage`、token 与节点数累加进 `budget_ledger`，所以在「用量」页与月度额度里都算得出来。它跑的是真实副作用（模型调用会真的计费），只是没有 `workflow_execution` 行，因此执行列表里看不到这次调用。上游含 `loop` / `parallel` / `human_gate` 的节点不给试跑。
-13. 模型能力标签不是权威数据：上游 `/models` 给出字段才标得更准，只回 id 时按模型名推断并显式标「推断」。标签只影响界面提示与 `maxTokens` 建议，不改变实际下发的请求。
-14. 用量按模型分解依赖 `node_execution.model`（V013），它只在「节点输出里带 `model`」时才有值：LLM 节点有（记的是 provider 回落后的真实模型名），非 LLM 节点、输出超过 256KB 被溢出成引用的节点、以及 V013 之前的历史执行都没有。这些行归到「未标注」一列，不按工作流默认模型猜——猜了就等于把「不知道」写成「知道」。管理端「交叉表」（行 = 租户、列 = 模型）能直接回答「A 租户在 deepseek 上花了多少」：执行与试跑两来源在服务层合并，空格子是「—」而不是 0；已删除租户的历史消耗仍会列出（名字回落到 id），丢掉一行等于账对不上。它仍是**账期汇总**，不落到「哪个工作流的哪次执行」——那种明细回租户自己的用量页逐条看。
-15. 执行看护只能区分「引擎明确不认识」与「引擎连不上」两种失败（引擎的 404 与网络故障），无法判断「引擎还活着但这一条卡在队列里」。因此它只在**过了 deadline + 宽限**之后才动手，且收口一律给 `TIMED_OUT` / `EXEC-DISPATCH-LOST`——不猜测具体卡在哪一步。两种失败的处置不同：404 立即收口；连不上要连续 `AF_REAP_UNREACHABLE_CONFIRMATIONS`（默认 3）轮都探不到才收口，中途任一轮探测成功就清零重数，且只要引擎仍持有 `af:lease:{executionId}` 就继续暂缓——避免把「网络抖一下」当成执行已死，也避免引擎与 MySQL 同时抖动时把还在跑的执行提前收口。收口本身仍是「宁可错杀一条超期执行，也不要无限挂着」的有意取舍，代价是那条执行的结果被丢掉（事件仍在引擎侧，可用于人工对账）。
+完整的能力边界与有意取舍以 [known-limitations.md](known-limitations.md) 为准（单一来源，避免两处维护出现矛盾）。
+
+与前端和本轮修复直接相关的边界：
+
+- 画布编辑器面向桌面端：宽度小于 900px 时为只读预览，不支持移动端编辑；并发编辑采用草稿 If-Match 冲突提示（重新加载或另存为新工作流），不做实时协同编辑。
+- 工作流复制、导入导出、分享仍不提供；「另存为新工作流」只在草稿冲突时作为保留本地改动的入口出现。
+- 画布校验是客户端即时预校验，最终仍以服务端 / 引擎校验为准；`validateDslLocal` 与后端共享主要规则（环、引用、分支完整性、子图深度），但不替代发布校验。
+- 提示词疑似密钥检测是启发式提醒（常见密钥前缀 + 高熵），不阻断保存也不保证覆盖所有密钥格式；系统提示词与提示模板会随 DSL、版本快照与事件保存，不是保密位置，请把密钥放在模型连接或环境变量。
+- 失败执行的「重试」依赖 `ExecutionCreated` 事件里的入参快照：事件写入前已对 PII 做过脱敏，因此重试使用脱敏后的值；没有保存入参的旧执行会提示无法重试，需回到画布重新运行。若需要严格复用原始入参，需要后端新增专门的 retry 接口或保存加密入参。
+- 单节点试跑只支持根层且目标与上游均不含 loop / parallel / human_gate 的节点；其他情况按钮禁用并提示原因。
+- 触发器签名：新触发器默认要求签名；第一轮修复之前创建的旧触发器保持原设置。只读成员看不到完整触发令牌与地址。
+- 跨域直连部署时需配置 `AF_CORS_ALLOWED_ORIGINS`；网关 CORS 已允许 `X-Space-Id`、`If-Match` 与 Webhook 签名头，但仍推荐使用前端 nginx / Vite 同源反代以避免 Cookie SameSite 问题。
+- 文档截图拍摄于较早版本，尚未重新采集（见「界面」一节的说明）。
 
 ## 目录
 

@@ -609,3 +609,84 @@ export interface UsageSummary {
   daily: UsageDaily[]
   recentPreviews: UsageRecentPreview[]
 }
+
+/** 账号数据导出（GET /auth/account/export）。结构随服务端演进，字段按块保留。 */
+export interface AccountExportData {
+  exportedAt?: string
+  account?: Record<string, unknown>
+  memberships?: unknown[]
+  workflows?: unknown[]
+  workflowVersions?: unknown[]
+  executions?: unknown[]
+  triggers?: unknown[]
+  knowledgeBases?: unknown[]
+  knowledgeDocuments?: unknown[]
+  evalDatasets?: unknown[]
+  evalRuns?: unknown[]
+  previewUsage?: unknown[]
+  auditEvents?: unknown[]
+  [key: string]: unknown
+}
+
+export interface DeleteAccountResult {
+  deleted: boolean
+  transferredTo?: Record<string, string>
+  resourcesTransferred?: number
+}
+
+export interface TenantLimitUpdateResult {
+  tenantId: string
+  callLimit: number
+  tokenLimit: number
+  period: string
+  callsUsed?: number
+  tokensUsed?: number
+  limitCalls?: number
+  limitTokens?: number
+}
+
+export type SideEffectStatus = 'IN_PROGRESS' | 'COMPLETED' | 'UNKNOWN'
+
+/** 外部调用（连接器副作用）记录：管理端可查询并处置。 */
+export interface SideEffectRecord {
+  idempotencyKey: string
+  tenantId: string
+  connectorId: string
+  operation: string
+  status: SideEffectStatus | string
+  errorCode?: string | null
+  createdAt?: string | null
+  updatedAt?: string | null
+  leaseExpiresAt?: string | null
+}
+
+/** 知识库向量清理任务（V034 outbox）。 */
+export interface KnowledgeCleanupTask {
+  id: string
+  tenantId: string
+  kbId: string
+  documentId?: string | null
+  reason: string
+  status: 'PENDING' | 'DONE' | 'FAILED' | string
+  attempts: number
+  nextAttemptAt?: string | null
+  lastError?: string | null
+  createdAt?: string | null
+}
+
+/** 手动触发一轮保留期归档/清理的返回报告。 */
+export interface RetentionRunReport {
+  enabled?: boolean
+  executionDays?: number
+  auditDays?: number
+  eventDays?: number
+  nodeIoDays?: number
+  eventsHandledByEngine?: boolean
+  nodesArchived?: number
+  executionsArchived?: number
+  nodesDeleted?: number
+  executionsDeleted?: number
+  auditDeleted?: number
+  [key: string]: unknown
+}
+

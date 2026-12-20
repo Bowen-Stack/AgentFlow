@@ -298,6 +298,14 @@ onMounted(load)
     </div>
 
     <div
+      v-if="!canManage"
+      class="af-panel"
+      style="margin-bottom: 12px; padding: 8px 12px; border-color: var(--af-accent-border)"
+    >
+      连接器的新建、授权、启停与删除需要空间管理员（ADMIN / OWNER）权限；当前账号只能查看列表。
+    </div>
+
+    <div
       v-if="canManage"
       class="af-panel"
       style="margin-bottom: 12px; padding: 12px"

@@ -85,6 +85,29 @@ export function flowToDsl(
   }
 }
 
+/** 新建并行分支时使用的合法最小骨架（transform → end，至少 2 个节点）。 */
+export function defaultParallelBranch(name: string): {
+  nodes: DslNode[]
+  edges: DslEdge[]
+} {
+  const safe = name.replace(/[^A-Za-z0-9_]/g, '_') || 'branch'
+  return {
+    nodes: [
+      {
+        key: `${safe}_step`,
+        type: 'transform',
+        config: { mappings: [{ target: `vars.${safe}_value`, template: name }] },
+      },
+      {
+        key: `${safe}_end`,
+        type: 'end',
+        config: { resultMapping: { value: `{{ vars.${safe}_value }}` } },
+      },
+    ],
+    edges: [{ from: `${safe}_step`, to: `${safe}_end` }],
+  }
+}
+
 export function edgeId(e: { from: string; to: string; branch?: string }): string {
   return `${e.from}->${e.to}${e.branch ? `#${e.branch}` : ''}`
 }

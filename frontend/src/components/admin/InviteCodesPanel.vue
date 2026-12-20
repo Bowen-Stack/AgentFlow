@@ -61,7 +61,7 @@ onMounted(() => {
 })
 
 function localError(text: string): void {
-  error.value = { text, hint: null, detail: null, code: null, traceId: null }
+  error.value = { text, hint: null, detail: null, code: null, traceId: null, fields: [] }
 }
 
 async function create(): Promise<void> {

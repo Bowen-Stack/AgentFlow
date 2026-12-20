@@ -173,6 +173,7 @@ async function run<T>(action: () => Promise<T>, message: string): Promise<T | nu
       detail: null,
       code: null,
       traceId: null,
+      fields: [],
     }
     return null
   }
@@ -639,6 +640,7 @@ onUnmounted(() => {
         <button
           class="af-btn af-btn--sm"
           :disabled="busy || !canManage || !concurrencyDirty"
+          :title="!canManage ? '只读成员不能管理触发器：需要编辑（EDITOR）或更高权限' : undefined"
           @click="saveConcurrency"
         >
           保存上限
@@ -657,6 +659,7 @@ onUnmounted(() => {
           v-if="!schedule"
           class="af-btn af-btn--sm af-btn--primary"
           :disabled="busy || !canManage"
+          :title="!canManage ? '只读成员不能管理触发器：需要编辑（EDITOR）或更高权限' : undefined"
           @click="createSchedule"
         >
           创建定时触发
@@ -665,6 +668,7 @@ onUnmounted(() => {
           <button
             class="af-btn af-btn--sm af-btn--primary"
             :disabled="busy || !canManage"
+            :title="!canManage ? '只读成员不能管理触发器：需要编辑（EDITOR）或更高权限' : undefined"
             @click="saveSchedule"
           >
             保存

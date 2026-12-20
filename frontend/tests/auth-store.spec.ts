@@ -200,3 +200,21 @@ describe('auth store', () => {
     expect(store.isAdmin).toBe(true)
   })
 })
+
+describe('账号注销后的本地会话', () => {
+  it('markAccountDeleted 清空会话、标记已登出并阻止自动续期', async () => {
+    const store = useAuthStore()
+    store.accessToken = 'tok'
+    store.currentSpaceId = 's1'
+    store.user = me('EDITOR') as never
+    store.markAccountDeleted()
+    expect(store.accessToken).toBeNull()
+    expect(store.user).toBeNull()
+    expect(store.currentSpaceId).toBeNull()
+    expect(store.isAuthenticated).toBe(false)
+    expect(store.signedOut).toBe(true)
+    expect(store.restored).toBe(true)
+    expect(await store.refreshSession()).toBe(false)
+    expect(authApi.refresh).not.toHaveBeenCalled()
+  })
+})

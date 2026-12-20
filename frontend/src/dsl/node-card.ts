@@ -242,3 +242,20 @@ export const NODE_TYPE_LABELS: Record<NodeType, string> = {
   end: '收口',
   retrieval: '检索',
 }
+
+/** 配置面板里的简短使用说明（每个节点类型一条）。 */
+export const NODE_HELP: Record<NodeType, string> = {
+  start: '工作流入口：校验并合并初始变量，入参在底部「变量」面板声明，运行时填写。',
+  llm: '单次模型调用：提示词里用 {{ vars.x }} 引用变量、{{ nodes.up.output.text }} 引用上游输出；模型来源可选进程默认或已建连接。',
+  tool: '调用 HTTP 或 MCP 连接器暴露的工具：先选连接器，再填操作名（HTTP）或工具名（MCP），参数用映射逐项对应。',
+  mcp: '读取 MCP 服务的资源（uri）或提示模板（promptName）；资源与提示名可从连接器清单下拉选择。',
+  agent: '模型自主选择工具的多步循环：配置模型来源、用户输入模板与工具列表，步数受「最大步数」约束。',
+  retrieval: '从勾选的知识库检索真实文档片段：命中原文写入 output.text，下游可用 nodes.<key>.output.text 引用。',
+  condition: '按 when 表达式选择分支：每个 case 与 elseBranch 都必须有一条带对应分支标签的出边。',
+  transform: '把模板渲染结果写回 vars.*：target 是变量定义，不必先在变量面板声明。',
+  subworkflow: '调用另一个已发布工作流：选择目标工作流与版本策略，输入输出通过映射传递。',
+  loop: '遍历数组并重复执行 body 子图：itemsExpression 给出数组，子图内可直接用 itemVar / indexVar。',
+  parallel: '多条分支并发执行后汇合：每个分支是一张独立子图，至少需要两个分支。',
+  human_gate: '人工审批闸门：挂起执行等待指定审批人通过或驳回，两条出边固定为 approved / rejected。',
+  end: '收口节点：用结果映射把变量或节点输出组装成工作流最终结果。',
+}

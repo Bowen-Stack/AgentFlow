@@ -19,6 +19,8 @@ export interface DescribedError {
   /** 内部错误码，仅用于排查展示 */
   code: string | null
   traceId: string | null
+  /** 后端返回的字段级校验错误（field 可能是节点 key / 字段路径 / "-"）。 */
+  fields: { field: string; message: string }[]
 }
 
 const MESSAGES: Record<string, { text: string; hint?: string }> = {
@@ -144,13 +146,34 @@ function serverDetail(error: ApiError, text: string): string | null {
 }
 
 /** 把任意异常归一为可直接展示的文案。 */
+/** 把字段级错误格式化为「字段: 说明」，没有字段名（"-"）时只保留说明。 */
+export function fieldErrorLines(errors: readonly { field?: string; message: string }[]): string[] {
+  return errors.map((f) =>
+    f.field && f.field !== '-' ? `${f.field}: ${f.message}` : f.message,
+  )
+}
+
 export function describeError(error: unknown): DescribedError {
   if (error instanceof ApiError) {
     if (error.status === 0) {
-      return { text: '网络不可达', hint: '请检查网络连接后重试', detail: null, code: null, traceId: null }
+      return {
+        text: '网络不可达',
+        hint: '请检查网络连接后重试',
+        detail: null,
+        code: null,
+        traceId: null,
+        fields: [],
+      }
     }
     const { text, hint } = lookup(error.code)
     const traceId = error.traceId ?? null
+    const fields = error.fieldErrors.map((f) => ({ field: f.field, message: f.message }))
+    const fieldText = fieldErrorLines(fields).join('；')
+    const mergeDetail = (base: string | null): string | null => {
+      if (!fieldText) return base
+      if (!base) return fieldText
+      return base.includes(fieldText) ? base : `${base}；${fieldText}`
+    }
     // 后端未给业务码时（ApiError 兜底为 HTTP-xxx），按状态码给出更贴近场景的说明
     if (text === '操作未成功') {
       const byStatus = STATUS_FALLBACK[error.status]
@@ -158,24 +181,34 @@ export function describeError(error: unknown): DescribedError {
         return {
           text: byStatus,
           hint: null,
-          detail: serverDetail(error, byStatus),
+          detail: mergeDetail(serverDetail(error, byStatus)),
           code: error.code,
           traceId,
+          fields,
         }
       }
     }
-    return { text, hint, detail: serverDetail(error, text), code: error.code, traceId }
+    return { text, hint, detail: mergeDetail(serverDetail(error, text)), code: error.code, traceId, fields }
   }
   if (error instanceof Error && error.message === 'Network Error') {
-    return { text: '网络不可达', hint: '请检查网络连接后重试', detail: null, code: null, traceId: null }
+    return {
+      text: '网络不可达',
+      hint: '请检查网络连接后重试',
+      detail: null,
+      code: null,
+      traceId: null,
+      fields: [],
+    }
   }
-  return { text: '操作未成功', hint: '请稍后重试', detail: null, code: null, traceId: null }
+  return { text: '操作未成功', hint: '请稍后重试', detail: null, code: null, traceId: null, fields: [] }
 }
 
 /** 仅取一句话说明（适合放在提示条、toast 里）。 */
 export function errorText(error: unknown): string {
   const d = describeError(error)
-  return d.hint ? `${d.text}，${d.hint}` : d.text
+  const base = d.hint ? `${d.text}，${d.hint}` : d.text
+  if (!d.fields.length) return base
+  return `${base}：${fieldErrorLines(d.fields).join('；')}`
 }
 
 /** 排查用的次要信息：内部码 + traceId，没有则返回空串。 */
