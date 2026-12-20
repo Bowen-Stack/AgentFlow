@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { connectorApi, workflowApi } from '@/api'
 import { approverExpressionError } from '@/dsl/approver-expr'
 import { mergeFacts } from '@/dsl/model-capabilities'
 import {
@@ -15,35 +16,70 @@ import {
   TIMEOUT_ACTIONS,
   TIMEOUT_ACTION_LABELS,
 } from '@/dsl/contract-enums'
+import { defaultParallelBranch } from '@/dsl/flow-convert'
+import { probeErrorMessage } from '@/dsl/model-connection'
+import { NODE_HELP, NODE_TYPE_LABELS } from '@/dsl/node-card'
+import { previewBlockReason as computePreviewBlockReason } from '@/dsl/preview'
+import { scanNodeSecrets } from '@/dsl/secret-scan'
 import type { SubgraphRef } from '@/dsl/subgraph'
-import type { DslNode } from '@/dsl/types'
-import type { ModelFactsDto, ProbeModelItem } from '@/types/api'
+import type { DslNode, VariableSpec } from '@/dsl/types'
+import type {
+  ConnectorDto,
+  McpPromptItem,
+  McpResourceItem,
+  McpToolItem,
+  ModelFactsDto,
+  ProbeModelItem,
+} from '@/types/api'
 import ModelFactsChips from './ModelFactsChips.vue'
+import RefPicker from './RefPicker.vue'
 
 defineOptions({ name: 'ConfigDrawer' })
 
-const props = defineProps<{
-  node: DslNode | null
-  issues: { nodeKey?: string; field?: string; message: string }[]
-  /** 模型清单的加载态；loaded=false 表示画布仍在拉取。 */
-  modelCatalog?: {
-    loaded: boolean
-    configured: boolean
-    error: string | null
-    models: string[]
-    items?: ModelFactsDto[]
-  } | null
-  /** 已启用且属于本空间的模型连接；选中后模型从该连接的清单里挑。 */
-  llmConnections?: {
-    id: string
-    name: string
-    models: string[]
-    modelItems?: ProbeModelItem[]
-    defaultModel: string
-  }[]
-  /** 本空间的知识库，供 retrieval 节点勾选文档集。 */
-  knowledgeBases?: { id: string; name: string; documentCount: number }[]
-}>()
+const props = withDefaults(
+  defineProps<{
+    node: DslNode | null
+    issues: { nodeKey?: string; field?: string; message: string }[]
+    /** 模型清单的加载态；loaded=false 表示画布仍在拉取。 */
+    modelCatalog?: {
+      loaded: boolean
+      configured: boolean
+      error: string | null
+      models: string[]
+      items?: ModelFactsDto[]
+    } | null
+    /** 已启用且属于本空间的模型连接；选中后模型从该连接的清单里挑。 */
+    llmConnections?: {
+      id: string
+      name: string
+      models: string[]
+      modelItems?: ProbeModelItem[]
+      defaultModel: string
+    }[]
+    /** 本空间的知识库，供 retrieval 节点勾选文档集。 */
+    knowledgeBases?: { id: string; name: string; documentCount: number }[]
+    /** 工作流变量，供引用选择器列出 vars.*。 */
+    variables?: Record<string, VariableSpec>
+    /** 当前节点的上游节点（可引用 nodes.*.output）。 */
+    upstreamNodes?: { key: string; type: string; label?: string }[]
+    /** 当前空间全部启用的连接器。 */
+    connectors?: ConnectorDto[]
+    /** 可被 subworkflow 调用的工作流列表。 */
+    workflowOptions?: { id: string; name: string }[]
+    /** 画布计算好的试跑禁用原因；可试跑时为空串 / null。 */
+    previewBlockReason?: string | null
+  }>(),
+  {
+    modelCatalog: null,
+    llmConnections: () => [],
+    knowledgeBases: () => [],
+    variables: () => ({}),
+    upstreamNodes: () => [],
+    connectors: () => [],
+    workflowOptions: () => [],
+    previewBlockReason: undefined,
+  },
+)
 
 const emit = defineEmits<{
   update: [node: DslNode]
@@ -56,12 +92,23 @@ const emit = defineEmits<{
   preview: []
 }>()
 
-/** 循环 / 并行 / 审批裁剪不出可试跑的小图，入口在这里也不给。 */
-const canPreview = computed(
-  () =>
-    !!props.node
-    && !['start', 'end', 'loop', 'parallel', 'human_gate'].includes(props.node.type),
+/** 不支持的节点禁用试跑入口并说明原因（由画布按上游结构补充）。 */
+const previewBlocked = computed<string | null>(() => {
+  if (props.previewBlockReason !== undefined && props.previewBlockReason !== null) {
+    return props.previewBlockReason || null
+  }
+  return props.node ? computePreviewBlockReason({ nodeType: props.node.type }) : null
+})
+
+const nodeHelp = computed(() =>
+  props.node ? (NODE_HELP[props.node.type] ?? '') : '',
 )
+
+/** 提示词里出现疑似密钥时给出提醒；系统提示词不是保密位置。 */
+const secretFindings = computed(() => {
+  const cfg = (props.node?.config ?? {}) as Record<string, unknown>
+  return props.node ? scanNodeSecrets(cfg) : []
+})
 
 /**
  * 只显示与当前节点相关的问题。
@@ -156,26 +203,419 @@ function setCfg(key: string, value: unknown): void {
   emit('update', { ...props.node, config: { ...props.node.config, [key]: value } })
 }
 
-/** agent.tools 是结构化数组，用 JSON 文本编辑；解析失败只提示、不覆盖原值。 */
-const toolsJsonError = ref('')
-function setToolsJson(raw: string): void {
+/** 一次修改多个字段：合成一次 update，避免连续 setCfg 都基于旧的 props.node.config 互相覆盖。 */
+function patchCfg(patch: Record<string, unknown>): void {
+  if (!props.node) return
+  emit('update', { ...props.node, config: { ...props.node.config, ...patch } })
+}
+
+/** 在已有文本末尾插入引用；非空时用一个空格隔开。 */
+function appendRef(current: unknown, text: string): string {
+  const cur = typeof current === 'string' ? current : ''
+  if (!cur.trim()) return text
+  return /\s$/.test(cur) ? `${cur}${text}` : `${cur} ${text}`
+}
+
+function insertCfgRef(key: string, text: string): void {
+  setCfg(key, appendRef(cfg(key, ''), text))
+}
+
+function insertMappingRef(key: string, index: number, text: string): void {
+  setMappingEntry(key, index, 'v', appendRef(mappingEntries(key)[index]?.[1] ?? '', text))
+}
+
+function insertTransformRef(index: number, text: string): void {
+  setMapping(index, 'template', appendRef(mappings.value[index]?.template ?? '', text))
+}
+
+function insertCaseRef(index: number, text: string): void {
+  setCase(index, 'when', appendRef(cases.value[index]?.when ?? '', text))
+}
+
+// ---------- 连接器下拉与 MCP 清单 ----------
+const enabledConnectors = computed(() => props.connectors.filter((c) => c.enabled !== false))
+const toolConnectors = computed(() =>
+  enabledConnectors.value.filter((c) => c.type === 'HTTP' || c.type === 'MCP'),
+)
+const mcpConnectors = computed(() =>
+  enabledConnectors.value.filter((c) => c.type === 'MCP'),
+)
+
+function connectorById(id: string): ConnectorDto | null {
+  return enabledConnectors.value.find((c) => c.id === id)
+    ?? props.connectors.find((c) => c.id === id)
+    ?? null
+}
+
+const currentConnector = computed(() => connectorById(cfg<string>('connectorId', '')))
+
+/** HTTP 连接器在 config.operations 中声明的操作名。 */
+function operationNames(connector: ConnectorDto | null): string[] {
+  const ops = (connector?.config as Record<string, unknown> | undefined)?.operations
+  if (!ops || typeof ops !== 'object' || Array.isArray(ops)) return []
+  return Object.keys(ops as Record<string, unknown>)
+}
+
+interface McpManifest {
+  loading: boolean
+  error: string | null
+  tools: McpToolItem[]
+  resources: McpResourceItem[]
+  prompts: McpPromptItem[]
+}
+
+const mcpManifests = ref<Record<string, McpManifest>>({})
+
+function manifestOf(id: string): McpManifest {
+  return (
+    mcpManifests.value[id] ?? {
+      loading: false,
+      error: null,
+      tools: [],
+      resources: [],
+      prompts: [],
+    }
+  )
+}
+
+/** 拉取 MCP 连接的工具 / 资源 / 提示清单（数据来自已有的探测接口）。 */
+async function loadMcpManifest(
+  id: string,
+  kinds: { tools?: boolean; resources?: boolean; prompts?: boolean } = { tools: true, resources: true, prompts: true },
+): Promise<void> {
+  if (!id) return
+  const previous = manifestOf(id)
+  mcpManifests.value = { ...mcpManifests.value, [id]: { ...previous, loading: true, error: null } }
+  const failures: string[] = []
+  let tools = previous.tools
+  let resources = previous.resources
+  let prompts = previous.prompts
   try {
-    const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) {
-      toolsJsonError.value = 'tools 必须是 JSON 数组'
+    if (kinds.tools) {
+      const res = await connectorApi.probeMcpTools(id)
+      if (res.ok) tools = res.tools
+      else failures.push(`工具：${probeErrorMessage(res.errorCode)}`)
+    }
+    if (kinds.resources) {
+      const res = await connectorApi.probeMcpResources(id)
+      if (res.ok) resources = res.resources
+      else failures.push(`资源：${probeErrorMessage(res.errorCode)}`)
+    }
+    if (kinds.prompts) {
+      const res = await connectorApi.probeMcpPrompts(id)
+      if (res.ok) prompts = res.prompts
+      else failures.push(`提示：${probeErrorMessage(res.errorCode)}`)
+    }
+    mcpManifests.value = {
+      ...mcpManifests.value,
+      [id]: {
+        loading: false,
+        error: failures.length ? failures.join('；') : null,
+        tools,
+        resources,
+        prompts,
+      },
+    }
+  } catch (e) {
+    mcpManifests.value = {
+      ...mcpManifests.value,
+      [id]: {
+        ...previous,
+        loading: false,
+        error: e instanceof Error ? e.message : '拉取清单失败',
+      },
+    }
+  }
+}
+
+function setToolConnector(id: string): void {
+  patchCfg({ connectorId: id, operation: '' })
+}
+
+const toolOperationOptions = computed<string[]>(() => {
+  const connector = currentConnector.value
+  if (!connector) return []
+  if (connector.type === 'MCP') {
+    return manifestOf(connector.id).tools.map((t) => t.name)
+  }
+  return operationNames(connector)
+})
+
+const mcpManifest = computed(() => {
+  const connector = currentConnector.value
+  if (!connector || connector.type !== 'MCP') return null
+  return manifestOf(connector.id)
+})
+
+const mcpResourceOptions = computed(() => mcpManifest.value?.resources ?? [])
+const mcpPromptOptions = computed(() => mcpManifest.value?.prompts ?? [])
+
+const selectedMcpResource = computed(() => {
+  const uri = cfg<string>('uri', '')
+  return mcpResourceOptions.value.find((r) => r.uri === uri) ?? null
+})
+
+const selectedMcpPrompt = computed(() => {
+  const name = cfg<string>('promptName', '')
+  return mcpPromptOptions.value.find((p) => p.name === name) ?? null
+})
+
+const manifestPromptArgs = computed(() => selectedMcpPrompt.value?.arguments ?? [])
+
+function setMappingValue(key: string, name: string, value: string): void {
+  setCfg(key, { ...cfg<Record<string, string>>(key, {}), [name]: value })
+}
+
+function setManifestArg(name: string, value: string): void {
+  setMappingValue('argumentsMapping', name, value)
+}
+
+function manifestArgValue(name: string): string {
+  const raw = cfg<Record<string, string>>('argumentsMapping', {})
+  return raw?.[name] ?? ''
+}
+
+function insertManifestArgRef(name: string, text: string): void {
+  setManifestArg(name, appendRef(manifestArgValue(name), text))
+}
+
+const extraMcpArgs = computed(() => {
+  const declared = new Set(manifestPromptArgs.value.map((a) => a.name))
+  return mappingEntries('argumentsMapping')
+    .map(([name, value], index) => ({ name, value, index }))
+    .filter((arg) => !declared.has(arg.name))
+})
+
+// ---------- subworkflow：工作流下拉 + 固定版本下拉 ----------
+const subworkflowVersions = ref<{ id: string; versionNo: number }[]>([])
+const subworkflowVersionsLoading = ref(false)
+
+async function loadSubworkflowVersions(definitionId: string): Promise<void> {
+  subworkflowVersions.value = []
+  if (!definitionId) return
+  subworkflowVersionsLoading.value = true
+  try {
+    const detail = await workflowApi.detail(definitionId)
+    subworkflowVersions.value = detail.versions.map((v) => ({ id: v.id, versionNo: v.versionNo }))
+  } catch {
+    subworkflowVersions.value = []
+  } finally {
+    subworkflowVersionsLoading.value = false
+  }
+}
+
+function setSubworkflowDefinition(id: string): void {
+  patchCfg({ definitionId: id, versionId: undefined })
+  void loadSubworkflowVersions(id)
+}
+
+watch(
+  () => [props.node?.key, cfg<string>('definitionId', ''), props.node?.type] as const,
+  ([, definitionId, type]) => {
+    if (type === 'subworkflow' && definitionId) void loadSubworkflowVersions(definitionId)
+    else subworkflowVersions.value = []
+  },
+  { immediate: true },
+)
+
+// ---------- Agent 工具列表：结构化编辑 ----------
+const AGENT_TOOL_IDEMPOTENCY = ['IDEMPOTENT', 'KEY_BASED', 'QUERYABLE', 'NONE'] as const
+const toolDraft = ref<Record<number, { text: string; error: string }>>({})
+
+const agentTools = computed<Record<string, unknown>[]>(() => {
+  const raw = cfg<unknown>('tools', [])
+  return Array.isArray(raw)
+    ? (raw as unknown[]).filter(
+        (x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object' && !Array.isArray(x),
+      )
+    : []
+})
+
+function setAgentTools(next: Record<string, unknown>[]): void {
+  setCfg('tools', next)
+}
+
+function addAgentTool(): void {
+  const n = agentTools.value.length + 1
+  setAgentTools([
+    ...agentTools.value,
+    {
+      name: `tool_${n}`,
+      description: '',
+      connectorId: '',
+      operation: '',
+      parametersSchema: { type: 'object', properties: {} },
+      idempotency: 'KEY_BASED',
+    },
+  ])
+}
+
+function updateAgentTool(index: number, patch: Record<string, unknown>): void {
+  setAgentTools(
+    agentTools.value.map((tool, i) => (i === index ? { ...tool, ...patch } : tool)),
+  )
+}
+
+function removeAgentTool(index: number): void {
+  const nextDraft: Record<number, { text: string; error: string }> = {}
+  Object.entries(toolDraft.value).forEach(([k, v]) => {
+    const i = Number(k)
+    if (i < index) nextDraft[i] = v
+    else if (i > index) nextDraft[i - 1] = v
+  })
+  toolDraft.value = nextDraft
+  setAgentTools(agentTools.value.filter((_, i) => i !== index))
+}
+
+function schemaTextOf(tool: Record<string, unknown>, index: number): string {
+  const draft = toolDraft.value[index]
+  if (draft) return draft.text
+  return JSON.stringify(tool.parametersSchema ?? { type: 'object', properties: {} }, null, 2)
+}
+
+function setAgentToolSchema(index: number, raw: string): void {
+  const prev = toolDraft.value[index]
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      toolDraft.value = {
+        ...toolDraft.value,
+        [index]: { text: raw, error: 'parametersSchema 必须是 JSON 对象' },
+      }
       return
     }
-    toolsJsonError.value = ''
-    setCfg('tools', parsed)
+    toolDraft.value = { ...toolDraft.value, [index]: { text: raw, error: '' } }
+    updateAgentTool(index, { parametersSchema: parsed })
   } catch {
-    toolsJsonError.value = 'JSON 解析失败，未保存'
+    toolDraft.value = {
+      ...toolDraft.value,
+      [index]: { text: raw, error: prev?.error || 'JSON 解析失败，未保存' },
+    }
   }
+}
+
+function agentToolConnector(tool: Record<string, unknown>): ConnectorDto | null {
+  return connectorById(String(tool.connectorId ?? ''))
+}
+
+function agentToolOperations(tool: Record<string, unknown>): string[] {
+  const connector = agentToolConnector(tool)
+  if (!connector) return []
+  if (connector.type === 'MCP') return manifestOf(connector.id).tools.map((t) => t.name)
+  return operationNames(connector)
+}
+
+function agentToolSchemasValidatedMessage(index: number): string {
+  return toolDraft.value[index]?.error ?? ''
+}
+
+// ---------- parallel / loop 结构化子图编辑 ----------
+const branchError = ref('')
+
+const parallelEntries = computed<[string, { nodes?: unknown[]; edges?: unknown[] }][]>(() => {
+  const raw = cfg<Record<string, unknown>>('branches', {})
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return []
+  return Object.entries(raw).map(([name, graph]) => [
+    name,
+    (graph && typeof graph === 'object' ? graph : {}) as { nodes?: unknown[]; edges?: unknown[] },
+  ])
+})
+
+function setParallelBranches(next: Record<string, unknown>): void {
+  setCfg('branches', next)
+}
+
+function currentBranches(): Record<string, unknown> {
+  const raw = cfg<Record<string, unknown>>('branches', {})
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {}
+}
+
+function addParallelBranch(): void {
+  const branches = currentBranches()
+  let n = Object.keys(branches).length + 1
+  let name = `branch${n}`
+  while (name in branches) {
+    n += 1
+    name = `branch${n}`
+  }
+  branchError.value = ''
+  setParallelBranches({ ...branches, [name]: defaultParallelBranch(name) })
+}
+
+function renameParallelBranch(oldName: string, raw: string): void {
+  const name = raw.trim()
+  if (!name || name === oldName) return
+  const branches = currentBranches()
+  if (name in branches) {
+    branchError.value = `分支名「${name}」已存在`
+    return
+  }
+  branchError.value = ''
+  const next: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(branches)) {
+    next[key === oldName ? name : key] = value
+  }
+  setParallelBranches(next)
+}
+
+function removeParallelBranch(name: string): void {
+  const branches = currentBranches()
+  delete branches[name]
+  branchError.value = ''
+  setParallelBranches(branches)
+}
+
+const loopBodyNodes = computed<{ key: string; type: string }[]>(() => {
+  if (props.node?.type !== 'loop') return []
+  const body = cfg<{ nodes?: unknown[] }>('body', {})
+  const list = Array.isArray(body?.nodes) ? body.nodes : []
+  return list
+    .map((n) => {
+      const item = n as Record<string, unknown>
+      return { key: String(item.key ?? ''), type: String(item.type ?? '') }
+    })
+    .filter((n) => n.key)
+})
+
+/** collect 两项都是必填；用本地草稿承接输入，避免第一项还没填第二项时被父级回写清空。 */
+const collectDraft = ref<{ into: string; item: string }>({ into: '', item: '' })
+watch(
+  () => props.node?.key,
+  () => {
+    const raw = cfg<{ into?: string; item?: string } | undefined>('collect', undefined)
+    collectDraft.value = {
+      into: typeof raw?.into === 'string' ? raw.into : '',
+      item: typeof raw?.item === 'string' ? raw.item : '',
+    }
+  },
+  { immediate: true },
+)
+
+function setLoopCollect(patch: { into?: string; item?: string }): void {
+  collectDraft.value = { ...collectDraft.value, ...patch }
+  const into = collectDraft.value.into.trim()
+  const item = collectDraft.value.item.trim()
+  if (!into || !item) {
+    setCfg('collect', undefined)
+    return
+  }
+  setCfg('collect', { into, item })
 }
 
 /** 数字配置：清空/非法输入写 undefined，避免 Number('')===0 或 NaN→null 触发后端类型错。 */
 function setNumberCfg(key: string, raw: string): void {
   const n = Number(raw)
   setCfg(key, Number.isFinite(n) && n > 0 ? n : undefined)
+}
+
+/** 允许 0 的数值（temperature / minScore / memoryWindow）。 */
+function setNonNegativeCfg(key: string, raw: string): void {
+  if (!raw.trim()) {
+    setCfg(key, undefined)
+    return
+  }
+  const n = Number(raw)
+  setCfg(key, Number.isFinite(n) && n >= 0 ? n : undefined)
 }
 
 function setName(value: string): void {
@@ -322,6 +762,8 @@ watch(
   () => {
     jsonDraft.value = {}
     jsonErrors.value = {}
+    toolDraft.value = {}
+    branchError.value = ''
   },
 )
 
@@ -347,12 +789,6 @@ function setJson(key: 'body' | 'branches', raw: string): void {
 }
 
 /** parallel 的每个分支都是独立子图，按钮要按分支逐个给。 */
-const parallelBranches = computed<string[]>(() => {
-  const raw = cfg<Record<string, unknown>>('branches', {})
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return []
-  return Object.keys(raw)
-})
-
 function editBranch(branch: string): void {
   if (!props.node) return
   emit('edit-subgraph', { nodeKey: props.node.key, branch })
@@ -380,6 +816,32 @@ function editBody(): void {
       >
         ×
       </button>
+    </div>
+
+    <p
+      v-if="nodeHelp"
+      class="af-drawer__help"
+    >
+      <span class="af-faint">{{ NODE_TYPE_LABELS[node.type] ?? node.type }} · </span>{{ nodeHelp }}
+    </p>
+
+    <div
+      v-if="secretFindings.length"
+      class="af-warn-box"
+      role="alert"
+    >
+      <strong>疑似包含密钥</strong>
+      <div
+        v-for="(f, i) in secretFindings"
+        :key="`${f.field}-${i}`"
+        class="af-warn-box__line"
+      >
+        <span class="mono">{{ f.field }}</span> · {{ f.kind }}：<span class="mono">{{ f.preview }}</span>
+      </div>
+      <div class="af-warn-box__line">
+        系统提示词、提示词模板会随 DSL、版本快照与执行事件保存，<strong>并不是保密位置</strong>。
+        请改用模型连接或部署环境变量保存密钥，并从提示词中移除。
+      </div>
     </div>
 
     <div
@@ -544,7 +1006,32 @@ function editBody(): void {
           {{ modelStatus }}
         </p>
       </template>
-      <label class="af-label">promptTemplate（Jinja2 沙箱）</label>
+      <label class="af-label">systemPrompt（可选）</label>
+      <div class="af-field-head">
+        <span
+          class="af-faint"
+          style="font-size: 11px"
+        >作为 system 消息发送；不要在这里写密钥</span>
+        <RefPicker
+          :variables="variables"
+          :upstream="upstreamNodes"
+          @pick="insertCfgRef('systemPrompt', $event)"
+        />
+      </div>
+      <textarea
+        class="af-textarea"
+        rows="3"
+        :value="cfg('systemPrompt', '')"
+        @input="setCfg('systemPrompt', ($event.target as HTMLTextAreaElement).value)"
+      />
+      <div class="af-field-head">
+        <label class="af-label">promptTemplate（Jinja2 沙箱）</label>
+        <RefPicker
+          :variables="variables"
+          :upstream="upstreamNodes"
+          @pick="insertCfgRef('promptTemplate', $event)"
+        />
+      </div>
       <textarea
         class="af-textarea"
         rows="6"
@@ -566,7 +1053,7 @@ function editBody(): void {
         min="0"
         max="2"
         :value="cfg('temperature', 0.7)"
-        @input="setNumberCfg('temperature', ($event.target as HTMLInputElement).value)"
+        @input="setNonNegativeCfg('temperature', ($event.target as HTMLInputElement).value)"
       >
     </template>
 
@@ -620,7 +1107,14 @@ function editBody(): void {
       >
         至少选择一个知识库，否则这个节点发布时会被校验拦下。
       </p>
-      <label class="af-label">queryTemplate（Jinja2 沙箱）</label>
+      <div class="af-field-head">
+        <label class="af-label">queryTemplate（Jinja2 沙箱）</label>
+        <RefPicker
+          :variables="variables"
+          :upstream="upstreamNodes"
+          @pick="insertCfgRef('queryTemplate', $event)"
+        />
+      </div>
       <textarea
         class="af-textarea"
         rows="3"
@@ -660,7 +1154,7 @@ function editBody(): void {
         min="0"
         max="1"
         :value="cfg('minScore', 0)"
-        @input="setNumberCfg('minScore', ($event.target as HTMLInputElement).value)"
+        @input="setNonNegativeCfg('minScore', ($event.target as HTMLInputElement).value)"
       >
       <label
         style="display: flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer; margin-top: 10px"
@@ -682,29 +1176,80 @@ function editBody(): void {
     </template>
 
     <template v-else-if="node.type === 'tool'">
-      <label class="af-label">connectorId</label>
-      <input
-        class="af-input mono"
+      <label class="af-label">connectorId（连接器）</label>
+      <select
+        class="af-select"
         :value="cfg('connectorId', '')"
-        @input="setCfg('connectorId', ($event.target as HTMLInputElement).value)"
+        @change="setToolConnector(($event.target as HTMLSelectElement).value)"
       >
-      <label class="af-label">operation</label>
+        <option value="">
+          请选择连接器
+        </option>
+        <option
+          v-for="c in toolConnectors"
+          :key="c.id"
+          :value="c.id"
+        >
+          {{ c.name }}（{{ c.type === 'MCP' ? 'MCP' : 'HTTP' }}）
+        </option>
+        <option
+          v-if="cfg('connectorId', '') && !toolConnectors.some((c) => c.id === cfg('connectorId', ''))"
+          :value="cfg('connectorId', '')"
+        >
+          {{ cfg('connectorId', '') }}（不在当前可用列表）
+        </option>
+      </select>
+      <p
+        v-if="!toolConnectors.length"
+        class="af-faint"
+        style="font-size: 11px; line-height: 1.6; margin: 4px 0 0"
+      >
+        还没有 HTTP / MCP 连接器。先把连接器页的连接器建好并启用，这里才能下拉选择。
+      </p>
+      <div class="af-field-head">
+        <label class="af-label">operation</label>
+        <button
+          v-if="currentConnector?.type === 'MCP'"
+          type="button"
+          class="af-btn af-btn--sm"
+          :disabled="mcpManifest?.loading"
+          @click="currentConnector && loadMcpManifest(currentConnector.id, { tools: true })"
+        >
+          {{ mcpManifest?.loading ? '拉取中…' : '拉取工具清单' }}
+        </button>
+      </div>
       <input
         class="af-input mono"
+        list="af-tool-operations"
         :value="cfg('operation', '')"
+        placeholder="选择或填写操作名 / 工具名"
         @input="setCfg('operation', ($event.target as HTMLInputElement).value)"
       >
+      <datalist id="af-tool-operations">
+        <option
+          v-for="op in toolOperationOptions"
+          :key="op"
+          :value="op"
+        />
+      </datalist>
+      <p
+        v-if="mcpManifest?.error"
+        class="af-faint"
+        style="font-size: 11px; margin: 4px 0 0; color: var(--af-danger)"
+      >
+        {{ mcpManifest.error }}
+      </p>
       <div
         class="af-faint"
         style="font-size: 11px; margin-bottom: 6px"
       >
-        HTTP 连接器填 operations 声明的操作名；MCP 连接器填工具名（连接器页「拉取工具」可查）。
+        HTTP 连接器从 operations 声明的操作名选择；MCP 连接器可先拉取工具清单再选择。
       </div>
       <label class="af-label">paramsMapping</label>
       <div
         v-for="([k, v], i) in mappingEntries('paramsMapping')"
         :key="i"
-        style="display: flex; gap: 6px; margin-bottom: 4px"
+        class="af-mapping-row"
       >
         <input
           class="af-input mono"
@@ -718,6 +1263,11 @@ function editBody(): void {
           placeholder="{{ vars.x }}"
           @input="setMappingEntry('paramsMapping', i, 'v', ($event.target as HTMLInputElement).value)"
         >
+        <RefPicker
+          :variables="variables"
+          :upstream="upstreamNodes"
+          @pick="insertMappingRef('paramsMapping', i, $event)"
+        />
         <button
           class="af-btn af-btn--sm"
           @click="removeMappingEntry('paramsMapping', i)"
@@ -734,12 +1284,60 @@ function editBody(): void {
     </template>
 
     <template v-else-if="node.type === 'mcp'">
-      <label class="af-label">connectorId</label>
-      <input
-        class="af-input mono"
+      <label class="af-label">connectorId（MCP 连接器）</label>
+      <select
+        class="af-select"
         :value="cfg('connectorId', '')"
-        @input="setCfg('connectorId', ($event.target as HTMLInputElement).value)"
+        @change="setCfg('connectorId', ($event.target as HTMLSelectElement).value)"
       >
+        <option value="">
+          请选择 MCP 连接器
+        </option>
+        <option
+          v-for="c in mcpConnectors"
+          :key="c.id"
+          :value="c.id"
+        >
+          {{ c.name }}
+        </option>
+        <option
+          v-if="cfg('connectorId', '') && !mcpConnectors.some((c) => c.id === cfg('connectorId', ''))"
+          :value="cfg('connectorId', '')"
+        >
+          {{ cfg('connectorId', '') }}（不在当前可用列表）
+        </option>
+      </select>
+      <p
+        v-if="!mcpConnectors.length"
+        class="af-faint"
+        style="font-size: 11px; line-height: 1.6; margin: 4px 0 0"
+      >
+        还没有启用的 MCP 连接器。到「连接器」页新建 MCP 连接后再回来选择。
+      </p>
+      <button
+        v-if="currentConnector?.type === 'MCP'"
+        type="button"
+        class="af-btn af-btn--sm"
+        style="width: 100%; justify-content: center; margin-top: 6px"
+        :disabled="mcpManifest?.loading"
+        @click="currentConnector && loadMcpManifest(currentConnector.id)"
+      >
+        {{ mcpManifest?.loading ? '拉取中…' : '拉取 MCP 清单（资源 / 提示）' }}
+      </button>
+      <p
+        v-if="mcpManifest?.error"
+        class="af-faint"
+        style="font-size: 11px; margin: 4px 0 0; color: var(--af-danger)"
+      >
+        {{ mcpManifest.error }}
+      </p>
+      <p
+        v-else-if="mcpManifest && !mcpManifest.loading"
+        class="af-faint"
+        style="font-size: 11px; margin: 4px 0 0"
+      >
+        已拉取 {{ mcpManifest.resources.length }} 个资源、{{ mcpManifest.prompts.length }} 个提示
+      </p>
       <label class="af-label">capability</label>
       <select
         class="af-select"
@@ -754,42 +1352,125 @@ function editBody(): void {
         </option>
       </select>
       <template v-if="cfg('capability', 'resource') === 'resource'">
-        <label class="af-label">uri</label>
+        <div class="af-field-head">
+          <label class="af-label">uri</label>
+          <RefPicker
+            :variables="variables"
+            :upstream="upstreamNodes"
+            @pick="insertCfgRef('uri', $event)"
+          />
+        </div>
         <input
           class="af-input mono"
+          list="af-mcp-resources"
           :value="cfg('uri', '')"
           placeholder="test://doc 或 {{ vars.doc }}"
           @input="setCfg('uri', ($event.target as HTMLInputElement).value)"
         >
+        <datalist id="af-mcp-resources">
+          <option
+            v-for="r in mcpResourceOptions"
+            :key="r.uri"
+            :value="r.uri"
+          >
+            {{ r.name }}
+          </option>
+        </datalist>
+        <p
+          v-if="selectedMcpResource"
+          class="af-faint"
+          style="font-size: 11px; line-height: 1.6; margin: 4px 0 0"
+        >
+          {{ selectedMcpResource.name }}<template v-if="selectedMcpResource.mimeType">
+            · {{ selectedMcpResource.mimeType }}
+          </template>
+          <template v-if="selectedMcpResource.description">
+            · {{ selectedMcpResource.description }}
+          </template>
+        </p>
+        <p
+          v-else-if="mcpResourceOptions.length"
+          class="af-faint"
+          style="font-size: 11px; margin: 4px 0 0"
+        >
+          从下拉选择资源，或直接填写自定义 uri。
+        </p>
       </template>
       <template v-else>
         <label class="af-label">promptName</label>
         <input
           class="af-input mono"
+          list="af-mcp-prompts"
           :value="cfg('promptName', '')"
+          placeholder="从清单选择提示模板"
           @input="setCfg('promptName', ($event.target as HTMLInputElement).value)"
         >
+        <datalist id="af-mcp-prompts">
+          <option
+            v-for="p in mcpPromptOptions"
+            :key="p.name"
+            :value="p.name"
+          >
+            {{ p.description }}
+          </option>
+        </datalist>
+        <p
+          v-if="selectedMcpPrompt"
+          class="af-faint"
+          style="font-size: 11px; line-height: 1.6; margin: 4px 0 0"
+        >
+          {{ selectedMcpPrompt.description || '（无描述）' }}
+        </p>
         <label class="af-label">argumentsMapping</label>
         <div
-          v-for="([k, v], i) in mappingEntries('argumentsMapping')"
-          :key="i"
-          style="display: flex; gap: 6px; margin-bottom: 4px"
+          v-for="arg in manifestPromptArgs"
+          :key="arg.name"
+          class="af-mapping-row"
+        >
+          <span
+            class="mono af-dim af-mapping-row__key"
+            :title="arg.description || arg.name"
+          >{{ arg.name }}<span
+            v-if="arg.required"
+            class="af-danger"
+          >*</span></span>
+          <input
+            class="af-input mono"
+            :value="manifestArgValue(arg.name)"
+            :placeholder="arg.description || '{{ vars.x }}'"
+            @input="setManifestArg(arg.name, ($event.target as HTMLInputElement).value)"
+          >
+          <RefPicker
+            :variables="variables"
+            :upstream="upstreamNodes"
+            @pick="insertManifestArgRef(arg.name, $event)"
+          />
+        </div>
+        <div
+          v-for="arg in extraMcpArgs"
+          :key="`extra-${arg.name}-${arg.index}`"
+          class="af-mapping-row"
         >
           <input
             class="af-input mono"
-            :value="k"
+            :value="arg.name"
             placeholder="参数名"
-            @input="setMappingEntry('argumentsMapping', i, 'k', ($event.target as HTMLInputElement).value)"
+            @input="setMappingEntry('argumentsMapping', arg.index, 'k', ($event.target as HTMLInputElement).value)"
           >
           <input
             class="af-input mono"
-            :value="v"
+            :value="arg.value"
             placeholder="{{ vars.x }}"
-            @input="setMappingEntry('argumentsMapping', i, 'v', ($event.target as HTMLInputElement).value)"
+            @input="setMappingEntry('argumentsMapping', arg.index, 'v', ($event.target as HTMLInputElement).value)"
           >
+          <RefPicker
+            :variables="variables"
+            :upstream="upstreamNodes"
+            @pick="insertMappingRef('argumentsMapping', arg.index, $event)"
+          />
           <button
             class="af-btn af-btn--sm"
-            @click="removeMappingEntry('argumentsMapping', i)"
+            @click="removeMappingEntry('argumentsMapping', arg.index)"
           >
             ×
           </button>
@@ -805,7 +1486,7 @@ function editBody(): void {
         class="af-faint"
         style="font-size: 11px; margin-bottom: 6px"
       >
-        uri / 提示名可在连接器页「拉取清单」查看；MCP 工具调用仍用 Tool 节点。
+        uri / 提示名来自 MCP 连接清单；MCP 工具调用仍用 Tool 节点。
       </div>
     </template>
 
@@ -814,7 +1495,7 @@ function editBody(): void {
       <div
         v-for="([k, v], i) in mappingEntries('resultMapping')"
         :key="i"
-        style="display: flex; gap: 6px; margin-bottom: 4px"
+        class="af-mapping-row"
       >
         <input
           class="af-input mono"
@@ -828,6 +1509,11 @@ function editBody(): void {
           placeholder="{{ nodes.x.output.text }}"
           @input="setMappingEntry('resultMapping', i, 'v', ($event.target as HTMLInputElement).value)"
         >
+        <RefPicker
+          :variables="variables"
+          :upstream="upstreamNodes"
+          @pick="insertMappingRef('resultMapping', i, $event)"
+        />
         <button
           class="af-btn af-btn--sm"
           @click="removeMappingEntry('resultMapping', i)"
@@ -862,6 +1548,12 @@ function editBody(): void {
           placeholder="表达式，如 vars.n > 3"
           @input="setCase(i, 'when', ($event.target as HTMLInputElement).value)"
         >
+        <RefPicker
+          expression
+          :variables="variables"
+          :upstream="upstreamNodes"
+          @pick="insertCaseRef(i, $event)"
+        />
         <button
           class="af-btn af-btn--sm"
           title="删除该 case"
@@ -895,7 +1587,7 @@ function editBody(): void {
       <div
         v-for="(m, i) in mappings"
         :key="i"
-        style="display: flex; gap: 6px; margin-bottom: 4px"
+        class="af-mapping-row"
       >
         <input
           class="af-input mono"
@@ -909,6 +1601,11 @@ function editBody(): void {
           placeholder="{{ vars.x }}"
           @input="setMapping(i, 'template', ($event.target as HTMLInputElement).value)"
         >
+        <RefPicker
+          :variables="variables"
+          :upstream="upstreamNodes"
+          @pick="insertTransformRef(i, $event)"
+        />
         <button
           class="af-btn af-btn--sm"
           title="删除该映射"
@@ -998,7 +1695,14 @@ function editBody(): void {
           {{ approverExpressionProblem }}
         </p>
       </template>
-      <label class="af-label">提示词</label>
+      <div class="af-field-head">
+        <label class="af-label">提示词</label>
+        <RefPicker
+          :variables="variables"
+          :upstream="upstreamNodes"
+          @pick="insertCfgRef('promptTemplate', $event)"
+        />
+      </div>
       <textarea
         class="af-textarea"
         rows="4"
@@ -1044,13 +1748,36 @@ function editBody(): void {
     </template>
 
     <template v-else-if="node.type === 'subworkflow'">
-      <label class="af-label">definitionId</label>
-      <input
-        class="af-input mono"
+      <label class="af-label">definitionId（被调用工作流）</label>
+      <select
+        class="af-select"
         :value="cfg('definitionId', '')"
-        placeholder="被调用工作流的 id"
-        @input="setCfg('definitionId', ($event.target as HTMLInputElement).value)"
+        @change="setSubworkflowDefinition(($event.target as HTMLSelectElement).value)"
       >
+        <option value="">
+          请选择工作流
+        </option>
+        <option
+          v-for="w in workflowOptions"
+          :key="w.id"
+          :value="w.id"
+        >
+          {{ w.name }}（{{ w.id }}）
+        </option>
+        <option
+          v-if="cfg('definitionId', '') && !workflowOptions.some((w) => w.id === cfg('definitionId', ''))"
+          :value="cfg('definitionId', '')"
+        >
+          {{ cfg('definitionId', '') }}（不在当前列表）
+        </option>
+      </select>
+      <p
+        v-if="!workflowOptions.length"
+        class="af-faint"
+        style="font-size: 11px; line-height: 1.6; margin: 4px 0 0"
+      >
+        当前空间还没有其他工作流可选；先新建并发布目标工作流，这里会自动列出。
+      </p>
       <label class="af-label">版本策略</label>
       <select
         class="af-select"
@@ -1066,18 +1793,29 @@ function editBody(): void {
         </option>
       </select>
       <template v-if="cfg<string>('versionPolicy', 'LATEST_PUBLISHED') === 'FIXED'">
-        <label class="af-label">versionId</label>
+        <label class="af-label">versionId（固定版本）</label>
         <input
           class="af-input mono"
+          list="af-subwf-versions"
           :value="cfg('versionId', '')"
+          :placeholder="subworkflowVersionsLoading ? '正在读取版本…' : '从下拉选择版本，或直接填写 id'"
           @input="setCfg('versionId', ($event.target as HTMLInputElement).value)"
         >
+        <datalist id="af-subwf-versions">
+          <option
+            v-for="v in subworkflowVersions"
+            :key="v.id"
+            :value="v.id"
+          >
+            v{{ v.versionNo }} · {{ v.id.slice(0, 8) }}
+          </option>
+        </datalist>
       </template>
       <label class="af-label">inputMapping</label>
       <div
         v-for="([k, v], i) in mappingEntries('inputMapping')"
         :key="`in-${i}`"
-        style="display: flex; gap: 6px; margin-bottom: 4px"
+        class="af-mapping-row"
       >
         <input
           class="af-input mono"
@@ -1091,6 +1829,11 @@ function editBody(): void {
           placeholder="{{ vars.x }}"
           @input="setMappingEntry('inputMapping', i, 'v', ($event.target as HTMLInputElement).value)"
         >
+        <RefPicker
+          :variables="variables"
+          :upstream="upstreamNodes"
+          @pick="insertMappingRef('inputMapping', i, $event)"
+        />
         <button
           class="af-btn af-btn--sm"
           @click="removeMappingEntry('inputMapping', i)"
@@ -1108,7 +1851,7 @@ function editBody(): void {
       <div
         v-for="([k, v], i) in mappingEntries('outputMapping')"
         :key="`out-${i}`"
-        style="display: flex; gap: 6px; margin-bottom: 4px"
+        class="af-mapping-row"
       >
         <input
           class="af-input mono"
@@ -1122,6 +1865,11 @@ function editBody(): void {
           placeholder="{{ nodes.sub.output.x }}"
           @input="setMappingEntry('outputMapping', i, 'v', ($event.target as HTMLInputElement).value)"
         >
+        <RefPicker
+          :variables="variables"
+          :upstream="upstreamNodes"
+          @pick="insertMappingRef('outputMapping', i, $event)"
+        />
         <button
           class="af-btn af-btn--sm"
           @click="removeMappingEntry('outputMapping', i)"
@@ -1138,7 +1886,15 @@ function editBody(): void {
     </template>
 
     <template v-else-if="node.type === 'loop'">
-      <label class="af-label">itemsExpression</label>
+      <div class="af-field-head">
+        <label class="af-label">itemsExpression（表达式）</label>
+        <RefPicker
+          expression
+          :variables="variables"
+          :upstream="upstreamNodes"
+          @pick="insertCfgRef('itemsExpression', $event)"
+        />
+      </div>
       <input
         class="af-input mono"
         :value="cfg('itemsExpression', '[]')"
@@ -1177,12 +1933,44 @@ function editBody(): void {
           @input="setNumberCfg('concurrency', ($event.target as HTMLInputElement).value)"
         >
       </div>
-      <label class="af-label">body 子图</label>
-      <div class="af-subgraph-row">
-        <span
+      <label class="af-label">汇总结果（可选 collect）</label>
+      <div style="display: flex; gap: 6px">
+        <input
+          class="af-input mono"
+          :value="collectDraft.into"
+          placeholder="写入变量 into，如 results"
+          @input="setLoopCollect({ into: ($event.target as HTMLInputElement).value })"
+        >
+        <input
+          class="af-input mono"
+          :value="collectDraft.item"
+          placeholder="元素模板，如 {{ vars.item }}"
+          @input="setLoopCollect({ item: ($event.target as HTMLInputElement).value })"
+        >
+      </div>
+      <p
+        class="af-faint"
+        style="font-size: 11px; line-height: 1.6; margin: 4px 0 8px"
+      >
+        两项都填写才会启用汇总（into 写回变量名，item 是每轮结果的模板）。
+      </p>
+      <label class="af-label">body 子图（循环体）</label>
+      <div class="af-subgraph-card">
+        <div
+          v-for="n in loopBodyNodes"
+          :key="n.key"
+          class="af-subgraph-row"
+        >
+          <span class="mono">{{ n.key }}</span>
+          <span class="af-faint mono">{{ n.type }}</span>
+        </div>
+        <p
+          v-if="!loopBodyNodes.length"
           class="af-faint"
-          style="font-size: 11px"
-        >循环体（无 start，必须有一个 end）</span>
+          style="font-size: 11px; margin: 0 0 6px"
+        >
+          循环体为空：进入子画布添加节点（至少两个节点）。
+        </p>
         <button
           class="af-btn af-btn--sm af-btn--primary"
           @click="editBody"
@@ -1196,28 +1984,30 @@ function editBody(): void {
       >
         子图内可直接用 {{ `vars.${cfg('itemVar', 'item')}` }} / {{ `vars.${cfg('indexVar', 'index')}` }}，不必声明。
       </p>
-      <label class="af-label">高级：直接编辑 body JSON</label>
-      <textarea
-        class="af-textarea mono"
-        rows="10"
-        spellcheck="false"
-        :value="jsonText('body')"
-        @input="setJson('body', ($event.target as HTMLTextAreaElement).value)"
-      />
-      <p
-        v-if="jsonErrors.body"
-        class="af-accent"
-        style="font-size: 11px; line-height: 1.6; margin: 4px 0 0"
-      >
-        JSON 未生效：{{ jsonErrors.body }}
-      </p>
-      <p
-        v-else
-        class="af-faint"
-        style="font-size: 11px; line-height: 1.6; margin: 4px 0 0"
-      >
-        与子画布双向同步；解析失败时不会写回，草稿保持上一份有效值。
-      </p>
+      <details class="af-advanced-json">
+        <summary>高级：直接编辑 body JSON</summary>
+        <textarea
+          class="af-textarea mono"
+          rows="10"
+          spellcheck="false"
+          :value="jsonText('body')"
+          @input="setJson('body', ($event.target as HTMLTextAreaElement).value)"
+        />
+        <p
+          v-if="jsonErrors.body"
+          class="af-accent"
+          style="font-size: 11px; line-height: 1.6; margin: 4px 0 0"
+        >
+          JSON 未生效：{{ jsonErrors.body }}
+        </p>
+        <p
+          v-else
+          class="af-faint"
+          style="font-size: 11px; line-height: 1.6; margin: 4px 0 0"
+        >
+          与子画布双向同步；解析失败时不会写回，草稿保持上一份有效值。
+        </p>
+      </details>
     </template>
 
     <template v-else-if="node.type === 'parallel'">
@@ -1244,67 +2034,214 @@ function editBody(): void {
         :value="cfg('maxConcurrency', 4)"
         @input="setNumberCfg('maxConcurrency', ($event.target as HTMLInputElement).value)"
       >
-      <label class="af-label">branches 子图</label>
+      <label class="af-label">branches（至少两个分支）</label>
       <div
-        v-for="b in parallelBranches"
-        :key="b"
-        class="af-subgraph-row"
+        v-for="[name, graph] in parallelEntries"
+        :key="name"
+        class="af-branch-card"
       >
-        <span class="mono af-dim">{{ b }}</span>
-        <button
-          class="af-btn af-btn--sm af-btn--primary"
-          @click="editBranch(b)"
-        >
-          在画布中编辑
-        </button>
+        <div class="af-subgraph-row">
+          <span class="mono af-dim">{{ name }}</span>
+          <input
+            class="af-input mono af-branch-card__name"
+            :value="name"
+            placeholder="重命名"
+            :title="`重命名分支 ${name}`"
+            @change="renameParallelBranch(name, ($event.target as HTMLInputElement).value)"
+          >
+          <span
+            class="af-faint" 
+            style="font-size: 11px"
+          >{{ graph.nodes?.length ?? 0 }} 节点</span>
+          <button
+            class="af-btn af-btn--sm af-btn--primary"
+            @click="editBranch(name)"
+          >
+            在画布中编辑
+          </button>
+          <button
+            class="af-btn af-btn--sm"
+            :title="`删除分支 ${name}`"
+            @click="removeParallelBranch(name)"
+          >
+            删除
+          </button>
+        </div>
       </div>
       <p
-        v-if="!parallelBranches.length"
+        v-if="!parallelEntries.length"
         class="af-faint"
         style="font-size: 11px; line-height: 1.6; margin: 4px 0 0"
       >
-        还没有分支。并行节点至少需要两个分支，可在下方 JSON 里补上。
-      </p>
-      <label class="af-label">高级：直接编辑 branches JSON</label>
-      <textarea
-        class="af-textarea mono"
-        rows="12"
-        spellcheck="false"
-        :value="jsonText('branches')"
-        @input="setJson('branches', ($event.target as HTMLTextAreaElement).value)"
-      />
-      <p
-        v-if="jsonErrors.branches"
-        class="af-accent"
-        style="font-size: 11px; line-height: 1.6; margin: 4px 0 0"
-      >
-        JSON 未生效：{{ jsonErrors.branches }}
+        还没有分支。并行节点至少需要两个分支，点击下方按钮添加。
       </p>
       <p
-        v-else
-        class="af-faint"
-        style="font-size: 11px; line-height: 1.6; margin: 4px 0 0"
+        v-if="branchError"
+        class="af-danger"
+        style="font-size: 11px; margin: 4px 0 0"
       >
-        每个分支一张独立子图（无 start，必须有一个 end）；与子画布双向同步。
+        {{ branchError }}
       </p>
+      <button
+        class="af-btn af-btn--sm"
+        style="margin-top: 6px"
+        @click="addParallelBranch"
+      >
+        + 添加分支
+      </button>
+      <details class="af-advanced-json">
+        <summary>高级：直接编辑 branches JSON</summary>
+        <textarea
+          class="af-textarea mono"
+          rows="12"
+          spellcheck="false"
+          :value="jsonText('branches')"
+          @input="setJson('branches', ($event.target as HTMLTextAreaElement).value)"
+        />
+        <p
+          v-if="jsonErrors.branches"
+          class="af-accent"
+          style="font-size: 11px; line-height: 1.6; margin: 4px 0 0"
+        >
+          JSON 未生效：{{ jsonErrors.branches }}
+        </p>
+        <p
+          v-else
+          class="af-faint"
+          style="font-size: 11px; line-height: 1.6; margin: 4px 0 0"
+        >
+          每个分支一张独立子图（无 start，必须有一个 end）；与子画布双向同步。
+        </p>
+      </details>
     </template>
 
     <template v-else-if="node.type === 'agent'">
-      <label class="af-label">模型</label>
-      <input
-        class="af-input mono"
-        :value="cfg('model', '')"
-        placeholder="deepseek-chat"
-        @input="setCfg('model', ($event.target as HTMLInputElement).value)"
+      <button
+        class="af-btn af-btn--primary af-btn--sm"
+        style="width: 100%; justify-content: center"
+        @click="emit('pick-model')"
       >
-      <label class="af-label">系统提示词（可选）</label>
+        从常见模型快速接入
+      </button>
+      <label class="af-label">模型来源</label>
+      <select
+        class="af-select"
+        :value="connectionId"
+        @change="setSource(($event.target as HTMLSelectElement).value)"
+      >
+        <option value="">
+          进程默认（AF_LLM_*）
+        </option>
+        <option
+          v-for="c in llmConnections ?? []"
+          :key="c.id"
+          :value="c.id"
+        >
+          {{ c.name }}{{ c.models.length ? `（${c.models.length} 个模型）` : '' }}
+        </option>
+      </select>
+      <template v-if="activeConnection">
+        <label class="af-label">model</label>
+        <input
+          class="af-input mono"
+          :value="cfg('model', '')"
+          list="af-agent-connection-models"
+          :placeholder="activeConnection.models.length ? '从列表选择，或直接填模型名' : '该连接还没有模型清单，填一个模型名'"
+          @input="setCfg('model', ($event.target as HTMLInputElement).value)"
+        >
+        <datalist id="af-agent-connection-models">
+          <option
+            v-for="m in activeConnection.models"
+            :key="m"
+            :value="m"
+          />
+        </datalist>
+        <ModelFactsChips
+          :model="cfg('model', '')"
+          :items="capabilityItems"
+          :current-max-tokens="cfg('maxTokens', 1024)"
+          @apply-max-tokens="setCfg('maxTokens', $event)"
+        />
+        <p
+          v-if="!activeConnection.models.length"
+          class="af-faint"
+          style="font-size: 11px; line-height: 1.6; margin: 4px 0 0"
+        >
+          连接 <span class="mono">{{ activeConnection.name }}</span> 还没有模型清单。
+          <button
+            class="af-btn af-btn--sm"
+            style="margin-left: 6px"
+            @click="emit('probe-models', activeConnection.id)"
+          >
+            立即拉取模型
+          </button>
+        </p>
+      </template>
+      <template v-else>
+        <label class="af-label">provider</label>
+        <select
+          class="af-select"
+          :value="cfg('provider', 'openai-compatible')"
+          @change="setCfg('provider', ($event.target as HTMLSelectElement).value)"
+        >
+          <option
+            v-for="p in LLM_PROVIDERS"
+            :key="p"
+            :value="p"
+          >
+            {{ LLM_PROVIDER_LABELS[p] }}
+          </option>
+        </select>
+        <label class="af-label">model</label>
+        <input
+          class="af-input mono"
+          :value="cfg('model', '')"
+          list="af-agent-models"
+          placeholder="从列表选择，或直接填模型名"
+          @input="setCfg('model', ($event.target as HTMLInputElement).value)"
+        >
+        <datalist id="af-agent-models">
+          <option
+            v-for="m in modelOptions"
+            :key="m"
+            :value="m"
+          />
+        </datalist>
+        <ModelFactsChips
+          :model="cfg('model', '')"
+          :items="capabilityItems"
+          :current-max-tokens="cfg('maxTokens', 1024)"
+          @apply-max-tokens="setCfg('maxTokens', $event)"
+        />
+        <p
+          class="af-faint"
+          style="font-size: 11px; line-height: 1.6; margin: 4px 0 0"
+        >
+          {{ modelStatus }}
+        </p>
+      </template>
+      <div class="af-field-head">
+        <label class="af-label">系统提示词（可选）</label>
+        <RefPicker
+          :variables="variables"
+          :upstream="upstreamNodes"
+          @pick="insertCfgRef('systemPrompt', $event)"
+        />
+      </div>
       <textarea
         class="af-textarea"
         rows="3"
         :value="cfg('systemPrompt', '')"
         @input="setCfg('systemPrompt', ($event.target as HTMLTextAreaElement).value)"
       />
-      <label class="af-label">用户输入模板</label>
+      <div class="af-field-head">
+        <label class="af-label">用户输入模板</label>
+        <RefPicker
+          :variables="variables"
+          :upstream="upstreamNodes"
+          @pick="insertCfgRef('userPromptTemplate', $event)"
+        />
+      </div>
       <textarea
         class="af-textarea"
         rows="2"
@@ -1337,7 +2274,7 @@ function editBody(): void {
             type="number"
             step="0.1"
             :value="cfg('temperature', 0.2)"
-            @input="setCfg('temperature', Number(($event.target as HTMLInputElement).value))"
+            @input="setNonNegativeCfg('temperature', ($event.target as HTMLInputElement).value)"
           >
         </div>
         <div>
@@ -1346,7 +2283,7 @@ function editBody(): void {
             class="af-input mono"
             type="number"
             :value="cfg('memoryWindow', 6)"
-            @input="setNumberCfg('memoryWindow', ($event.target as HTMLInputElement).value)"
+            @input="setNonNegativeCfg('memoryWindow', ($event.target as HTMLInputElement).value)"
           >
         </div>
       </div>
@@ -1356,31 +2293,146 @@ function editBody(): void {
         :value="cfg('toolChoice', 'auto')"
         @change="setCfg('toolChoice', ($event.target as HTMLSelectElement).value)"
       >
-        <option value="auto">auto（模型自行决定）</option>
-        <option value="required">required（必须调用工具）</option>
-        <option value="none">none（禁止调用工具）</option>
+        <option value="auto">
+          auto（模型自行决定）
+        </option>
+        <option value="required">
+          required（必须调用工具）
+        </option>
+        <option value="none">
+          none（禁止调用工具）
+        </option>
       </select>
-      <label class="af-label">记忆会话键模板（可选）</label>
+      <div class="af-field-head">
+        <label class="af-label">记忆会话键模板（可选）</label>
+        <RefPicker
+          :variables="variables"
+          :upstream="upstreamNodes"
+          @pick="insertCfgRef('memoryKey', $event)"
+        />
+      </div>
       <input
         class="af-input mono"
         :value="cfg('memoryKey', '')"
         placeholder="{{ vars.sessionId }}"
         @input="setCfg('memoryKey', ($event.target as HTMLInputElement).value)"
       >
-      <label class="af-label">tools（JSON 数组）</label>
-      <textarea
-        class="af-textarea mono"
-        rows="8"
-        :value="JSON.stringify(cfg('tools', []), null, 2)"
-        @change="setToolsJson(($event.target as HTMLTextAreaElement).value)"
-      />
-      <p
-        v-if="toolsJsonError"
-        class="af-faint"
-        style="color: var(--af-danger); font-size: 11px; margin: 4px 0 0"
+      <label class="af-label">tools（结构化工具列表）</label>
+      <div
+        v-for="(tool, i) in agentTools"
+        :key="i"
+        class="af-tool-card"
       >
-        {{ toolsJsonError }}
-      </p>
+        <div class="af-tool-card__head">
+          <strong>工具 {{ i + 1 }}</strong>
+          <div class="af-spacer" />
+          <button
+            class="af-btn af-btn--sm"
+            :title="`删除工具 ${String(tool.name ?? '')}`"
+            @click="removeAgentTool(i)"
+          >
+            删除
+          </button>
+        </div>
+        <label class="af-label">name</label>
+        <input
+          class="af-input mono"
+          :value="tool.name ?? ''"
+          placeholder="工具名（字母、数字、下划线）"
+          @input="updateAgentTool(i, { name: ($event.target as HTMLInputElement).value })"
+        >
+        <label class="af-label">description</label>
+        <input
+          class="af-input"
+          :value="tool.description ?? ''"
+          placeholder="给模型看的用途说明"
+          @input="updateAgentTool(i, { description: ($event.target as HTMLInputElement).value })"
+        >
+        <label class="af-label">connectorId</label>
+        <select
+          class="af-select"
+          :value="tool.connectorId ?? ''"
+          @change="updateAgentTool(i, { connectorId: ($event.target as HTMLSelectElement).value, operation: '' })"
+        >
+          <option value="">
+            请选择连接器
+          </option>
+          <option
+            v-for="c in toolConnectors"
+            :key="c.id"
+            :value="c.id"
+          >
+            {{ c.name }}（{{ c.type === 'MCP' ? 'MCP' : 'HTTP' }}）
+          </option>
+          <option
+            v-if="tool.connectorId && !toolConnectors.some((c) => c.id === tool.connectorId)"
+            :value="String(tool.connectorId)"
+          >
+            {{ tool.connectorId }}（不在当前可用列表）
+          </option>
+        </select>
+        <div class="af-field-head">
+          <label class="af-label">operation</label>
+          <button
+            v-if="agentToolConnector(tool)?.type === 'MCP'"
+            type="button"
+            class="af-btn af-btn--sm"
+            :disabled="manifestOf(String(agentToolConnector(tool)?.id ?? '')).loading"
+            @click="loadMcpManifest(String(agentToolConnector(tool)?.id ?? ''), { tools: true })"
+          >
+            拉取工具清单
+          </button>
+        </div>
+        <input
+          class="af-input mono"
+          :list="`af-agent-tool-ops-${i}`"
+          :value="tool.operation ?? ''"
+          placeholder="选择或填写操作名 / 工具名"
+          @input="updateAgentTool(i, { operation: ($event.target as HTMLInputElement).value })"
+        >
+        <datalist :id="`af-agent-tool-ops-${i}`">
+          <option
+            v-for="op in agentToolOperations(tool)"
+            :key="op"
+            :value="op"
+          />
+        </datalist>
+        <label class="af-label">idempotency</label>
+        <select
+          class="af-select"
+          :value="tool.idempotency ?? 'KEY_BASED'"
+          @change="updateAgentTool(i, { idempotency: ($event.target as HTMLSelectElement).value })"
+        >
+          <option
+            v-for="idem in AGENT_TOOL_IDEMPOTENCY"
+            :key="idem"
+            :value="idem"
+          >
+            {{ idem }}
+          </option>
+        </select>
+        <label class="af-label">parametersSchema（JSON 对象）</label>
+        <textarea
+          class="af-textarea mono"
+          rows="5"
+          spellcheck="false"
+          :value="schemaTextOf(tool, i)"
+          @input="setAgentToolSchema(i, ($event.target as HTMLTextAreaElement).value)"
+        />
+        <p
+          v-if="agentToolSchemasValidatedMessage(i)"
+          class="af-danger"
+          style="font-size: 11px; margin: 4px 0 0"
+        >
+          {{ agentToolSchemasValidatedMessage(i) }}
+        </p>
+      </div>
+      <button
+        class="af-btn af-btn--sm"
+        @click="addAgentTool"
+      >
+        + 添加工具
+      </button>
       <p
         class="af-faint"
         style="font-size: 11px; line-height: 1.6; margin: 4px 0 0"
@@ -1407,12 +2459,12 @@ function editBody(): void {
       @input="setTimeoutMs(($event.target as HTMLInputElement).value)"
     >
 
-    <div style="margin-top: 20px; display: flex; gap: 8px">
+    <div style="margin-top: 20px; display: flex; gap: 8px; flex-wrap: wrap">
       <button
-        v-if="canPreview"
         class="af-btn af-btn--sm af-btn--primary"
-        title="跑这个节点和它的上游，直接看真实输出"
-        @click="emit('preview')"
+        :disabled="Boolean(previewBlocked)"
+        :title="previewBlocked ?? '跑这个节点和它的上游，直接看真实输出'"
+        @click="!previewBlocked && emit('preview')"
       >
         试跑此节点
       </button>
@@ -1423,6 +2475,13 @@ function editBody(): void {
         删除节点（Del）
       </button>
     </div>
+    <p
+      v-if="previewBlocked"
+      class="af-faint"
+      style="font-size: 11px; line-height: 1.6; margin: 6px 0 0"
+    >
+      试跑不可用：{{ previewBlocked }}
+    </p>
   </aside>
 </template>
 
@@ -1443,15 +2502,107 @@ function editBody(): void {
   margin-bottom: 8px;
 }
 
-.af-subgraph-row {
+.af-drawer__help {
+  margin: 0 0 10px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--af-text-dim);
+}
+
+.af-warn-box {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--af-text);
+  background: var(--af-tint-primary);
+  border: 1px solid var(--af-primary);
+  border-radius: var(--af-radius-sm);
+}
+
+.af-warn-box__line {
+  margin-top: 4px;
+}
+
+.af-field-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  margin-top: 2px;
+}
+
+.af-field-head .af-label {
+  margin-bottom: 4px;
+}
+
+.af-mapping-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.af-mapping-row__key {
+  flex: none;
+  max-width: 84px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+.af-subgraph-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
   padding: 6px 8px;
   margin-bottom: 6px;
   background: var(--af-surface);
   border: 1px solid var(--af-border);
   border-radius: var(--af-radius-sm);
+}
+
+.af-subgraph-card {
+  padding: 8px;
+  margin-bottom: 6px;
+  background: var(--af-surface);
+  border: 1px solid var(--af-border);
+  border-radius: var(--af-radius-sm);
+}
+
+.af-branch-card__name {
+  max-width: 110px;
+  padding: 2px 6px;
+  font-size: 11px;
+}
+
+.af-tool-card {
+  padding: 8px;
+  margin-bottom: 8px;
+  background: var(--af-surface);
+  border: 1px solid var(--af-border);
+  border-radius: var(--af-radius-sm);
+}
+
+.af-tool-card__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 12px;
+}
+
+.af-advanced-json summary {
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--af-text-dim);
+  margin: 6px 0;
+}
+
+.af-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 </style>

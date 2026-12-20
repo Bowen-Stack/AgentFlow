@@ -13,6 +13,8 @@ export interface ValidationIssue {
   nodeKey?: string
   field?: string
   message: string
+  /** 问题落在某条连线上时给出定位信息（问题列表点击可选中该连线）。 */
+  edge?: { from: string; to: string; branch?: string }
 }
 
 const VAR_REF = /\bvars\.([A-Za-z_][A-Za-z0-9_]*)/g
@@ -50,9 +52,19 @@ export function validateDslLocal(dsl: WorkflowDsl): ValidationIssue[] {
 
 function validateGraph(nodes: DslNode[], edges: DslEdge[], scope: GraphScope): ValidationIssue[] {
   const issues: ValidationIssue[] = []
-  const at = (key: string | undefined, message: string, field?: string): void => {
+  const at = (
+    key: string | undefined,
+    message: string,
+    field?: string,
+    edge?: ValidationIssue['edge'],
+  ): void => {
     const nodeKey = key ? (scope.prefix ? `${scope.prefix}#${key}` : key) : scope.prefix || undefined
-    issues.push({ ...(nodeKey ? { nodeKey } : {}), ...(field ? { field } : {}), message })
+    issues.push({
+      ...(nodeKey ? { nodeKey } : {}),
+      ...(field ? { field } : {}),
+      message,
+      ...(edge ? { edge } : {}),
+    })
   }
 
   const keys = new Set<string>()
@@ -86,9 +98,17 @@ function validateGraph(nodes: DslNode[], edges: DslEdge[], scope: GraphScope): V
     const src = byKey.get(e.from)
     if (!src) continue
     if (!BRANCH_NODE_TYPES.has(src.type)) {
-      at(e.from, `只有 condition / human_gate 能出分支边，${e.from} 是 ${src.type}`)
+      at(e.from, `只有 condition / human_gate 能出分支边，${e.from} 是 ${src.type}`, undefined, {
+        from: e.from,
+        to: e.to,
+        branch: e.branch,
+      })
     } else if (src.type === 'human_gate' && e.branch !== 'approved' && e.branch !== 'rejected') {
-      at(e.from, `human_gate 的分支只能是 approved / rejected，当前是「${e.branch}」`)
+      at(e.from, `human_gate 的分支只能是 approved / rejected，当前是「${e.branch}」`, undefined, {
+        from: e.from,
+        to: e.to,
+        branch: e.branch,
+      })
     }
   }
 
@@ -105,7 +125,12 @@ function validateGraph(nodes: DslNode[], edges: DslEdge[], scope: GraphScope): V
     const out = outgoing.get(n.key) ?? []
     for (const e of out) {
       if (!e.branch || !e.branch.trim()) {
-        at(n.key, `${n.type} 节点「${n.key}」到「${e.to}」的出边缺少分支标签，分支节点必须标明分支`)
+        at(
+          n.key,
+          `${n.type} 节点「${n.key}」到「${e.to}」的出边缺少分支标签，分支节点必须标明分支`,
+          undefined,
+          { from: e.from, to: e.to },
+        )
       }
     }
     const labels = new Set(
@@ -210,7 +235,11 @@ function validateGraph(nodes: DslNode[], edges: DslEdge[], scope: GraphScope): V
       const allowed = new Set([...names, String(cfg.elseBranch ?? '')])
       for (const e of edges) {
         if (e.from === n.key && e.branch && !allowed.has(e.branch)) {
-          at(n.key, `分支边「${e.branch}」不在 cases / elseBranch 里，永远不会命中`)
+          at(n.key, `分支边「${e.branch}」不在 cases / elseBranch 里，永远不会命中`, undefined, {
+            from: e.from,
+            to: e.to,
+            branch: e.branch,
+          })
         }
       }
     }

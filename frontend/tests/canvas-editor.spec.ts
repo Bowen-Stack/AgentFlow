@@ -1,8 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { ApiError } from '@/api/http'
 import type * as ApiModule from '@/api'
 import CanvasEditorView from '@/views/CanvasEditorView.vue'
+
+// 每个用例结束卸载挂载的画布：避免上一个用例的防抖保存定时器 / 键盘监听串到下一个用例
+enableAutoUnmount(afterEach)
 
 const mocks = vi.hoisted(() => ({
   detail: vi.fn(),
@@ -13,8 +16,10 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   models: vi.fn(),
   connections: vi.fn(),
+  workflowList: vi.fn(),
   leaveGuard: null as null | (() => boolean | Promise<boolean> | void),
   role: null as string | null,
+  query: {} as Record<string, unknown>,
 }))
 
 vi.mock('@/api', async (importOriginal) => {
@@ -27,6 +32,7 @@ vi.mock('@/api', async (importOriginal) => {
       saveDraft: mocks.saveDraft,
       create: mocks.create,
       freeze: mocks.freeze,
+      list: mocks.workflowList,
     },
     executionApi: { ...actual.executionApi, trigger: mocks.trigger },
     llmApi: { ...actual.llmApi, models: mocks.models },
@@ -44,7 +50,7 @@ vi.mock('@/stores/auth', () => ({
 }))
 
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ params: { id: 'wf-1' } }),
+  useRoute: () => ({ params: { id: 'wf-1' }, query: mocks.query }),
   useRouter: () => ({
     push: mocks.push,
     beforeEach: (fn: () => boolean | Promise<boolean> | void) => {
@@ -59,8 +65,15 @@ vi.mock('vue-router', () => ({
 vi.mock('@vue-flow/core', () => ({
   VueFlow: {
     name: 'VueFlow',
-    props: ['nodes', 'edges', 'deleteKeyCode', 'fitViewOnInit'],
-    emits: ['connect', 'nodeClick', 'edgeClick', 'paneClick', 'nodesInitialized', 'update:nodes', 'update:edges'],
+    props: [
+      'nodes', 'edges', 'deleteKeyCode', 'fitViewOnInit', 'onlyRenderVisibleElements',
+      'nodesDraggable', 'nodesConnectable', 'edgesUpdatable',
+    ],
+    emits: [
+      'connect', 'nodeClick', 'edgeClick', 'paneClick', 'nodesInitialized',
+      'update:nodes', 'update:edges', 'edgeUpdate', 'init', 'move',
+      'nodeDragStart', 'nodeDragStop', 'selectionEnd', 'selectionDragStop',
+    ],
     template: '<div class="flow-stub"><slot /></div>',
   },
   Handle: { name: 'Handle', template: '<span />' },
@@ -158,6 +171,9 @@ describe('画布交互', () => {
   beforeEach(() => {
     mocks.leaveGuard = null
     mocks.role = null
+    mocks.query = {}
+    mocks.workflowList.mockReset()
+    mocks.workflowList.mockResolvedValue({ items: [], nextCursor: null })
     mocks.detail.mockReset()
     mocks.saveDraft.mockReset()
     mocks.saveDraft.mockResolvedValue({ ok: true, checksum: 'sum-draft' })
@@ -733,5 +749,349 @@ describe('画布交互', () => {
     expect(mocks.saveDraft).toHaveBeenLastCalledWith('wf-copy', expect.objectContaining({ dslVersion: '1.0' }))
     expect(mocks.push).toHaveBeenCalledWith({ name: 'editor', params: { id: 'wf-copy' } })
     mountResult.unmount()
+  })
+})
+
+describe('画布交互增强（第二轮）', () => {
+  const EMPTY_DSL = { dslVersion: '1.0', variables: {}, nodes: [], edges: [] }
+
+  beforeEach(() => {
+    mocks.leaveGuard = null
+    mocks.role = null
+    mocks.query = {}
+    mocks.workflowList.mockReset()
+    mocks.workflowList.mockResolvedValue({ items: [], nextCursor: null })
+    mocks.detail.mockReset()
+    mocks.saveDraft.mockReset()
+    mocks.saveDraft.mockResolvedValue({ ok: true, checksum: 'sum-draft' })
+    mocks.create.mockReset()
+    mocks.create.mockResolvedValue({ id: 'wf-copy' })
+    mocks.freeze.mockReset()
+    mocks.freeze.mockResolvedValue({ id: 'v-9', versionNo: 1, dslChecksum: 'sum-draft' })
+    mocks.trigger.mockReset()
+    mocks.trigger.mockResolvedValue({ executionId: 'ex-1' })
+    mocks.connections.mockReset()
+    mocks.connections.mockResolvedValue([
+      {
+        id: 'c-deepseek',
+        tenantId: 'space-alpha',
+        name: 'deepseek',
+        type: 'LLM',
+        authType: 'API_KEY',
+        config: { models: ['deepseek-chat'], defaultModel: 'deepseek-chat' },
+        enabled: true,
+        hasCredential: true,
+        inherited: false,
+      },
+    ])
+    mocks.models.mockReset()
+    mocks.models.mockResolvedValue({
+      configured: true,
+      defaultModel: 'deepseek-chat',
+      models: ['deepseek-chat', 'deepseek-reasoner'],
+      error: null,
+    })
+  })
+
+  function nodesOf(wrapper: Awaited<ReturnType<typeof mountCanvas>>) {
+    return flow(wrapper).props('nodes') as {
+      id: string
+      position: { x: number; y: number }
+      selected?: boolean
+      data: { nodeType: string; label: string; config: Record<string, unknown> }
+    }[]
+  }
+
+  function edgesOf(wrapper: Awaited<ReturnType<typeof mountCanvas>>) {
+    return flow(wrapper).props('edges') as { id: string; source: string; target: string; label?: string }[]
+  }
+
+  it('把节点从面板拖到画布时，新节点落在松开鼠标的位置', async () => {
+    const wrapper = await mountCanvas()
+    await wrapper.find('.af-pane').trigger('drop', {
+      clientX: 123,
+      clientY: 77,
+      dataTransfer: {
+        getData: (type: string) => (type === 'application/x-agentflow-node' ? 'llm' : ''),
+      },
+    })
+    await flushPromises()
+    const created = nodesOf(wrapper).find((n) => n.id.startsWith('llm_'))
+    expect(created).toBeTruthy()
+    expect(created!.position).toEqual({ x: 123, y: 77 })
+  })
+
+  it('Ctrl+Z / Ctrl+Shift+Z 撤销与重做新增节点和配置修改', async () => {
+    const wrapper = await mountCanvas()
+    const llmBtn = wrapper
+      .find('.af-palette')
+      .findAll('button')
+      .find((b) => b.find('.af-palette__type').text() === 'llm')
+    await llmBtn!.trigger('click')
+    await flushPromises()
+    expect(nodesOf(wrapper)).toHaveLength(4)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true }))
+    await flushPromises()
+    expect(nodesOf(wrapper)).toHaveLength(3)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, shiftKey: true }))
+    await flushPromises()
+    expect(nodesOf(wrapper)).toHaveLength(4)
+
+    // 配置修改同样可撤销
+    flow(wrapper).vm.$emit('nodeClick', { node: { id: 'draft' } })
+    await flushPromises()
+    const drawer = wrapper.findComponent({ name: 'ConfigDrawer' })
+    drawer.vm.$emit('update', {
+      key: 'draft',
+      type: 'llm',
+      config: { provider: 'openai-compatible', model: 'changed-model', promptTemplate: '{{ vars.question }}' },
+    })
+    await flushPromises()
+    expect(nodesOf(wrapper).find((n) => n.id === 'draft')?.data.config.model).toBe('changed-model')
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true }))
+    await flushPromises()
+    expect(nodesOf(wrapper).find((n) => n.id === 'draft')?.data.config.model).toBe('deepseek-chat')
+  })
+
+  it('拖动节点位置后 Ctrl+Z 恢复到拖动前的位置', async () => {
+    const wrapper = await mountCanvas()
+    const before = nodesOf(wrapper).find((n) => n.id === 'draft')!.position
+    const moved = nodesOf(wrapper).map((n) =>
+      n.id === 'draft' ? { ...n, position: { x: 640, y: 420 } } : n,
+    )
+    flow(wrapper).vm.$emit('nodeDragStart', { nodes: [moved[1]] })
+    flow(wrapper).vm.$emit('update:nodes', moved)
+    await flushPromises()
+    flow(wrapper).vm.$emit('nodeDragStop', { nodes: [moved[1]] })
+    await flushPromises()
+    expect(nodesOf(wrapper).find((n) => n.id === 'draft')!.position).toEqual({ x: 640, y: 420 })
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true }))
+    await flushPromises()
+    expect(nodesOf(wrapper).find((n) => n.id === 'draft')!.position).toEqual(before)
+  })
+
+  it('拖动连线端点改接节点；违反连线规则时保持原连线并提示', async () => {
+    const wrapper = await mountCanvas()
+    // 非法：把终点改到 start
+    flow(wrapper).vm.$emit('edgeUpdate', {
+      edge: { id: 'draft->end' },
+      connection: { source: 'draft', target: 'start' },
+    })
+    await flushPromises()
+    expect(edgesOf(wrapper).map((e) => e.id)).toEqual(['start->draft', 'draft->end'])
+    expect(wrapper.text()).toContain('start 是入口')
+
+    // 合法：draft->end 改接为 start->end
+    flow(wrapper).vm.$emit('edgeUpdate', {
+      edge: { id: 'draft->end' },
+      connection: { source: 'start', target: 'end' },
+    })
+    await flushPromises()
+    expect(edgesOf(wrapper).map((e) => e.id)).toEqual(['start->draft', 'start->end'])
+  })
+
+  it('Ctrl 多选后可批量复制粘贴（含节点间连线）并批量删除', async () => {
+    const wrapper = await mountCanvas()
+    flow(wrapper).vm.$emit('nodeClick', { node: { id: 'draft' } })
+    await flushPromises()
+    flow(wrapper).vm.$emit('nodeClick', { node: { id: 'end' }, event: { ctrlKey: true } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('已选 2 个节点')
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true }))
+    await flushPromises()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true }))
+    await flushPromises()
+    expect(nodesOf(wrapper)).toHaveLength(5)
+    // 原 2 条 + 复制出来的 draft->end
+    expect(edgesOf(wrapper)).toHaveLength(3)
+    const pasted = edgesOf(wrapper).filter((e) => !['start->draft', 'draft->end'].includes(e.id))
+    expect(pasted).toHaveLength(1)
+    expect(nodesOf(wrapper).filter((n) => n.selected).length).toBe(2)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete' }))
+    await flushPromises()
+    expect(nodesOf(wrapper)).toHaveLength(3)
+    expect(edgesOf(wrapper)).toHaveLength(2)
+  })
+
+  it('校验问题可点开列表并点击定位选中对应连线', async () => {
+    const broken = {
+      ...CONDITION_DSL,
+      edges: [
+        { from: 'start', to: 'gate' },
+        { from: 'gate', to: 'end' },
+      ],
+    }
+    const wrapper = await mountCanvas(broken)
+    const issueBtn = wrapper.findAll('button').find((b) => b.text().includes('处校验问题'))
+    expect(issueBtn).toBeTruthy()
+    await issueBtn!.trigger('click')
+    await flushPromises()
+    const panel = wrapper.find('.af-issue-panel')
+    expect(panel.exists()).toBe(true)
+    const item = panel.findAll('.af-issue-panel__item').find((b) => b.text().includes('缺少分支标签'))
+    expect(item).toBeTruthy()
+    await item!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.af-selection').text()).toContain('连线 gate → end')
+  })
+
+  it('运行前存在阻塞校验问题时在弹窗提示并禁用触发执行', async () => {
+    const wrapper = await mountCanvas(CONDITION_DSL)
+    await wrapper.findAll('button').find((b) => b.text() === '运行')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.af-modal').text()).toContain('处校验问题，修复后才能运行')
+    const confirm = wrapper.findAll('button').find((b) => b.text() === '触发执行')
+    expect(confirm!.attributes('disabled')).toBeDefined()
+    await confirm!.trigger('click')
+    await flushPromises()
+    expect(mocks.trigger).not.toHaveBeenCalled()
+  })
+
+  it('接口返回的字段级校验错误完整展示（不丢失字段与说明）', async () => {
+    mocks.saveDraft.mockRejectedValue(
+      new ApiError({
+        status: 422,
+        title: 'Unprocessable Entity',
+        detail: 'DSL validation failed',
+        code: 'DSL-VALIDATION-001',
+        traceId: 'trace-422',
+        errors: [
+          { field: 'gate', message: 'DSL-BRANCH-001: branch gate is missing an edge for low' },
+          { field: '-', message: 'DSL-REF-001: 引用未声明变量 vars.ghost' },
+        ],
+      } as never),
+    )
+    const wrapper = await mountCanvas({ draftChecksum: 'sum-0' })
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+    const box = wrapper.find('.af-error-box')
+    expect(box.text()).toContain('gate')
+    expect(box.text()).toContain('DSL-BRANCH-001: branch gate is missing an edge for low')
+    expect(box.text()).toContain('DSL-REF-001: 引用未声明变量 vars.ghost')
+  })
+
+  it('新用户第一次进入空白画布时显示三步引导，并可打开可直接运行的示例模板', async () => {
+    window.localStorage.clear()
+    const wrapper = await mountCanvas(EMPTY_DSL)
+    expect(wrapper.text()).toContain('1 · 添加节点')
+    await wrapper.findAll('button').find((b) => b.text() === '下一步')!.trigger('click')
+    expect(wrapper.text()).toContain('2 · 连接与配置')
+    await wrapper.findAll('button').find((b) => b.text() === '下一步')!.trigger('click')
+    expect(wrapper.text()).toContain('3 · 运行与调试')
+    await wrapper.findAll('button').find((b) => b.text() === '打开示例模板')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('从模板新建')
+    expect(wrapper.text()).toContain('单模型问答')
+    expect(window.localStorage.getItem('af.canvas.onboarded.v1')).toBe('1')
+    window.localStorage.clear()
+  })
+
+  it('从执行详情跳转而来的 node + preview 参数会定位节点并打开试跑面板', async () => {
+    mocks.query = { node: 'draft', preview: '1' }
+    const wrapper = await mountCanvas()
+    await flushPromises()
+    expect(wrapper.text()).toContain('试跑到这里')
+    expect(wrapper.find('.af-selection').text()).toContain('节点 draft')
+  })
+
+  it('节点较多时开启视口裁剪并显示缩略图，小图不显示', async () => {
+    const small = await mountCanvas()
+    expect(flow(small).props('onlyRenderVisibleElements')).toBe(false)
+    expect(small.find('.af-minimap').exists()).toBe(false)
+
+    const many: {
+      key: string
+      type: string
+      config: Record<string, unknown>
+    }[] = [{ key: 'start', type: 'start', config: {} }]
+    for (let i = 0; i < 30; i += 1) {
+      many.push({
+        key: `n${i}`,
+        type: 'transform',
+        config: { mappings: [{ target: `vars.v${i}`, template: 'x' }] },
+      })
+    }
+    many.push({ key: 'end', type: 'end', config: { resultMapping: { out: '{{ vars.v0 }}' } } })
+    const edges = many.slice(1).map((n, i) => ({ from: many[i].key, to: n.key }))
+    const big = await mountCanvas({
+      dslVersion: '1.0',
+      variables: {},
+      nodes: many.map((n, i) => ({ ...n, position: { x: i * 210, y: (i % 4) * 120 } })),
+      edges,
+    })
+    await flushPromises()
+    expect(flow(big).props('onlyRenderVisibleElements')).toBe(true)
+    expect(big.find('.af-minimap').exists()).toBe(true)
+    expect(big.findAll('.af-minimap__node').length).toBeGreaterThanOrEqual(32)
+  })
+
+  it('框选结束后同步选中集合，可批量移动与删除（保留至少一个 end）', async () => {
+    const wrapper = await mountCanvas()
+    const store = {
+      getSelectedNodes: { value: [{ id: 'start' }, { id: 'draft' }] },
+      fitView: vi.fn(),
+      setCenter: vi.fn(),
+    }
+    flow(wrapper).vm.$emit('init', store)
+    await flushPromises()
+    flow(wrapper).vm.$emit('selectionEnd')
+    await flushPromises()
+    expect(wrapper.text()).toContain('已选 2 个节点')
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete' }))
+    await flushPromises()
+    expect(nodesOf(wrapper).map((n) => n.id)).toEqual(['end'])
+    expect(edgesOf(wrapper)).toHaveLength(0)
+  })
+
+  it('缩略图点击会通过 Vue Flow 实例移动视口', async () => {
+    const chain: { key: string; type: string; config: Record<string, unknown> }[] = Array.from(
+      { length: 5 },
+      (_, i) => ({
+        key: i === 0 ? 'start' : `t${i}`,
+        type: i === 0 ? 'start' : 'transform',
+        config: i === 0 ? {} : { mappings: [{ target: `vars.v${i}`, template: 'x' }] },
+      }),
+    )
+    chain.push({ key: 'end', type: 'end', config: { resultMapping: { out: 'x' } } })
+    const dsl = {
+      dslVersion: '1.0',
+      variables: {},
+      nodes: chain.map((n, i) => ({ ...n, position: { x: i * 220, y: 120 } })),
+      edges: chain.slice(1).map((n, i) => ({ from: chain[i].key, to: n.key })),
+    }
+    const wrapper = await mountCanvas(dsl)
+    const setCenter = vi.fn()
+    flow(wrapper).vm.$emit('init', { setCenter, fitView: vi.fn() })
+    await flushPromises()
+    const minimap = wrapper.find('.af-minimap')
+    expect(minimap.exists()).toBe(true)
+    await minimap.find('svg').trigger('pointerdown', { clientX: 80, clientY: 50, pointerId: 1 })
+    expect(setCenter).toHaveBeenCalled()
+  })
+
+  it('窄屏下画布退化为只读预览并说明原因', async () => {
+    const original = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 800 })
+    try {
+      const wrapper = await mountCanvas()
+      window.dispatchEvent(new Event('resize'))
+      await flushPromises()
+      expect(wrapper.text()).toContain('窄屏只读预览')
+      expect(wrapper.find('.af-palette').exists()).toBe(false)
+      const run = wrapper.findAll('button').find((b) => b.text() === '运行')
+      expect(run!.attributes('disabled')).toBeDefined()
+      expect(run!.attributes('title')).toContain('窄屏')
+      expect(flow(wrapper).props('nodesDraggable')).toBe(false)
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: original })
+      window.dispatchEvent(new Event('resize'))
+    }
   })
 })
