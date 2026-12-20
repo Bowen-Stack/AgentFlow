@@ -38,6 +38,14 @@ public class DbSideEffectLedger implements SideEffectLedger {
             return LedgerResult.of(Decision.IN_FLIGHT);
         }
         if (existing != null) {
+            if ("IN_PROGRESS".equals(existing.status())) {
+                // AF3-19：租约过期的在途记录原子转为 UNKNOWN（结果未知），不再永久 IN_FLIGHT
+                int expired = repo.expireStaleInProgress(key);
+                if (expired == 1) {
+                    log.warn("side-effect in-flight lease expired, marked UNKNOWN: {}", key);
+                    return LedgerResult.of(Decision.UNKNOWN_NEEDS_RECONCILIATION);
+                }
+            }
             return decide(existing);
         }
         // 原子占位：插入成功说明拿到执行权；并发下另一个执行者先插入时返回 false，
@@ -58,9 +66,14 @@ public class DbSideEffectLedger implements SideEffectLedger {
             log.warn("side-effect ledger re-read failed for {}; refusing to replay: {}", key, e);
             return LedgerResult.of(Decision.IN_FLIGHT);
         }
-        return existing == null
-                ? LedgerResult.of(Decision.IN_FLIGHT)
-                : decide(existing);
+        if (existing == null) {
+            return LedgerResult.of(Decision.IN_FLIGHT);
+        }
+        if ("IN_PROGRESS".equals(existing.status())
+                && repo.expireStaleInProgress(key) == 1) {
+            return LedgerResult.of(Decision.UNKNOWN_NEEDS_RECONCILIATION);
+        }
+        return decide(existing);
     }
 
     private static LedgerResult decide(SideEffectRow row) {

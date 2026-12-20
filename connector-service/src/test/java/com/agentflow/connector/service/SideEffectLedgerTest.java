@@ -34,6 +34,32 @@ class SideEffectLedgerTest {
     }
 
     @Test
+    void expiredInProgressLeaseIsMarkedUnknownInsteadOfBlockingForever() {
+        // AF3-19：进程崩溃后 IN_PROGRESS 租约过期，原子回收为 UNKNOWN，不再永久 CONN-INFLIGHT
+        when(repo.findSideEffect(KEY)).thenReturn(Optional.of(new SideEffectRow(
+                KEY, "tenant", "conn", "charge", "IN_PROGRESS", null, null)));
+        when(repo.expireStaleInProgress(KEY)).thenReturn(1);
+
+        SideEffectLedger.LedgerResult r =
+                ledger.acquire(KEY, "tenant", "conn", "charge");
+
+        assertThat(r.decision()).isEqualTo(SideEffectLedger.Decision.UNKNOWN_NEEDS_RECONCILIATION);
+        verify(repo).expireStaleInProgress(KEY);
+    }
+
+    @Test
+    void liveInProgressLeaseStillReturnsInFlight() {
+        when(repo.findSideEffect(KEY)).thenReturn(Optional.of(new SideEffectRow(
+                KEY, "tenant", "conn", "charge", "IN_PROGRESS", null, null)));
+        when(repo.expireStaleInProgress(KEY)).thenReturn(0);
+
+        SideEffectLedger.LedgerResult r =
+                ledger.acquire(KEY, "tenant", "conn", "charge");
+
+        assertThat(r.decision()).isEqualTo(SideEffectLedger.Decision.IN_FLIGHT);
+    }
+
+    @Test
     void completedResultIsReusedWithoutNewExternalCall() {
         when(repo.findSideEffect(KEY)).thenReturn(Optional.of(new SideEffectRow(
                 KEY, "tenant", "conn", "charge", "COMPLETED", "{\"txn\":\"T-1\"}", null)));

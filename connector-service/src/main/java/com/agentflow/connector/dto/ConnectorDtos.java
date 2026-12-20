@@ -36,4 +36,11 @@ public final class ConnectorDtos {
 
     public record IdSummary(String id, String name, String tenantId) {
     }
+
+    /** 管理端外部调用记录视图（AF3-19）。 */
+    public record SideEffectView(String idempotencyKey, String tenantId, String connectorId,
+                                 String operation, String status, String errorCode,
+                                 java.sql.Timestamp createdAt, java.sql.Timestamp updatedAt,
+                                 java.sql.Timestamp leaseExpiresAt) {
+    }
 }
