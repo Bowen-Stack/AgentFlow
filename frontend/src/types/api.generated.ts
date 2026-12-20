@@ -173,7 +173,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["retry"];
+        post: operations["adminKnowledgeCleanupRetry"];
         delete?: never;
         options?: never;
         head?: never;
@@ -251,7 +251,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["export"];
+        get: operations["exportAccountData"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2095,7 +2095,7 @@ export interface operations {
             };
         };
     };
-    retry: {
+    adminKnowledgeCleanupRetry: {
         parameters: {
             query?: never;
             header?: never;
@@ -2205,7 +2205,7 @@ export interface operations {
             };
         };
     };
-    export: {
+    exportAccountData: {
         parameters: {
             query?: never;
             header?: never;

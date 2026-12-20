@@ -84,7 +84,9 @@ async function runNow(): Promise<void> {
       >
         保留期配置位于 <span class="mono">workflow-service/src/main/resources/application.yml</span>
         的 <span class="mono">agentflow.retention.*</span>（本地示例见
-        <span class="mono">ops/env/local.env.example</span>，生产通过部署环境变量注入）。
+        <span class="mono">ops/env/local.env.example</span>，生产通过部署环境变量注入）；
+        完整的数据保留期、归档表、审计清理前置条件与回滚说明见
+        <span class="mono">docs/03-operations/retention.md</span>。
         后台默认每天 03:15 自动执行；下面的按钮用于运维排查或演练时手动触发一轮。
       </p>
       <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
