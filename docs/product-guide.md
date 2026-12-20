@@ -61,6 +61,8 @@ flowchart LR
 | 真实模型调用（进程级 OpenAI 兼容端点 / 连接器注入凭据），密钥不落库不进日志 | P0 |
 | 单节点试跑：目标节点 + 全部上游真实跑一遍，不落执行记录；循环 / 并行 / 审批 / 子图内 / 上游含这些结构的节点禁用入口并说明原因 | 已实现 |
 | 失败恢复：失败执行可「重试」（沿用相同版本 / 入参 / 策略）与「从失败的节点开始调试」（回画布定位节点并打开试跑） | 已实现 |
+| 账户与数据治理：账户设置导出我的数据 / 注销账号（二次确认、409 具体原因）；管理端租户月度限额编辑、外部调用记录处置（标记结果未知 / 删除）、知识库向量清理任务查看与重试、保留期归档手动触发 | 已实现 |
+| 实时连接保护：每用户 SSE 连接数上限（`AF_SSE_MAX_CONNECTIONS_PER_USER`，默认 5），超限停止自动重连并提示 | 已实现 |
 | 画布易用性：变量与上游输出引用选择器、连接器 / 子工作流下拉、MCP 清单与 Agent 工具结构化编辑、并行分支增删改、变量默认值与说明、节点使用说明、首次引导与示例模板、提示词疑似密钥警告、窄屏只读预览 | 已实现 |
 | 运行入参表单（按变量声明渲染控件，必填前置拦截）；工作流级默认模型 `defaults.llm` | 已实现 |
 | Webhook / 定时触发：令牌入口（列表打码、完整令牌只在创建/轮换时返回）、HMAC 签名（新触发器默认要求签名）、幂等键、限流、审计（V010） | 已实现 |
@@ -176,8 +178,8 @@ WSL2：把第 3 步换成 `bash scripts/start-dev.sh`（先 `./scripts/stop-dev.
 | 触发执行 403 | 用的是 `viewer@agentflow.dev`，该角色不能触发；换 admin 或 editor。 |
 | 审批中心是空的 | 用 `editor@agentflow.dev` 登录看不到 admin 的待办；换 admin。 |
 | 首次启动没有账号 / 忘记口令 | `start-dev` 的演示口令在启动输出里（静态种子默认 `agentflow123`）；新用户由管理员或空间 OWNER/ADMIN 在「管理 → 邀请码」生成邀请码，在登录页「使用邀请码注册」。详见 README 的 FAQ。 |
-| 前后端不同源跨域失败 | 推荐同源部署（前端 nginx / Vite 反代 `/api`）；分域部署需配置 `AF_CORS_ALLOWED_ORIGINS`，且当前网关允许头尚未包含 `X-Space-Id` 与 `If-Match`，跨域直连需先补齐后端配置。 |
-| Webhook 返回 401 / 签名校验失败 | 新触发器默认要求签名：带 `X-AF-Signature: sha256=HMAC_SHA256(secret, timestamp + "." + rawBody)` 与 `X-AF-Timestamp`（±300 秒），可带 `X-AF-Idempotency-Key`；列表与只读成员看不到完整令牌。 |
+| 前后端不同源跨域失败 | 推荐同源部署（前端 nginx / Vite 反代 `/api`）；分域部署需配置 `AF_CORS_ALLOWED_ORIGINS` 为前端正式来源并开启凭据；网关 CORS 已允许 `X-Space-Id`、`If-Match`、`X-AF-Signature`、`X-AF-Timestamp`、`X-AF-Nonce`、`X-AF-Idempotency-Key` 等请求头。 |
+| Webhook 返回 401 / 签名校验失败 | 新触发器默认要求签名：带 `X-AF-Signature: sha256=HMAC_SHA256(secret, timestamp + "." + nonce + "." + rawBody)`、`X-AF-Timestamp`（±300 秒）与 `X-AF-Nonce`（8–128 位，600 秒内一次性），可带 `X-AF-Idempotency-Key`；列表与只读成员看不到完整令牌。 |
 | 「运行」按钮可用但弹窗里「触发执行」是灰的 | 画布存在阻塞校验问题或必填入参未填；按弹窗列出的问题点击定位修复后重试。 |
 | 试跑按钮是灰的 | 循环 / 并行 / 审批 / 子图内 / 上游含这些结构的节点不支持裁剪试跑，hover 可看原因；用「运行」跑完整流程。 |
 | 窄屏下画布不能编辑 | 宽度小于 900px 自动进入只读预览，宽屏恢复。 |
@@ -277,13 +279,17 @@ $env:AF_LANGFUSE_SECRET_KEY  = '<AgentFlow project 的 sk>'
 画布工具条「触发」进入该工作流的触发页（`/workflows/:id/triggers`）。触发跑的是**已发布版本**，与画布草稿无关；没发布就先「冻结并发布」，否则触发会以 409 结束。
 
 ```bash
-# Webhook：令牌即凭据；带签名时时间戳必填且参与 HMAC
+# Webhook：令牌即凭据；新触发器默认必须签名，签名覆盖 timestamp + nonce + 原始请求体
 TS=$(date +%s)
+NONCE=$(openssl rand -hex 16)   # 8–128 位 [A-Za-z0-9._~-]
 BODY='{"question":"退款怎么申请"}'
+SIG=$(printf '%s.%s.%s' "$TS" "$NONCE" "$BODY" \
+  | openssl dgst -sha256 -hmac "$SECRET" -hex | cut -d' ' -f2)
 curl -X POST 'http://127.0.0.1:8080/api/v1/hooks/<token>' \
   -H 'Content-Type: application/json' \
-  -H "X-AF-Signature: sha256=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" -hex | cut -d' ' -f2)" \
+  -H "X-AF-Signature: sha256=$SIG" \
   -H "X-AF-Timestamp: $TS" \
+  -H "X-AF-Nonce: $NONCE" \
   -H 'X-AF-Idempotency-Key: order-2024-0001' \
   -d "$BODY"
 ```
@@ -291,8 +297,9 @@ curl -X POST 'http://127.0.0.1:8080/api/v1/hooks/<token>' \
 | 项 | 语义 |
 |---|---|
 | `token` | 24 字节 Base64URL，写在路径里；完整令牌只在创建/轮换时返回一次，列表里是打码值，只读成员看不到完整入口地址；轮换后旧链接立即失效 |
-| `X-AF-Signature` | `sha256=HMAC_SHA256(secret, timestamp + "." + 原始请求体)`；新触发器默认要求签名（`requireSignature=true`），显式关闭后仅凭令牌鉴权；比较用常量时间 |
+| `X-AF-Signature` | `sha256=HMAC_SHA256(secret, timestamp + "." + nonce + "." + 原始请求体)`；新触发器默认要求签名（`requireSignature=true`），显式关闭后仅凭令牌鉴权；比较用常量时间 |
 | `X-AF-Timestamp` | 秒级时间戳；**带签名时必填**，偏差超过 300 秒直接拒，且参与 HMAC——剥离时间戳必然验签失败（防重放） |
+| `X-AF-Nonce` | **带签名时必填**；8–128 位 `[A-Za-z0-9._~-]`；验签通过后写入 Redis 一次性记录（TTL 600 秒），同一 nonce 窗口内复用返回 403；无效签名不消耗 nonce；Redis 不可用时 fail-closed（`WF-STATE-001`） |
 | `X-AF-Idempotency-Key` | 同一 key 重复投递只执行一次，第二次回 `idempotentReplay: true` |
 | 限流 | 每个触发入口 60 次/分钟（Redis 固定窗口），超限 `AGT-RATE_LIMIT-001` |
 | 停用 | 触发页关掉「启用」后入口返回 409，不再执行 |
@@ -460,7 +467,8 @@ git add docs/openapi/java-*.json
 
 - 生产编排：在 `ops/docker-compose.infra.yml` + `ops/docker-compose.app.yml` 之上叠加 `ops/docker-compose.prod.yml`；必填变量模板见 `ops/env/prod.env.example`，缺失即配置失败，应用镜像由 `AF_IMAGE_TAG` 固定，服务带资源上限、日志轮转与安全 Cookie。用法与更完整的说明见 [README 的生产部署、备份与恢复](../README.md#生产部署备份与恢复)。
 - 前端容器使用 `frontend/nginx.conf`：已加 CSP、`X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`、`Permissions-Policy` 等响应头；字体自托管在 `frontend/public/fonts/`（拉丁子集），中文回落系统字体，不请求外部字体服务。
-- 备份与恢复：MySQL 业务库、PostgreSQL 事件库与部署密钥（`AF_CRED_MASTER_KEY` 等）需要定期备份并做恢复演练；Redis 租约/预算/缓存可重建。仓库目前未附带自动备份脚本，建议在部署环境用 `mysqldump` / `pg_dump` 定期导出；版本回滚步骤见 [ops/rollback-runbook.md](../ops/rollback-runbook.md)。
+- 备份与恢复：仓库提供 MySQL / PostgreSQL 逻辑备份与恢复脚本、cron / systemd timer 计划任务示例，见 [`ops/backup/`](../ops/backup/) 与完整文档 [`docs/03-operations/backup-restore.md](03-operations/backup-restore.md)（备份范围、变量说明、恢复步骤与演练）；`AF_CRED_MASTER_KEY` 等部署密钥需随密钥管理系统单独备份，Redis 租约/预算/缓存可重建。备份文件需放入受控磁盘或对象存储并自行配置加密与异地保留（脚本不会上传外部存储）。
+- 监控与升级：Prometheus / Alertmanager 最小部署、真实指标告警规则与覆盖边界见 [`ops/monitoring/README.md`](../ops/monitoring/README.md)（`docker compose -f ops/monitoring/docker-compose.monitoring.yml up -d`）；存量库升级与 Flyway checksum 核对见 [`docs/03-operations/upgrade.md`](03-operations/upgrade.md)。
 
 ## 安全
 
@@ -526,7 +534,7 @@ git add docs/openapi/java-*.json
 - 失败执行的「重试」依赖 `ExecutionCreated` 事件里的入参快照：事件写入前已对 PII 做过脱敏，因此重试使用脱敏后的值；没有保存入参的旧执行会提示无法重试，需回到画布重新运行。若需要严格复用原始入参，需要后端新增专门的 retry 接口或保存加密入参。
 - 单节点试跑只支持根层且目标与上游均不含 loop / parallel / human_gate 的节点；其他情况按钮禁用并提示原因。
 - 触发器签名：新触发器默认要求签名；第一轮修复之前创建的旧触发器保持原设置。只读成员看不到完整触发令牌与地址。
-- 跨域直连部署时，网关当前 CORS 允许头未包含 `X-Space-Id` 与 `If-Match`；推荐使用前端 nginx / Vite 同源反代。
+- 跨域直连部署时需配置 `AF_CORS_ALLOWED_ORIGINS`；网关 CORS 已允许 `X-Space-Id`、`If-Match` 与 Webhook 签名头，但仍推荐使用前端 nginx / Vite 同源反代以避免 Cookie SameSite 问题。
 - 文档截图拍摄于较早版本，尚未重新采集（见「界面」一节的说明）。
 
 ## 目录
