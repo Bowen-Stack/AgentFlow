@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily AgentFlow PostgreSQL backup timer
+
+[Timer]
+# 每天 03:00（服务器本地时区）执行，与 MySQL 备份错开；宿主机停机错过时补跑一次。
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+RandomizedDelaySec=300
+Unit=agentflow-postgres-backup.service
+
+[Install]
+WantedBy=timers.target

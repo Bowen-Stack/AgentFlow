@@ -36,7 +36,44 @@
 
 连接器更新（PATCH `/connectors/{id}`）的 `config` 合并规则：`config.headers` 按键合并——请求中出现的键覆盖对应请求头，值为 `null` 或空字符串表示显式删除该请求头；请求中未出现但库内存在的敏感请求头自动保留（前端回传脱敏配置不会清掉隐藏凭据头），非敏感头以请求为准（未给出即删除）。顶层认证相关字段（`auth`/`oauth`/`apiKey` 等名称命中敏感词的字段）同理：请求缺省时沿用库内值，传 `null` 或空字符串表示显式删除，传其他值则以请求为准。请求完全省略 `config.headers` 时沿用库内整张表（保持向后兼容）。
 
-横切规则：跨租户访问一律 404 `WF-NOT_FOUND-001`；`policy` 超租户上限时 gateway 钳制到上限并写审计 `WF-POLICY-CLAMPED`（请求被下调）；Kill Switch 开启时执行类请求 503 `AGT-UPSTREAM-003`。
+横切规则：跨租户访问一律 404 `WF-NOT_FOUND-001`；`policy.tokenBudget` / `maxSteps` / `deadlineMs` 必须为正数（0 或负数返回 400 `COM-VALIDATION-001`，与引擎一致），超出租户上限时钳制到上限并写审计 `WF-POLICY-CLAMPED`（请求被下调）；Kill Switch 开启时执行类请求 503 `AGT-UPSTREAM-003`。
+
+#### 4.1.1 Webhook 触发与签名（V026 口径）
+
+触发入口 `POST /api/v1/hooks/<token>`（以及只读自检 `POST /api/v1/hooks/<token>/probe`）
+走网关免认证前缀 `/api/v1/hooks/`，**路径里的 token 是入口凭据**。
+
+| 项 | 行为（以当前实现为准） |
+|---|---|
+| 新触发器 | 创建触发器（`POST /api/v1/workflows/{id}/triggers`）时 `requireSignature` 缺省为 `true`：**必须携带 `X-AF-Signature`** 才能调用 webhook，否则拒绝（`WF-FORBIDDEN-001`，`X-AF-Signature is required for this trigger`）。创建时显式传 `requireSignature: false` 才允许无签名调用 |
+| 存量触发器 | V026 迁移之前已存在的触发器保持「签名可选」：`require_signature` 列在首次加列时对存量行置 `0`，webhook 不带签名仍可触发；如需强制签名，通过 `PATCH /api/v1/triggers/{triggerId}` 传 `requireSignature: true` 启用（之后可用 `false` 关闭） |
+| 带签名但未强制 | `requireSignature=false` 时如果请求**带了** `X-AF-Signature`，仍按下面的完整规则验签；验签失败直接拒绝，不会降级为不校验 |
+| 签名格式 | `X-AF-Signature: sha256=<hex>`（服务端也接受不带 `sha256=` 前缀的 hex；比较为常量时间，hex 不区分大小写） |
+| 签名算法 | `HMAC-SHA256(trigger.secret, timestamp + "." + nonce + "." + rawBody)`，其中 `rawBody` 是原始请求体字节串，`timestamp` 是 `X-AF-Timestamp` 原值，`nonce` 是 `X-AF-Nonce` 原值；三段缺一不可 |
+| `X-AF-Timestamp` | 带签名时必填；Unix 秒级时间戳；与服务器时间偏差超过 **300 秒** 直接拒绝（`invalid X-AF-Timestamp` / `signature timestamp expired`） |
+| `X-AF-Nonce` | 带签名时必填；8–128 位，字符集 `[A-Za-z0-9._~-]`；验签通过后写入 Redis 一次性记录（TTL 600 秒，覆盖 ±300 秒窗口），同一 nonce 在窗口内再次使用返回 `WF-FORBIDDEN-001`（`nonce already used`）；无效签名不会消耗 nonce；Redis 不可用时 fail-closed（`WF-STATE-001`，`cannot verify webhook nonce; retry later`） |
+| `X-AF-Idempotency-Key` | 同一触发器作用域内幂等；重复投递只执行一次，返回 `idempotentReplay: true` |
+| 限流 / 停用 | 每触发器 60 次/分钟（Redis 固定窗口，超限 `AGT-RATE-LIMIT-001`）；停用后入口返回 409 `WF-STATE-001` |
+
+签名示例（`BODY` 必须与实际发送的原始请求体逐字节一致，不要在校验前后重新序列化）：
+
+```bash
+TS=$(date +%s)
+NONCE=$(openssl rand -hex 16)   # 32 位，满足 [A-Za-z0-9._~-]{8,128}
+BODY='{"question":"退款怎么申请"}'
+SIG=$(printf '%s.%s.%s' "$TS" "$NONCE" "$BODY" \
+  | openssl dgst -sha256 -hmac "$SECRET" -hex | cut -d' ' -f2)
+curl -X POST 'http://127.0.0.1:8080/api/v1/hooks/<token>' \
+  -H 'Content-Type: application/json' \
+  -H "X-AF-Signature: sha256=$SIG" \
+  -H "X-AF-Timestamp: $TS" \
+  -H "X-AF-Nonce: $NONCE" \
+  -H 'X-AF-Idempotency-Key: order-2024-0001' \
+  -d "$BODY"
+```
+
+> 仍允许无签名的只有两类：创建/更新时**显式** `requireSignature=false` 的触发器，以及
+> V026 之前创建的存量触发器（在未被 PATCH 开启之前）。新集成不应依赖无签名模式。
 
 ### 4.2 内部契约（gateway `/engine/**` → engine-api，全部要求 `X-Internal-Token` + `traceparent`）
 
@@ -49,6 +86,15 @@
 | GET | `/internal/executions/{id}/events?afterSeq=` | 单执行事件（SSE catch-up 用） |
 | GET | `/internal/executions/{id}/nodes/{key}/io` | 节点 I/O（gateway 已做权限） |
 | GET | `/internal/health` `/internal/metrics` | 健康/指标 |
+| POST | `/internal/knowledge/vectors/delete` | 删除知识库/文档后清理引擎侧向量（幂等，AF3-16）：体 `{tenantId, knowledgeBaseId, documentId?}`；省略 `documentId` 清整库，提供时按租户+知识库+文档精确删除；200 `{deleted:n}`。由 workflow-service 的 `knowledge_cleanup_outbox` relay 经网关 `/engine/internal/knowledge/vectors/delete` 调用并失败重试。 |
+
+知识库向量清理契约（AF3-16）：控制面 MySQL 是切片权威源，引擎侧 PostgreSQL
+`knowledge_chunk_embedding` 是懒索引。删除文档/知识库时 workflow-service 在删除事务里
+写入 `knowledge_cleanup_outbox`，由 relay 调用 `POST /internal/knowledge/vectors/delete`；
+失败按 5s 起指数退避重试（上限 300s，默认最多 10 次后置 FAILED，可在
+`GET /api/v1/admin/knowledge/cleanup` 查询并用 `POST /api/v1/admin/knowledge/cleanup/{id}/retry`
+手动重试）。该接口必须幂等：重复投递不得误删其它文档/知识库的数据；`tenantId` 必填且始终作为删除谓词，
+不跨租户删除。引擎不可用时删除接口本身仍成功（只落 outbox），relay 持续重试并保留任务记录。
 
 Java 侧四个服务统一暴露 `GET /health`（不走 `/api/v1` 前缀，免认证）：网关探 Redis，workflow / connector 探 MySQL + Redis，audit 探 MySQL。200 为 `UP`，503 为 `DEGRADED`；生产守护下不回依赖明细。探针实现留在各服务内，`common` 只提供 `HealthProbe` 抽象——保持 common 不依赖 `java.sql`（§13.1 架构门禁）。
 

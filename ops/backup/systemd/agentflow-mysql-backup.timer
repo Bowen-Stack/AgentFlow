@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily AgentFlow MySQL backup timer
+
+[Timer]
+# 每天 02:30（服务器本地时区）执行；宿主机停机错过时补跑一次。
+OnCalendar=*-*-* 02:30:00
+Persistent=true
+RandomizedDelaySec=300
+Unit=agentflow-mysql-backup.service
+
+[Install]
+WantedBy=timers.target

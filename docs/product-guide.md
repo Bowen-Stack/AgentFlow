@@ -269,13 +269,17 @@ $env:AF_LANGFUSE_SECRET_KEY  = '<AgentFlow project 的 sk>'
 画布工具条「触发」进入该工作流的触发页（`/workflows/:id/triggers`）。触发跑的是**已发布版本**，与画布草稿无关；没发布就先「冻结并发布」，否则触发会以 409 结束。
 
 ```bash
-# Webhook：令牌即凭据；带签名时时间戳必填且参与 HMAC
+# Webhook：令牌即入口凭据；新触发器默认必须带签名（requireSignature=true）
 TS=$(date +%s)
+NONCE=$(openssl rand -hex 16)   # 一次性 nonce，8-128 位 [A-Za-z0-9._~-]
 BODY='{"question":"退款怎么申请"}'
+SIG=$(printf '%s.%s.%s' "$TS" "$NONCE" "$BODY" \
+  | openssl dgst -sha256 -hmac "$SECRET" -hex | cut -d' ' -f2)
 curl -X POST 'http://127.0.0.1:8080/api/v1/hooks/<token>' \
   -H 'Content-Type: application/json' \
-  -H "X-AF-Signature: sha256=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" -hex | cut -d' ' -f2)" \
+  -H "X-AF-Signature: sha256=$SIG" \
   -H "X-AF-Timestamp: $TS" \
+  -H "X-AF-Nonce: $NONCE" \
   -H 'X-AF-Idempotency-Key: order-2024-0001' \
   -d "$BODY"
 ```
@@ -283,9 +287,11 @@ curl -X POST 'http://127.0.0.1:8080/api/v1/hooks/<token>' \
 | 项 | 语义 |
 |---|---|
 | `token` | 24 字节 Base64URL，写在路径里；轮换后旧链接立即失效 |
-| `X-AF-Signature` | `sha256=HMAC_SHA256(secret, timestamp + "." + 原始请求体)`；带上才校验，比较用常量时间 |
-| `X-AF-Timestamp` | 秒级时间戳；**带签名时必填**，偏差超过 300 秒直接拒，且参与 HMAC——剥离时间戳必然验签失败（防重放） |
-| `X-AF-Idempotency-Key` | 同一 key 重复投递只执行一次，第二次回 `idempotentReplay: true` |
+| 签名是否必填 | 新建触发器默认 `requireSignature=true`（必须带 `X-AF-Signature`；创建/更新时显式传 `requireSignature: false` 才放开）；V026 之前的存量触发器默认可选签名，通过 `PATCH /api/v1/triggers/{triggerId}` 传 `requireSignature: true` 启用 |
+| `X-AF-Signature` | `sha256=HMAC_SHA256(secret, timestamp + "." + nonce + "." + 原始请求体)`；`requireSignature=false` 时若仍携带签名也会完整校验、失败即拒；比较用常量时间；**不再接受旧的 `timestamp + "." + body` 两段规范串** |
+| `X-AF-Timestamp` | 秒级时间戳；带签名时必填，偏差超过 ±300 秒直接拒，且参与 HMAC——剥离时间戳必然验签失败（防重放） |
+| `X-AF-Nonce` | 带签名时必填；8–128 位 `[A-Za-z0-9._~-]`；验签通过后记入 Redis，窗口内重复使用直接拒（`nonce already used`）；Redis 不可用时 fail-closed |
+| `X-AF-Idempotency-Key` | 同一 key 在同一触发器内重复投递只执行一次，第二次回 `idempotentReplay: true` |
 | 限流 | 每个触发入口 60 次/分钟（Redis 固定窗口），超限 `AGT-RATE_LIMIT-001` |
 | 停用 | 触发页关掉「启用」后入口返回 409，不再执行 |
 | `POST /api/v1/hooks/<token>/probe` | 入口自检：只回类型、启用状态与所属工作流，不触发执行、不回密钥 |

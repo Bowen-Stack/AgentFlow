@@ -13,7 +13,15 @@
 
 ## 上报漏洞
 
-请不要开公开 Issue。发邮件到 **1448943162@qq.com**，标题以 `[SECURITY]` 开头，正文尽量包含：
+请不要开公开 Issue。请通过 GitHub 仓库的私密漏洞上报渠道联系维护者：
+
+- 优先使用仓库 **Security → Advisories → Report a vulnerability**（GitHub 私密漏洞报告；
+  仓库启用 Private vulnerability reporting 时可用）；
+- 如果仓库未启用私密上报，请通过仓库页面/维护者 GitHub 账号公开资料中配置的安全联系渠道
+  私下联系维护者，先只说明「需要私下渠道」，**不要**在公开 Issue 中贴出漏洞细节、复现
+  payload 或凭据。
+
+正文尽量包含：
 
 - 受影响的组件与版本（`main` 的提交哈希即可）
 - 复现步骤或最小复现用例

@@ -96,25 +96,49 @@ if [ -z "${AF_LLM_API_KEY:-}" ] && [ -n "${DEEPSEEK_API_KEY:-}" ]; then
   export AF_LLM_MODEL="${AF_LLM_MODEL:-deepseek-flash}"
 fi
 
-# 全容器模式下 topic 由 compose 的 mq-init 服务预建，宿主机无需重复
+# 服务就绪等待。
+# - host 模式（默认，宿主机 dev）：全部服务直接监听宿主机端口，逐个 curl。
+# - containers 模式（AF_CONTAINERS=1）：只有 agent-gateway(8080) 与 frontend(8081)
+#   映射宿主机端口；workflow/connector/audit/engine 未发布端口，改为检查容器 Health
+#   （容器名来自 ops/docker-compose.app.yml：agentflow-workflow / agentflow-connector /
+#   agentflow-audit / agentflow-engine）。
 wait_all_services() {
   local frontend_url="$1"
-  local targets=(
-    "workflow-service|http://127.0.0.1:8084/health"
-    "agent-gateway|http://127.0.0.1:8080/health"
-    "audit-service|http://127.0.0.1:8086/health"
-    "connector-service|http://127.0.0.1:8085/health"
-    "engine-api|http://127.0.0.1:8000/internal/health/ready"
-    "frontend|$frontend_url"
-  )
+  local mode="${2:-host}"
+  local targets
+  if [ "$mode" = "containers" ]; then
+    targets=(
+      "agent-gateway|http://127.0.0.1:8080/health"
+      "frontend|$frontend_url"
+      "workflow-service|container:agentflow-workflow"
+      "connector-service|container:agentflow-connector"
+      "audit-service|container:agentflow-audit"
+      "engine-api|container:agentflow-engine"
+    )
+  else
+    targets=(
+      "workflow-service|http://127.0.0.1:8084/health"
+      "agent-gateway|http://127.0.0.1:8080/health"
+      "audit-service|http://127.0.0.1:8086/health"
+      "connector-service|http://127.0.0.1:8085/health"
+      "engine-api|http://127.0.0.1:8000/internal/health/ready"
+      "frontend|$frontend_url"
+    )
+  fi
   local pending=("${targets[@]}")
   for i in $(seq 1 60); do
-    local next=() target name url code
+    local next=() target name url code cname state
     for target in "${pending[@]}"; do
       name="${target%%|*}"
       url="${target#*|}"
-      code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$url" || printf '000')"
-      [ "$code" = "200" ] || next+=("$target")
+      if [[ "$url" == container:* ]]; then
+        cname="${url#container:}"
+        state="$(docker inspect -f '{{.State.Health.Status}}' "$cname" 2>/dev/null || printf 'missing')"
+        [ "$state" = "healthy" ] || next+=("$target")
+      else
+        code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$url" || printf '000')"
+        [ "$code" = "200" ] || next+=("$target")
+      fi
     done
     pending=("${next[@]}")
     [ "${#pending[@]}" -eq 0 ] && return 0
@@ -157,7 +181,7 @@ if [ "${AF_CONTAINERS:-0}" = "1" ]; then
   echo '==> [4/5] AF_CONTAINERS=1：全栈 compose 起应用层'
   docker compose -f "$ROOT/ops/docker-compose.infra.yml" \
                  -f "$ROOT/ops/docker-compose.app.yml" up -d
-  wait_all_services 'http://127.0.0.1:8081'
+  wait_all_services 'http://127.0.0.1:8081' containers
   echo '==> 网关 http://127.0.0.1:8080 / 前端 http://127.0.0.1:8081'
   exit 0
 fi

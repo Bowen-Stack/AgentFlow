@@ -24,6 +24,15 @@
 | [long-running-flow.md](02-design/long-running-flow.md) | 长运行业务流：审批、崩溃恢复、对账补偿、投影一致性与并发单活 |
 | [dsl-and-contracts.md](02-design/dsl-and-contracts.md) | DSL Schema、编译期校验、输出契约、错误码、可观测 |
 
+## 03-operations · 运维
+
+| 文档 | 内容 |
+|---|---|
+| [backup-restore.md](03-operations/backup-restore.md) | MySQL / PostgreSQL 备份恢复脚本（`ops/backup/`）、计划任务与恢复演练流程 |
+| [upgrade.md](03-operations/upgrade.md) | 存量库升级、Flyway checksum 核对（`scripts/flyway_checksum.py`）与安全修复选项 |
+| [monitoring/README.md](../ops/monitoring/README.md) | Prometheus / Alertmanager 最小部署、真实指标与告警规则覆盖边界 |
+| [rollback-runbook.md](../ops/rollback-runbook.md) | 按镜像 digest 回滚的发布 runbook（与 `ops/docker-compose.*.yml`、`release.yml` 对齐） |
+
 ## 根目录文档与资源
 
 | 文档 | 内容 |
@@ -44,7 +53,7 @@
 ## 文档路径约定
 
 - 文档内链接一律使用相对路径；从仓库根目录复制的命令必须可直接执行。
-- 新增设计文档放 `02-design/`，需求与验收放 `01-requirements/`，运行、CI、构建与运维放 `00-infra/`，按主题命名，不用阶段代号。
+- 新增设计文档放 `02-design/`，需求与验收放 `01-requirements/`，运行、CI 与构建记录放 `00-infra/`，运维手册（备份恢复、升级、监控等）放 `03-operations/`，按主题命名，不用阶段代号。
 - `docs/openapi/` 是 CI 契约基线，路径固定，不随文档整理移动。
 - 已发布的历史文档保留原路径以稳定外部链接；新文档遵循编号分层。
 - 交叉引用以本索引为准。设计决策写明取舍与代价，不用编号代替解释。
