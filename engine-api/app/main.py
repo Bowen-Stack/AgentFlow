@@ -25,6 +25,7 @@ from .api.problems import problem
 from .commands.providers.openai_compatible import OpenAICompatibleProvider
 from .config import Settings, get_settings
 from .db.migrate import run_migrations
+from .db.retention import RetentionWorker
 from .engine.dispatcher import Dispatcher
 from .errors import EngineError
 from .events.log import EventLog
@@ -121,10 +122,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         dispatcher.start_recovery()  # 后台崩溃恢复扫描（不阻塞启动/健康检查）
         dispatcher.start_sweep()  # 周期兜底
         dispatcher.start_gate_sweeper()  # human_gate 超时自动裁决
+        # 数据保留期后台归档：只处理已终态且超过保留期的执行（与 Java retention 配置同名）
+        retention = RetentionWorker(store.pool, settings)
+        retention.start()
+        app.state.retention_worker = retention
         try:
             yield
         finally:
             await dispatcher.shutdown()
+            await retention.stop()
             await subworkflow_resolver.aclose()
             # 释放 tool 节点持有的 httpx.AsyncClient（否则每次执行泄漏连接句柄）
             for executor in executors.values():

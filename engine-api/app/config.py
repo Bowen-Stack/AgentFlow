@@ -130,6 +130,25 @@ class Settings(BaseSettings):
     # 非回环 endpoint 必须显式 opt-in：pk/sk 组成的 Basic 凭据默认只发往本机
     langfuse_allow_private: bool = False
 
+    # ---------- 数据保留期（与 Java application.yml agentflow.retention 同名环境变量） ----------
+    # 只归档/清理已终态且超过保留期的执行；0 天表示对应数据集不清理，enabled=false 全部停用。
+    retention_enabled: bool = True  # AF_RETENTION_ENABLED
+    retention_event_days: int = Field(90, ge=0)  # AF_RETENTION_EVENT_DAYS
+    retention_node_io_days: int = Field(90, ge=0)  # AF_RETENTION_NODE_IO_DAYS
+    retention_batch_size: int = Field(500, ge=1)  # AF_RETENTION_BATCH_SIZE
+    # 定期后台清理间隔（秒）；Java 用 cron 每日一次，引擎用固定间隔等价实现。
+    retention_sweep_interval_s: int = Field(6 * 3600, ge=1)  # AF_RETENTION_SWEEP_INTERVAL_S
+
+    @property
+    def event_days(self) -> int:
+        """与 Java agentflow.retention.event-days 同义访问器。"""
+        return self.retention_event_days
+
+    @property
+    def node_io_days(self) -> int:
+        """与 Java agentflow.retention.node-io-days 同义访问器。"""
+        return self.retention_node_io_days
+
 
 _WEAK_INTERNAL_TOKENS = {"dev-internal-token", ""}
 # 与 Java ProductionGuard.WEAK_VALUES 保持一致：仓库中出现过的 dev 默认值/弱口令。
