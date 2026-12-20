@@ -27,6 +27,9 @@ const MESSAGES: Record<string, { text: string; hint?: string }> = {
   'USR-TOKEN-001': { text: '登录状态已过期', hint: '请重新登录' },
   'AGT-AUTH-001': { text: '请先登录', hint: '登录后可继续操作' },
   'USR-RATE_LIMIT-001': { text: '尝试次数过多', hint: '请稍候一分钟再试' },
+  'USR-INVITE-001': { text: '邀请码无效或已失效', hint: '请向管理员确认邀请码是否过期或已用完' },
+  'USR-REGISTER-001': { text: '注册未完成', hint: '请检查填写的信息后重试，或联系管理员' },
+  'USR-REGISTER-002': { text: '邀请码注册暂未开放', hint: '请联系管理员获取账号' },
 
   // ---- 权限与资源 ----
   'WF-FORBIDDEN-001': { text: '当前账号没有此操作权限', hint: '请联系空间管理员开通' },
@@ -34,6 +37,10 @@ const MESSAGES: Record<string, { text: string; hint?: string }> = {
   'COM-NOT_FOUND-001': { text: '请求的资源不存在' },
   'COM-VALIDATION-001': { text: '提交的内容不符合要求', hint: '请按提示修改后重试' },
   'COM-CONFLICT-001': { text: '数据已被其他人修改', hint: '刷新页面后重新提交' },
+  'WF-DRAFT-CONFLICT-001': {
+    text: '草稿已被他人在别处修改',
+    hint: '重新加载服务端版本，或另存为新工作流',
+  },
   'COM-INTERNAL-001': { text: '服务暂时不可用', hint: '请稍后重试' },
   'AGT-RATE_LIMIT-001': { text: '操作过于频繁', hint: '请稍候再试' },
   'AGT-UPSTREAM-001': { text: '下游服务无响应', hint: '请稍后重试' },

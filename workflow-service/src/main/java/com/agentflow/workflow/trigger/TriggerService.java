@@ -38,8 +38,8 @@ import org.springframework.stereotype.Service;
  * 外部触发：webhook 与定时。
  *
  * <p>凭据模型：URL 里的 token 是入口凭据（24 字节随机、Base64URL），secret 用于校验
- * {@code X-AF-Signature: sha256=<hex>}。签名可选——很多调用方签不了——但一旦带上就必须对，
- * 且必须同时带 {@code X-AF-Timestamp} 与一次性 {@code X-AF-Nonce}：
+ * {@code X-AF-Signature: sha256=<hex>}。新触发器默认强制签名（迁移前的存量触发器保持可选）；
+ * 一旦带上签名就必须正确，且必须同时带 {@code X-AF-Timestamp} 与一次性 {@code X-AF-Nonce}：
  * 规范串是 {@code timestamp + "." + nonce + "." + body}，nonce 验签通过后写入 Redis 去重
  * （覆盖整个 ±300s 时间窗），同一签名不能在窗口内被再次提交。令牌可随时轮换，轮换即让旧链接失效。
  */
@@ -117,7 +117,8 @@ public class TriggerService {
      */
     public record TriggerView(String id, String type, String token, String secret,
                               boolean hasSecret, String cron,
-                              String timezone, boolean enabled, String misfirePolicy,
+                              String timezone, boolean enabled, boolean requireSignature,
+                              String misfirePolicy,
                               Map<String, Object> variables, String versionId,
                               String lastFiredAt, String lastSlotAt, String lastOutcome,
                               String nextFireAt, List<String> nextFireTimes, String createdAt) {
@@ -147,13 +148,22 @@ public class TriggerService {
 
     public List<TriggerView> list(TenantInfo tenant, String definitionId) {
         requireDefinition(tenant, definitionId);
+        // 只读成员只能看到打码后的入口令牌；完整令牌仅对有编辑权限的成员返回。
+        boolean fullToken = tenant.atLeast("EDITOR");
         return triggers.listByDefinition(definitionId, tenant.tenantId()).stream()
-                .map(row -> toView(row, false))
+                .map(row -> toView(row, false, fullToken))
                 .toList();
     }
 
     public TriggerView create(TenantInfo tenant, String definitionId, String type, String cron,
                               String misfirePolicy, Map<String, Object> variables) {
+        return create(tenant, definitionId, type, cron, misfirePolicy, variables, null);
+    }
+
+    /** {@code requireSignature} 为 null 时按新触发器默认开启；显式传 false 可允许无签名调用。 */
+    public TriggerView create(TenantInfo tenant, String definitionId, String type, String cron,
+                              String misfirePolicy, Map<String, Object> variables,
+                              Boolean requireSignature) {
         if (!tenant.atLeast("EDITOR")) {
             throw new BusinessException(ErrorCode.WF_FORBIDDEN_001, "insufficient role");
         }
@@ -167,20 +177,27 @@ public class TriggerService {
                 ? MisfirePolicy.require(misfirePolicy).name()
                 : MisfirePolicy.DEFAULT.name();
         String id = java.util.UUID.randomUUID().toString();
+        boolean requireSig = requireSignature == null || requireSignature;
         var row = new WorkflowTriggerMapper.Row(id, definitionId, tenant.tenantId(), kind,
                 newToken(), newSecret(), normalized, defaultTimezone,
-                writeJson(variables), null, true, policy, null, null, null, tenant.userId(),
-                null, null);
+                writeJson(variables), null, true, requireSig, policy, null, null, null,
+                tenant.userId(), null, null);
         triggers.insert(row);
         audit.publish(AuditMessage.of(tenant.tenantId(), null, tenant.userId(),
                 "TRIGGER_CREATED", Map.of("definitionId", definitionId, "triggerId", id,
                         "type", kind, "cron", normalized == null ? "" : normalized,
                         "misfirePolicy", policy)));
-        return toView(triggers.findByIdAndTenant(id, tenant.tenantId()), true);
+        return toView(triggers.findByIdAndTenant(id, tenant.tenantId()), true, true);
     }
 
     public TriggerView patch(TenantInfo tenant, String triggerId, Boolean enabled, String cron,
                              String misfirePolicy, Map<String, Object> variables) {
+        return patch(tenant, triggerId, enabled, cron, misfirePolicy, variables, null);
+    }
+
+    public TriggerView patch(TenantInfo tenant, String triggerId, Boolean enabled, String cron,
+                             String misfirePolicy, Map<String, Object> variables,
+                             Boolean requireSignature) {
         if (!tenant.atLeast("EDITOR")) {
             throw new BusinessException(ErrorCode.WF_FORBIDDEN_001, "insufficient role");
         }
@@ -188,15 +205,18 @@ public class TriggerService {
         String nextCron = cron != null ? requireCron(cron) : row.cronExpr();
         String nextVariables = variables != null ? writeJson(variables) : row.variablesJson();
         boolean nextEnabled = enabled != null ? enabled : row.enabled();
+        boolean nextRequireSignature = requireSignature != null
+                ? requireSignature : row.requireSignature();
         String nextPolicy = misfirePolicy != null
                 ? MisfirePolicy.require(misfirePolicy).name()
                 : MisfirePolicy.parseOrDefault(row.misfirePolicy()).name();
-        triggers.update(triggerId, tenant.tenantId(), nextEnabled, nextCron, nextPolicy,
-                nextVariables);
+        triggers.update(triggerId, tenant.tenantId(), nextEnabled, nextRequireSignature,
+                nextCron, nextPolicy, nextVariables);
         audit.publish(AuditMessage.of(tenant.tenantId(), null, tenant.userId(),
                 "TRIGGER_UPDATED", Map.of("triggerId", triggerId, "enabled", nextEnabled,
+                        "requireSignature", nextRequireSignature,
                         "misfirePolicy", nextPolicy)));
-        return toView(triggers.findByIdAndTenant(triggerId, tenant.tenantId()), false);
+        return toView(triggers.findByIdAndTenant(triggerId, tenant.tenantId()), false, true);
     }
 
     /** 轮换令牌：旧 URL 立即失效，签名密钥同步更换。 */
@@ -208,7 +228,7 @@ public class TriggerService {
         triggers.rotate(triggerId, tenant.tenantId(), newToken(), newSecret());
         audit.publish(AuditMessage.of(tenant.tenantId(), null, tenant.userId(),
                 "TRIGGER_ROTATED", Map.of("triggerId", triggerId)));
-        return toView(triggers.findByIdAndTenant(triggerId, tenant.tenantId()), true);
+        return toView(triggers.findByIdAndTenant(triggerId, tenant.tenantId()), true, true);
     }
 
     public void delete(TenantInfo tenant, String triggerId) {
@@ -242,9 +262,9 @@ public class TriggerService {
         verifySignature(row, rawBody == null ? "" : rawBody, signature, timestampHeader, nonce);
 
         Map<String, Object> payload = readJsonObject(rawBody);
-        String key = idempotencyKey != null && !idempotencyKey.isBlank()
-                ? idempotencyKey
-                : "hook-" + java.util.UUID.randomUUID();
+        // 幂等键按触发器区分作用域：同一工作流的两个 webhook 用同一个键互不干扰；
+        // 与定时触发的 sched-{triggerId}-... 口径一致。
+        String key = scopedWebhookKey(row.id(), idempotencyKey);
         var result = executions.triggerFromExternal(row.tenantId(), "system:webhook",
                 row.definitionId(), row.versionId(), key, merge(row, payload),
                 "hook-" + row.id());
@@ -552,6 +572,9 @@ public class TriggerService {
     /** 保存前先看一眼：这条 cron 接下来会在这几个时间点跑。 */
     public CronPreview previewCron(TenantInfo tenant, String definitionId, String cron,
                                    String timezone, Integer count) {
+        if (!tenant.atLeast("EDITOR")) {
+            throw new BusinessException(ErrorCode.WF_FORBIDDEN_001, "insufficient role");
+        }
         requireDefinition(tenant, definitionId);
         String normalized = requireCron(cron);
         String zone = timezone == null || timezone.isBlank() ? defaultTimezone : timezone;
@@ -577,19 +600,32 @@ public class TriggerService {
     private void enforceRate(String triggerId) {
         String window = String.valueOf(System.currentTimeMillis() / 1000 / 60);
         String key = "af:hook:rate:" + triggerId + ":" + window;
-        Long count = redis.opsForValue().increment(key);
-        if (count != null && count == 1L) {
-            redis.expire(key, java.time.Duration.ofSeconds(120));
-        }
-        if (count != null && count > MAX_WEBHOOK_PER_MINUTE) {
-            throw new BusinessException(ErrorCode.AGT_RATE_LIMIT_001,
-                    "webhook rate limit exceeded");
+        try {
+            Long count = redis.opsForValue().increment(key);
+            if (count != null && count == 1L) {
+                redis.expire(key, java.time.Duration.ofSeconds(120));
+            }
+            if (count != null && count > MAX_WEBHOOK_PER_MINUTE) {
+                throw new BusinessException(ErrorCode.AGT_RATE_LIMIT_001,
+                        "webhook rate limit exceeded");
+            }
+        } catch (BusinessException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            // Redis 故障时放行并留痕：与网关限流同一 fail-open 取舍，
+            // 宁可短时少一层保护，也不能让所有 webhook 因缓存不可用而 500。
+            log.warn("webhook rate limit unavailable, passing through: trigger={} reason={}",
+                    triggerId, e.toString());
         }
     }
 
     private void verifySignature(WorkflowTriggerMapper.Row row, String body, String signature,
                                  String timestampHeader, String nonceHeader) {
         if (signature == null || signature.isBlank()) {
+            if (row.requireSignature()) {
+                throw new BusinessException(ErrorCode.WF_FORBIDDEN_001,
+                        "X-AF-Signature is required for this trigger");
+            }
             return;
         }
         // 带签名必须带时间戳，且时间戳参与 HMAC：否则抓包后去掉 X-AF-Timestamp
@@ -708,6 +744,26 @@ public class TriggerService {
         }
     }
 
+    private static String scopedWebhookKey(String triggerId, String supplied) {
+        String prefix = "hook-" + triggerId + "-";
+        if (supplied == null || supplied.isBlank()) {
+            return prefix + java.util.UUID.randomUUID();
+        }
+        String suffix = supplied.length() <= 128 - prefix.length()
+                ? supplied : sha256Hex(supplied);
+        return prefix + suffix;
+    }
+
+    private static String sha256Hex(String value) {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash);
+        } catch (Exception e) {
+            throw new IllegalStateException("cannot hash idempotency key", e);
+        }
+    }
+
     private String newToken() {
         byte[] bytes = new byte[24];
         random.nextBytes(bytes);
@@ -720,14 +776,16 @@ public class TriggerService {
         return HexFormat.of().formatHex(bytes);
     }
 
-    private TriggerView toView(WorkflowTriggerMapper.Row row, boolean includeSecret) {
+    private TriggerView toView(WorkflowTriggerMapper.Row row, boolean includeSecret,
+                               boolean includeToken) {
         boolean scheduled = "SCHEDULE".equals(row.triggerType());
         List<String> next = scheduled
                 ? nextSlots(row.cronExpr(), row.timezone(), Instant.now(), 3) : List.of();
         boolean present = row.secret() != null && !row.secret().isBlank();
-        return new TriggerView(row.id(), row.triggerType(), row.token(),
+        String token = includeToken ? row.token() : maskToken(row.token());
+        return new TriggerView(row.id(), row.triggerType(), token,
                 includeSecret && present ? row.secret() : null, present,
-                row.cronExpr(), row.timezone(), row.enabled(),
+                row.cronExpr(), row.timezone(), row.enabled(), row.requireSignature(),
                 MisfirePolicy.parseOrDefault(row.misfirePolicy()).name(),
                 readJsonObject(row.variablesJson()),
                 row.versionId(),
@@ -737,6 +795,17 @@ public class TriggerService {
                 row.lastOutcome(),
                 next.isEmpty() ? null : next.get(0), next,
                 row.createdAt() == null ? null : row.createdAt().toInstant().toString());
+    }
+
+    /** 只保留首尾各 4 个字符；太短的令牌整体打码，避免可枚举。 */
+    static String maskToken(String token) {
+        if (token == null) {
+            return null;
+        }
+        if (token.length() <= 8) {
+            return "****";
+        }
+        return token.substring(0, 4) + "****" + token.substring(token.length() - 4);
     }
 
     /** 档位按触发器时区渲染：它本来就是墙钟，换算成浏览器时区反而看不懂。 */

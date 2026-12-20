@@ -25,9 +25,14 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -40,7 +45,11 @@ import org.springframework.stereotype.Service;
 @Service
 public class ConnectorService {
 
+    private static final Logger log = LoggerFactory.getLogger(ConnectorService.class);
     private static final ObjectMapper JSON = new ObjectMapper();
+    /** 请求头/配置里只要名称命中这些词，就按可能含密钥处理（匹配大小写不敏感）。 */
+    private static final Pattern SENSITIVE_KEY_PATTERN = Pattern.compile(
+            "(?i).*(authorization|cookie|token|key|secret|password|credential|signature|auth|session).*");
     private static final Duration OAUTH_STATE_TTL = Duration.ofMinutes(10);
     private static final Duration TOKEN_TIMEOUT = Duration.ofSeconds(10);
     /** 模型清单探测是交互操作，用户就在页面上等，超时要短于一次执行。 */
@@ -114,6 +123,7 @@ public class ConnectorService {
             throw new BusinessException(ErrorCode.COM_CONFLICT_001, "connector name exists");
         }
         String id = UUID.randomUUID().toString();
+        warnSensitiveHeaders(id, config);
         repo.insert(id, tenant.tenantId(), name, type, authType, writeJson(config),
                 tenant.userId());
         audit.record(tenant, traceId, "CONN_CREATED",
@@ -127,13 +137,17 @@ public class ConnectorService {
         String name = req.name() == null ? row.name() : requireText(req.name(), "name");
         String authType = req.authType() == null ? row.authType() : req.authType().toUpperCase();
         validateAuthType(authType);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> existing = JSON.convertValue(row.config(), Map.class);
         Map<String, Object> config = req.config() == null
-                ? JSON.convertValue(row.config(), Map.class) : req.config();
+                ? existing : preserveHiddenConfig(existing, req.config());
         validateSandboxConfig(config);
         if ("MCP".equals(row.type())) {
             validateSampling(tenant.tenantId(), id, config);
         }
-        boolean enabled = req.enabled() == null || req.enabled();
+        warnSensitiveHeaders(id, config);
+        // 未传 enabled 时保持原值：不能用「没传 = true」把已停用的连接器偷偷启用。
+        boolean enabled = req.enabled() != null ? req.enabled() : row.enabled();
         repo.updateConfig(id, tenant.tenantId(), name, authType, writeJson(config), enabled);
         audit.record(tenant, traceId, "CONN_UPDATED",
                 Map.of("connectorId", id, "enabled", enabled));
@@ -169,6 +183,7 @@ public class ConnectorService {
         // 授权会写入凭据，属写操作：与 authorize()/callback 统一为 owner 租户 ADMIN，
         // 否则子租户可对祖先共享连接器发起授权并覆盖其 OAuth 凭据（跨租户写越权）。
         ConnectorRow row = requireOwned(tenant, id);
+        requireAdmin(tenant);
         if (!"OAUTH2".equals(row.authType())) {
             throw new BusinessException(ErrorCode.COM_VALIDATION_001, "connector is not OAUTH2");
         }
@@ -289,6 +304,7 @@ public class ConnectorService {
      * 普通工具连接器的 {@code /models} 没有统一语义。
      */
     public ConnectorInvoker.ProbeResult probeModels(TenantInfo tenant, String id) {
+        requireEditor(tenant);
         ConnectorRow row = requireVisible(tenant, id);
         if (!"LLM".equals(row.type())) {
             throw new BusinessException(ErrorCode.COM_VALIDATION_001,
@@ -302,6 +318,7 @@ public class ConnectorService {
      * 与 probeModels 同口径：可见即可探测，但只有 MCP 类型有统一语义。
      */
     public ConnectorInvoker.McpToolsResult probeMcpTools(TenantInfo tenant, String id) {
+        requireEditor(tenant);
         ConnectorRow row = requireVisible(tenant, id);
         if (!"MCP".equals(row.type())) {
             throw new BusinessException(ErrorCode.COM_VALIDATION_001,
@@ -323,6 +340,7 @@ public class ConnectorService {
     }
 
     private ConnectorRow requireMcp(TenantInfo tenant, String id) {
+        requireEditor(tenant);
         ConnectorRow row = requireVisible(tenant, id);
         if (!"MCP".equals(row.type())) {
             throw new BusinessException(ErrorCode.COM_VALIDATION_001,
@@ -359,6 +377,12 @@ public class ConnectorService {
     private static void requireAdmin(TenantInfo tenant) {
         if (!tenant.atLeast("ADMIN")) {
             throw new BusinessException(ErrorCode.WF_FORBIDDEN_001, "admin required");
+        }
+    }
+
+    private static void requireEditor(TenantInfo tenant) {
+        if (!tenant.atLeast("EDITOR")) {
+            throw new BusinessException(ErrorCode.WF_FORBIDDEN_001, "insufficient role");
         }
     }
 
@@ -449,7 +473,165 @@ public class ConnectorService {
         @SuppressWarnings("unchecked")
         Map<String, Object> config = JSON.convertValue(row.config(), Map.class);
         return new ConnectorView(row.id(), row.tenantId(), row.name(), row.type(),
-                row.authType(), config, row.enabled(), hasCredential, inherited);
+                row.authType(), redactConfig(config), row.enabled(), hasCredential, inherited);
+    }
+
+    /**
+     * 对外视图剥离可能含密钥的字段：敏感请求头整条移除，认证配置（auth/oauth 等）不返回。
+     * 对租户内所有角色（含管理员）一致；原始 config 不变，{@link ConnectorInvoker} 仍使用完整值。
+     */
+    static Map<String, Object> redactConfig(Map<String, Object> config) {
+        Map<String, Object> safe = new LinkedHashMap<>();
+        if (config == null) {
+            return safe;
+        }
+        for (Map.Entry<String, Object> entry : config.entrySet()) {
+            String key = entry.getKey();
+            if ("headers".equalsIgnoreCase(key)) {
+                Map<String, Object> filtered = new LinkedHashMap<>();
+                if (entry.getValue() instanceof Map<?, ?> headers) {
+                    for (Map.Entry<?, ?> header : headers.entrySet()) {
+                        String name = String.valueOf(header.getKey());
+                        if (!isSensitiveKey(name)) {
+                            filtered.put(name, header.getValue());
+                        }
+                    }
+                }
+                if (!filtered.isEmpty()) {
+                    safe.put(key, filtered);
+                }
+                continue;
+            }
+            if (isSensitiveKey(key)) {
+                continue;
+            }
+            safe.put(key, entry.getValue());
+        }
+        return safe;
+    }
+
+    /**
+     * 更新时前端拿不到被脱敏的 headers/auth，回传的 config 里自然也没有这些键。
+     *
+     * <p>合并规则：
+     * <ul>
+     * <li>{@code headers}：按键合并——请求里出现的键以请求为准（值为 {@code null}
+     * 或空白字符串表示显式删除该请求头）；请求里没有出现、但库里存在的<b>敏感</b>
+     * 请求头自动保留；非敏感请求头以请求为准（请求未给出即删除）。请求完全省略
+     * {@code headers} 时沿用库内整张表（向后兼容旧行为）。</li>
+     * <li>顶层认证相关字段（{@code auth}/{@code oauth}/名称命中敏感词的字段）：
+     * 请求未给出时沿用库内值；请求给出 {@code null} 或空白字符串表示显式删除；
+     * 给出其他值则以请求为准。</li>
+     * </ul>
+     */
+    private static Map<String, Object> preserveHiddenConfig(Map<String, Object> existing,
+                                                            Map<String, Object> incoming) {
+        Map<String, Object> merged = new LinkedHashMap<>(incoming == null ? Map.of() : incoming);
+        if (existing == null) {
+            return merged;
+        }
+        // 1) 顶层认证相关字段：缺省保留，null/空白字符串表示显式删除
+        for (Map.Entry<String, Object> entry : existing.entrySet()) {
+            String key = entry.getKey();
+            if ("headers".equalsIgnoreCase(key) || !isSensitiveKey(key)) {
+                continue;
+            }
+            if (!merged.containsKey(key)) {
+                merged.put(key, entry.getValue());
+            } else if (isDeletionMarker(merged.get(key))) {
+                merged.remove(key);
+            }
+        }
+        for (String key : new java.util.ArrayList<>(merged.keySet())) {
+            if (!"headers".equalsIgnoreCase(key) && isSensitiveKey(key)
+                    && isDeletionMarker(merged.get(key))) {
+                merged.remove(key);
+            }
+        }
+
+        // 2) headers 按键合并
+        String existingHeadersKey = null;
+        for (String key : existing.keySet()) {
+            if ("headers".equalsIgnoreCase(key)) {
+                existingHeadersKey = key;
+                break;
+            }
+        }
+        if (existingHeadersKey == null) {
+            return merged;
+        }
+        String incomingHeadersKey = null;
+        for (String key : merged.keySet()) {
+            if ("headers".equalsIgnoreCase(key)) {
+                incomingHeadersKey = key;
+                break;
+            }
+        }
+        Object existingRaw = existing.get(existingHeadersKey);
+        if (incomingHeadersKey == null) {
+            // 请求完全省略 headers：沿用库内整张表（含非敏感头），与历史一致
+            merged.put(existingHeadersKey, existingRaw);
+            return merged;
+        }
+        Object incomingRaw = merged.get(incomingHeadersKey);
+        if (isDeletionMarker(incomingRaw)) {
+            // headers: null / "" 表示清空全部请求头
+            merged.remove(incomingHeadersKey);
+            return merged;
+        }
+        if (!(incomingRaw instanceof Map<?, ?> incomingHeaders)) {
+            return merged; // 非 Map 值保持原样，交给后续校验/调用方
+        }
+        Set<String> requestNames = new LinkedHashSet<>();
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : incomingHeaders.entrySet()) {
+            String name = String.valueOf(entry.getKey());
+            requestNames.add(name.toLowerCase(java.util.Locale.ROOT));
+            if (isDeletionMarker(entry.getValue())) {
+                // 显式删除标记：不写入，也阻止库内同名敏感头被保留
+                continue;
+            }
+            out.put(name, entry.getValue());
+        }
+        if (existingRaw instanceof Map<?, ?> existingHeaders) {
+            for (Map.Entry<?, ?> entry : existingHeaders.entrySet()) {
+                String name = String.valueOf(entry.getKey());
+                if (isSensitiveKey(name)
+                        && !requestNames.contains(name.toLowerCase(java.util.Locale.ROOT))) {
+                    out.put(name, entry.getValue());
+                }
+            }
+        }
+        merged.remove(incomingHeadersKey);
+        merged.put(incomingHeadersKey, out);
+        return merged;
+    }
+
+    /** 更新接口的显式删除标记：JSON null 或空白字符串。 */
+    private static boolean isDeletionMarker(Object value) {
+        return value == null || (value instanceof String text && text.isBlank());
+    }
+
+    private static void warnSensitiveHeaders(String connectorId, Map<String, Object> config) {
+        if (config == null || !(config.get("headers") instanceof Map<?, ?> headers)) {
+            return;
+        }
+        Set<String> sensitive = new LinkedHashSet<>();
+        for (Object rawName : headers.keySet()) {
+            String name = String.valueOf(rawName);
+            if (isSensitiveKey(name)) {
+                sensitive.add(name);
+            }
+        }
+        if (!sensitive.isEmpty()) {
+            // 只记录名称、绝不输出值：配置里可能是管理员直接填写的长期密钥。
+            log.warn("connector {} config contains sensitive header(s) {}, values omitted",
+                    connectorId, sensitive);
+        }
+    }
+
+    private static boolean isSensitiveKey(String key) {
+        return key != null && SENSITIVE_KEY_PATTERN.matcher(key).matches();
     }
 
     /**

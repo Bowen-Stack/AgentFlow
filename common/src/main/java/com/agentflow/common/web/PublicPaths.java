@@ -14,10 +14,13 @@ public final class PublicPaths {
 
     private static final Set<String> PATHS = Set.of(
             "/api/v1/auth/login",
+            "/api/v1/auth/register",
             "/api/v1/auth/refresh",
             "/api/v1/auth/logout",
-            // 登录页需要它来渲染演示账号；生产环境恒返回空列表（见 AuthController）
-            "/api/v1/auth/bootstrap");
+            // 登录页需要它来渲染演示账号；生产环境恒返回空列表且不含口令（见 AuthController）
+            "/api/v1/auth/bootstrap",
+            // 登录/注册页读取「是否允许邀请码注册」与演示模式开关
+            "/api/v1/auth/config");
 
     private static final List<String> PREFIXES = List.of(
             "/api/v1/hooks/");

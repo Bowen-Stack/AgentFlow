@@ -34,14 +34,14 @@ public class AuditEventService {
         String dedupKey = "af:audit:seen:" + msg.id();
         // 标记值区分"已确认写库"(DONE) 与"占用中/可能崩溃残留"(PENDING)。
         // 后者不能当成重复丢弃：旧实现 SETNX 后崩溃会让事件永久丢失。
-        String seen = redis.opsForValue().get(dedupKey);
+        String seen = safeGet(dedupKey);
         if ("DONE".equals(seen)) {
             return false;
         }
         // 首次到达或残留 PENDING：一律尝试写库，由 DB 主键做权威去重。
         // 用 SETNX 抢占用，仅当 key 不存在时写入 PENDING；抢不到也继续写库（DB 兜底）。
         if (seen == null) {
-            redis.opsForValue().setIfAbsent(dedupKey, "PENDING", dedupTtl);
+            safeSetIfAbsent(dedupKey, "PENDING");
         }
         try {
             mapper.insert(new AuditEventMapper.AuditRow(
@@ -51,17 +51,51 @@ public class AuditEventService {
                             : objectMapper.writeValueAsString(msg.payloadRedacted()),
                     msg.tokenUsed(), msg.latencyMs(), null));
             // 写库确认成功，原子覆盖为 DONE（保留原 TTL）
-            redis.opsForValue().set(dedupKey, "DONE", dedupTtl);
+            safeSet(dedupKey, "DONE");
             return true;
         } catch (DuplicateKeyException e) {
             // 主键兜底去重：事件已存在，标记为 DONE 收敛残留的 PENDING
-            redis.opsForValue().set(dedupKey, "DONE", dedupTtl);
+            safeSet(dedupKey, "DONE");
             return false;
         } catch (Exception e) {
             // 写库失败：删除标记放行重试（若原本是 DONE 被并发覆盖，这里删除后重试仍由主键兜底）
-            redis.delete(dedupKey);
+            safeDelete(dedupKey);
             log.error("audit insert failed id={} type={}", msg.id(), msg.eventType(), e);
             throw new IllegalStateException("audit insert failed", e);
+        }
+    }
+
+    /** Redis 去重只是加速层，DB 主键才是权威；故障时降级为直接写库并留痕。 */
+    private String safeGet(String key) {
+        try {
+            return redis.opsForValue().get(key);
+        } catch (RuntimeException e) {
+            log.warn("audit dedup redis get unavailable, falling back to db: {}", e.toString());
+            return null;
+        }
+    }
+
+    private void safeSetIfAbsent(String key, String value) {
+        try {
+            redis.opsForValue().setIfAbsent(key, value, dedupTtl);
+        } catch (RuntimeException e) {
+            log.warn("audit dedup redis set unavailable: {}", e.toString());
+        }
+    }
+
+    private void safeSet(String key, String value) {
+        try {
+            redis.opsForValue().set(key, value, dedupTtl);
+        } catch (RuntimeException e) {
+            log.warn("audit dedup redis mark unavailable: {}", e.toString());
+        }
+    }
+
+    private void safeDelete(String key) {
+        try {
+            redis.delete(key);
+        } catch (RuntimeException e) {
+            log.warn("audit dedup redis cleanup unavailable: {}", e.toString());
         }
     }
 }

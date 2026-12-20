@@ -5,6 +5,7 @@ import { evalApi, workflowApi } from '@/api'
 import { ApiError } from '@/api/http'
 import { errorText } from '@/api/errors'
 import { formatInstant } from '@/utils/instant'
+import { canEditRole, currentSpaceRole, isViewerRole } from '@/utils/roles'
 import type {
   EvalCaseDto,
   EvalDatasetDto,
@@ -15,6 +16,9 @@ import type {
   WorkflowVersionDto,
 } from '@/types/api'
 
+const role = computed(() => currentSpaceRole())
+const isViewer = computed(() => isViewerRole(role.value))
+const canEdit = computed(() => canEditRole(role.value))
 const datasets = ref<EvalDatasetDto[]>([])
 const selectedId = ref<string>('')
 const cases = ref<EvalCaseDto[]>([])
@@ -98,6 +102,10 @@ async function selectDataset(id: string): Promise<void> {
 }
 
 async function createDataset(): Promise<void> {
+  if (!canEdit.value) {
+    error.value = '当前账号没有此操作权限：只读成员不能修改或运行评测'
+    return
+  }
   if (!datasetForm.name.trim()) return
   busy.value = true
   error.value = null
@@ -119,6 +127,10 @@ async function createDataset(): Promise<void> {
 }
 
 async function addCase(): Promise<void> {
+  if (!canEdit.value) {
+    error.value = '当前账号没有此操作权限：只读成员不能修改或运行评测'
+    return
+  }
   if (!selectedId.value || !caseForm.name.trim()) return
   busy.value = true
   error.value = null
@@ -149,6 +161,10 @@ async function addCase(): Promise<void> {
 }
 
 async function removeCase(row: EvalCaseDto): Promise<void> {
+  if (!canEdit.value) {
+    error.value = '当前账号没有此操作权限：只读成员不能修改或运行评测'
+    return
+  }
   if (!window.confirm(`删除用例「${row.name}」？`)) return
   try {
     await evalApi.removeCase(row.id)
@@ -186,6 +202,10 @@ async function loadVersions(): Promise<void> {
 }
 
 async function startRun(): Promise<void> {
+  if (!canEdit.value) {
+    error.value = '当前账号没有此操作权限：只读成员不能修改或运行评测'
+    return
+  }
   if (!selectedId.value || !runForm.definitionId) return
   busy.value = true
   error.value = null
@@ -244,6 +264,10 @@ function stopPolling(): void {
 }
 
 async function startExperiment(): Promise<void> {
+  if (!canEdit.value) {
+    error.value = '当前账号没有此操作权限：只读成员不能修改或运行评测'
+    return
+  }
   if (!selectedId.value || !runForm.definitionId) return
   if (!abForm.versionA || !abForm.versionB) {
     error.value = 'A/B 需要选择两个版本'
@@ -321,6 +345,13 @@ onUnmounted(stopPolling)
     >
       {{ notice }}
     </div>
+    <div
+      v-if="isViewer"
+      class="af-panel"
+      style="margin-bottom: 12px; padding: 8px 12px; border-color: var(--af-accent-border)"
+    >
+      <span class="af-accent">只读成员</span> · 当前为只读成员：可以查看数据集、用例与评测结果，不能创建、编辑或运行评测。
+    </div>
 
     <div
       class="af-panel"
@@ -362,7 +393,7 @@ onUnmounted(stopPolling)
         >
         <button
           class="af-btn af-btn--primary af-btn--sm"
-          :disabled="busy"
+          :disabled="busy || !canEdit"
           @click="createDataset"
         >
           创建
@@ -412,6 +443,7 @@ onUnmounted(stopPolling)
             </td>
             <td>
               <button
+                v-if="canEdit"
                 class="af-btn af-btn--sm"
                 @click="removeCase(c)"
               >
@@ -493,7 +525,7 @@ onUnmounted(stopPolling)
         </div>
         <button
           class="af-btn af-btn--primary af-btn--sm"
-          :disabled="busy"
+          :disabled="busy || !canEdit"
           @click="addCase"
         >
           添加用例
@@ -544,7 +576,7 @@ onUnmounted(stopPolling)
         </select>
         <button
           class="af-btn af-btn--primary af-btn--sm"
-          :disabled="busy || !selectedId"
+          :disabled="busy || !selectedId || !canEdit"
           @click="startRun"
         >
           开始评测
@@ -685,7 +717,7 @@ onUnmounted(stopPolling)
         </select>
         <button
           class="af-btn af-btn--primary af-btn--sm"
-          :disabled="busy || !selectedId"
+          :disabled="busy || !selectedId || !canEdit"
           @click="startExperiment"
         >
           开始对比

@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 vi.mock('@/api', () => ({
   authApi: {
     login: vi.fn(),
+    register: vi.fn(),
     refresh: vi.fn(),
     logout: vi.fn(),
     me: vi.fn(),
@@ -44,6 +45,22 @@ describe('auth store', () => {
     expect(store.accessToken).toBe('tok')
     expect(store.currentSpaceId).toBe('s1')
     expect(store.currentSpace?.role).toBe('OWNER')
+  })
+
+  it('register 成功后直接建立会话并加载空间', async () => {
+    vi.mocked(authApi.register).mockResolvedValue(token('tok-reg'))
+    vi.mocked(authApi.me).mockResolvedValue({
+      userId: 'u2', email: 'new@example.com', displayName: 'New',
+      memberships: [{ tenantId: 's9', name: 'Space Nine', type: 'SPACE', role: 'EDITOR' }],
+    })
+    const store = useAuthStore()
+    store.signedOut = true
+    await store.register({
+      email: 'new@example.com', password: 'password1', displayName: 'New', inviteCode: 'AF-CODE',
+    })
+    expect(store.signedOut).toBe(false)
+    expect(store.accessToken).toBe('tok-reg')
+    expect(store.currentSpaceId).toBe('s9')
   })
 
   it('restore fails cleanly when refresh rejected', async () => {
@@ -113,6 +130,57 @@ describe('auth store', () => {
     vi.mocked(authApi.refresh).mockResolvedValue(token('tok2'))
     expect(await store.refreshSession()).toBe(true)
     expect(authApi.refresh).toHaveBeenCalledOnce()
+  })
+
+  it('登录失效（刷新失败）时清除已选工作空间与用户', async () => {
+    vi.mocked(authApi.refresh).mockRejectedValue(new Error('401'))
+    const store = useAuthStore()
+    store.accessToken = 'old'
+    store.currentSpaceId = 'stale-space'
+    store.user = me('VIEWER')
+    expect(await store.refreshSession()).toBe(false)
+    expect(store.accessToken).toBeNull()
+    expect(store.user).toBeNull()
+    expect(store.currentSpaceId).toBeNull()
+  })
+
+  it('退出登录清除工作空间选择', async () => {
+    vi.mocked(authApi.logout).mockResolvedValue(undefined)
+    const store = useAuthStore()
+    store.accessToken = 'tok'
+    store.currentSpaceId = 's1'
+    store.user = me('OWNER')
+    await store.logout()
+    expect(store.currentSpaceId).toBeNull()
+    expect(store.user).toBeNull()
+  })
+
+  it('切换账号重新登录时丢弃上一个账号的工作空间选择', async () => {
+    const store = useAuthStore()
+    store.currentSpaceId = 'old-space'
+    store.user = {
+      userId: 'u0', email: 'old@b.c', displayName: null,
+      memberships: [{ tenantId: 'old-space', name: 'Old', type: 'SPACE', role: 'OWNER' }],
+    }
+    vi.mocked(authApi.login).mockResolvedValue(token('tok-new'))
+    vi.mocked(authApi.me).mockResolvedValue({
+      userId: 'u2', email: 'new@b.c', displayName: null,
+      memberships: [{ tenantId: 'new-space', name: 'New', type: 'SPACE', role: 'EDITOR' }],
+    })
+    await store.login('new@b.c', 'pw')
+    expect(store.currentSpaceId).toBe('new-space')
+    expect(store.currentSpace?.role).toBe('EDITOR')
+  })
+
+  it('loadMe 发现当前工作空间不在成员列表时回落到第一个空间', async () => {
+    const store = useAuthStore()
+    store.currentSpaceId = 'ghost-space'
+    vi.mocked(authApi.me).mockResolvedValue({
+      userId: 'u1', email: 'a@b.c', displayName: null,
+      memberships: [{ tenantId: 's9', name: 'Space Nine', type: 'SPACE', role: 'VIEWER' }],
+    })
+    await store.loadMe()
+    expect(store.currentSpaceId).toBe('s9')
   })
 
   it('isAdmin 依据当前空间 membership.role 判定', () => {

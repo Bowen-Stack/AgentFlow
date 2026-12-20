@@ -1,5 +1,6 @@
 package com.agentflow.workflow.execution;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import java.sql.Timestamp;
 import java.util.List;
 import org.apache.ibatis.annotations.Insert;
@@ -13,40 +14,48 @@ public interface WorkflowExecutionMapper {
 
     @Insert("INSERT INTO workflow_execution"
             + " (id, definition_id, version_id, tenant_id, triggered_by, status,"
-            + " idempotency_key, trace_id, token_budget, max_steps, deadline_at)"
+            + " idempotency_key, request_digest, trace_id, token_budget, max_steps, deadline_at)"
             + " VALUES (#{id}, #{definitionId}, #{versionId}, #{tenantId}, #{triggeredBy},"
-            + " 'PENDING', #{idempotencyKey}, #{traceId}, #{tokenBudget}, #{maxSteps},"
-            + " #{deadlineAt})")
+            + " 'PENDING', #{idempotencyKey}, #{requestDigest}, #{traceId}, #{tokenBudget},"
+            + " #{maxSteps}, #{deadlineAt})")
     int insert(ExecutionRow row);
 
     @Select("SELECT seq, id, definition_id AS definitionId, version_id AS versionId,"
             + " tenant_id AS tenantId, triggered_by AS triggeredBy, status, idempotency_key"
-            + " AS idempotencyKey, trace_id AS traceId, token_budget AS tokenBudget,"
+            + " AS idempotencyKey, trace_id AS traceId,"
+            + " token_budget AS tokenBudget,"
             + " max_steps AS maxSteps, deadline_at AS deadlineAt, token_used AS tokenUsed,"
             + " steps_used AS stepsUsed, error_code AS errorCode, started_at AS startedAt,"
-            + " finished_at AS finishedAt, created_at AS createdAt"
+            + " finished_at AS finishedAt, created_at AS createdAt,"
+            + " request_digest AS requestDigest"
             + " FROM workflow_execution"
             + " WHERE id = #{id} AND tenant_id = #{tenantId}")
     ExecutionRow findByIdAndTenant(@Param("id") String id, @Param("tenantId") String tenantId);
 
     @Select("SELECT seq, id, definition_id AS definitionId, version_id AS versionId,"
             + " tenant_id AS tenantId, triggered_by AS triggeredBy, status, idempotency_key"
-            + " AS idempotencyKey, trace_id AS traceId, token_budget AS tokenBudget,"
+            + " AS idempotencyKey, trace_id AS traceId,"
+            + " token_budget AS tokenBudget,"
             + " max_steps AS maxSteps, deadline_at AS deadlineAt, token_used AS tokenUsed,"
             + " steps_used AS stepsUsed, error_code AS errorCode, started_at AS startedAt,"
-            + " finished_at AS finishedAt, created_at AS createdAt"
+            + " finished_at AS finishedAt, created_at AS createdAt,"
+            + " request_digest AS requestDigest"
             + " FROM workflow_execution"
-            + " WHERE tenant_id = #{tenantId} AND idempotency_key = #{ikey}")
+            + " WHERE tenant_id = #{tenantId} AND definition_id = #{definitionId}"
+            + " AND idempotency_key = #{ikey}")
     ExecutionRow findByIdempotency(@Param("tenantId") String tenantId,
+                                   @Param("definitionId") String definitionId,
                                    @Param("ikey") String ikey);
 
     @Select("<script>"
             + "SELECT seq, id, definition_id AS definitionId, version_id AS versionId,"
             + " tenant_id AS tenantId, triggered_by AS triggeredBy, status, idempotency_key"
-            + " AS idempotencyKey, trace_id AS traceId, token_budget AS tokenBudget,"
+            + " AS idempotencyKey, trace_id AS traceId,"
+            + " token_budget AS tokenBudget,"
             + " max_steps AS maxSteps, deadline_at AS deadlineAt, token_used AS tokenUsed,"
             + " steps_used AS stepsUsed, error_code AS errorCode, started_at AS startedAt,"
-            + " finished_at AS finishedAt, created_at AS createdAt"
+            + " finished_at AS finishedAt, created_at AS createdAt,"
+            + " request_digest AS requestDigest"
             + " FROM workflow_execution"
             + " WHERE tenant_id = #{tenantId} AND seq &gt; #{afterSeq}"
             + "<if test='status != null'> AND status = #{status}</if>"
@@ -95,8 +104,12 @@ public interface WorkflowExecutionMapper {
             + " version_id AS versionId FROM workflow_execution WHERE id = #{id}")
     ExecutionBrief findBrief(@Param("id") String id);
 
+    /**
+     * 派发失败/结果未知只允许从 PENDING / DISPATCH_UNKNOWN 收口（AF3-12）：
+     * 引擎可能已经推进到 RUNNING 或终态，无条件覆盖会抹掉真实结果。
+     */
     @Update("UPDATE workflow_execution SET status = #{status}, error_code = #{errorCode}"
-            + " WHERE id = #{id}")
+            + " WHERE id = #{id} AND status IN ('PENDING','DISPATCH_UNKNOWN')")
     int markFailedDispatch(@Param("id") String id, @Param("status") String status,
                            @Param("errorCode") String errorCode);
 
@@ -111,10 +124,12 @@ public interface WorkflowExecutionMapper {
      */
     @Select("SELECT seq, id, definition_id AS definitionId, version_id AS versionId,"
             + " tenant_id AS tenantId, triggered_by AS triggeredBy, status, idempotency_key"
-            + " AS idempotencyKey, trace_id AS traceId, token_budget AS tokenBudget,"
+            + " AS idempotencyKey, trace_id AS traceId,"
+            + " token_budget AS tokenBudget,"
             + " max_steps AS maxSteps, deadline_at AS deadlineAt, token_used AS tokenUsed,"
             + " steps_used AS stepsUsed, error_code AS errorCode, started_at AS startedAt,"
-            + " finished_at AS finishedAt, created_at AS createdAt"
+            + " finished_at AS finishedAt, created_at AS createdAt,"
+            + " request_digest AS requestDigest"
             + " FROM workflow_execution"
             + " WHERE status IN ('PENDING', 'RUNNING', 'DISPATCH_UNKNOWN')"
             + " AND ((deadline_at IS NOT NULL AND deadline_at < #{deadlineCutoff})"
@@ -180,7 +195,19 @@ public interface WorkflowExecutionMapper {
                         String idempotencyKey, String traceId, Integer tokenBudget,
                         Integer maxSteps, Timestamp deadlineAt, int tokenUsed, int stepsUsed,
                         String errorCode, Timestamp startedAt, Timestamp finishedAt,
-                        Timestamp createdAt) {
+                        Timestamp createdAt, @JsonIgnore String requestDigest) {
+
+        /** 兼容既有调用/测试：未携带摘要的历史行按迁移前记录处理。 */
+        public ExecutionRow(long seq, String id, String definitionId, String versionId,
+                            String tenantId, String triggeredBy, String status,
+                            String idempotencyKey, String traceId, Integer tokenBudget,
+                            Integer maxSteps, Timestamp deadlineAt, int tokenUsed,
+                            int stepsUsed, String errorCode, Timestamp startedAt,
+                            Timestamp finishedAt, Timestamp createdAt) {
+            this(seq, id, definitionId, versionId, tenantId, triggeredBy, status,
+                    idempotencyKey, traceId, tokenBudget, maxSteps, deadlineAt, tokenUsed,
+                    stepsUsed, errorCode, startedAt, finishedAt, createdAt, null);
+        }
     }
 
     record UsageRow(String tenantId, String status, long cnt, long tokens) {

@@ -27,8 +27,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 
@@ -315,6 +319,226 @@ class ConnectorServiceTest {
                 "other-conn", "t"))
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("resource not found");
+    }
+
+    @Test
+    void listRedactsSensitiveHeadersAndAuthConfigForEveryRole() {
+        Map<String, Object> config = new java.util.LinkedHashMap<>();
+        config.put("baseUrl", "https://api.example.com");
+        config.put("allowedHosts", List.of("api.example.com"));
+        config.put("headers", Map.of(
+                "Authorization", "Bearer super-secret-token",
+                "X-Api-Key", "key-value",
+                "Cookie", "sid=abc",
+                "X-Custom-Trace", "visible"));
+        config.put("auth", Map.of("headerName", "Authorization", "valuePrefix", "Bearer "));
+        config.put("oauth", Map.of("clientId", "cid", "authorizationUrl", "https://x"));
+        var rowWithSecrets = new ConnectorRow("conn-secret", "space-a", "secret-conn", "HTTP",
+                "API_KEY", JSON.valueToTree(config), true, "u-admin");
+        when(repo.listByTenants(any())).thenReturn(List.of(rowWithSecrets));
+        when(repo.findCredential(anyString())).thenReturn(Optional.empty());
+
+        var adminView = service.list(tenant("space-a", "u-admin", "ADMIN")).get(0);
+        var viewerView = service.list(tenant("space-a", "u-viewer", "VIEWER")).get(0);
+
+        for (var view : List.of(adminView, viewerView)) {
+            assertThat(view.config()).doesNotContainKeys("auth", "oauth");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> headers = (Map<String, Object>) view.config().get("headers");
+            assertThat(headers).containsOnlyKeys("X-Custom-Trace");
+            assertThat(headers.get("X-Custom-Trace")).isEqualTo("visible");
+            assertThat(view.config().toString()).doesNotContain("super-secret-token")
+                    .doesNotContain("key-value").doesNotContain("sid=abc");
+        }
+    }
+
+    @Test
+    void updateWithoutEnabledKeepsConnectorDisabled() {
+        var disabled = new ConnectorRow("conn-off", "space-a", "c-off", "HTTP", "NONE",
+                JSON.valueToTree(Map.of("baseUrl", "https://api.example.com",
+                        "allowedHosts", List.of("api.example.com"))), false, "u-admin");
+        when(repo.findById("conn-off")).thenReturn(Optional.of(disabled));
+
+        var view = service.update(tenant("space-a", "u-admin", "ADMIN"), "conn-off",
+                new UpdateRequest(null, null, null, null), "t");
+
+        assertThat(view.enabled()).isFalse();
+        verify(repo).updateConfig(eq("conn-off"), eq("space-a"), eq("c-off"), eq("NONE"),
+                anyString(), eq(false));
+    }
+
+    @Test
+    void updatePreservesHiddenHeadersWhenIncomingConfigOmitsThem() {
+        Map<String, Object> existingConfig = new java.util.LinkedHashMap<>();
+        existingConfig.put("baseUrl", "https://api.example.com");
+        existingConfig.put("allowedHosts", List.of("api.example.com"));
+        existingConfig.put("headers", Map.of(
+                "Authorization", "Bearer secret",
+                "X-Custom-Trace", "visible"));
+        existingConfig.put("auth", Map.of("headerName", "Authorization"));
+        var existing = new ConnectorRow("conn-h", "space-a", "c-h", "HTTP", "API_KEY",
+                JSON.valueToTree(existingConfig), true, "u-admin");
+        when(repo.findById("conn-h")).thenReturn(Optional.of(existing));
+
+        service.update(tenant("space-a", "u-admin", "ADMIN"), "conn-h",
+                new UpdateRequest(null, null, Map.of(
+                        "baseUrl", "https://api.example.com",
+                        "allowedHosts", List.of("api.example.com"),
+                        "models", List.of("m1")), null), "t");
+
+        var captor = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(repo).updateConfig(eq("conn-h"), eq("space-a"), eq("c-h"), eq("API_KEY"),
+                captor.capture(), eq(true));
+        assertThat(captor.getValue()).contains("Authorization").contains("secret")
+                .contains("X-Custom-Trace").contains("visible");
+    }
+
+    @Test
+    void updatePreservesSensitiveHeadersWhenIncomingContainsRedactedHeaders() {
+        Map<String, Object> existingConfig = new java.util.LinkedHashMap<>();
+        existingConfig.put("baseUrl", "https://api.example.com");
+        existingConfig.put("allowedHosts", List.of("api.example.com"));
+        existingConfig.put("headers", Map.of(
+                "Authorization", "Bearer secret",
+                "X-Api-Key", "api-key-1",
+                "X-Custom-Trace", "old-visible",
+                "X-Old-Visible", "drop-me"));
+        existingConfig.put("auth", Map.of("headerName", "Authorization", "valuePrefix", "Bearer "));
+        existingConfig.put("apiKey", "top-secret");
+        var existing = new ConnectorRow("conn-redacted", "space-a", "c-r", "HTTP", "API_KEY",
+                JSON.valueToTree(existingConfig), true, "u-admin");
+        when(repo.findById("conn-redacted")).thenReturn(Optional.of(existing));
+
+        service.update(tenant("space-a", "u-admin", "ADMIN"), "conn-redacted",
+                new UpdateRequest(null, null, Map.of(
+                        "baseUrl", "https://api.example.com",
+                        "allowedHosts", List.of("api.example.com"),
+                        // 模拟前端把列表返回的脱敏配置原样回传：只剩非敏感头
+                        "headers", Map.of("X-Custom-Trace", "new-visible")), null), "t");
+
+        var captor = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(repo).updateConfig(eq("conn-redacted"), eq("space-a"), eq("c-r"), eq("API_KEY"),
+                captor.capture(), eq(true));
+        Map<String, Object> persisted = readMap(captor.getValue());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> headers = (Map<String, Object>) persisted.get("headers");
+        assertThat(headers)
+                .containsEntry("Authorization", "Bearer secret")
+                .containsEntry("X-Api-Key", "api-key-1")
+                .containsEntry("X-Custom-Trace", "new-visible")
+                .doesNotContainKey("X-Old-Visible");
+        assertThat(persisted).containsKey("auth").containsEntry("apiKey", "top-secret");
+    }
+
+    @Test
+    void updateExplicitlyDeletesSensitiveHeaderAndAuthConfigWithMarkers() {
+        Map<String, Object> existingConfig = new java.util.LinkedHashMap<>();
+        existingConfig.put("baseUrl", "https://api.example.com");
+        existingConfig.put("allowedHosts", List.of("api.example.com"));
+        Map<String, Object> existingHeaders = new java.util.LinkedHashMap<>();
+        existingHeaders.put("Authorization", "Bearer secret");
+        existingHeaders.put("X-Api-Key", "key-1");
+        existingHeaders.put("X-Visible", "yes");
+        existingConfig.put("headers", existingHeaders);
+        existingConfig.put("auth", Map.of("headerName", "Authorization"));
+        existingConfig.put("apiKey", "top-secret");
+        existingConfig.put("oauth", Map.of("clientId", "cid"));
+        var existing = new ConnectorRow("conn-del", "space-a", "c-d", "HTTP", "API_KEY",
+                JSON.valueToTree(existingConfig), true, "u-admin");
+        when(repo.findById("conn-del")).thenReturn(Optional.of(existing));
+
+        Map<String, Object> incomingHeaders = new java.util.LinkedHashMap<>();
+        incomingHeaders.put("x-api-key", "");      // 空字符串 + 大小写不同也视为删除
+        incomingHeaders.put("Authorization", null); // null 也视为删除
+        incomingHeaders.put("X-Visible", "yes");
+        Map<String, Object> incomingConfig = new java.util.LinkedHashMap<>();
+        incomingConfig.put("baseUrl", "https://api.example.com");
+        incomingConfig.put("allowedHosts", List.of("api.example.com"));
+        incomingConfig.put("headers", incomingHeaders);
+        incomingConfig.put("auth", "");
+        incomingConfig.put("apiKey", null);
+        service.update(tenant("space-a", "u-admin", "ADMIN"), "conn-del",
+                new UpdateRequest(null, null, incomingConfig, null), "t");
+
+        var captor = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(repo).updateConfig(eq("conn-del"), eq("space-a"), eq("c-d"), eq("API_KEY"),
+                captor.capture(), eq(true));
+        Map<String, Object> persisted = readMap(captor.getValue());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> headers = (Map<String, Object>) persisted.get("headers");
+        assertThat(headers)
+                .containsEntry("X-Visible", "yes")
+                .doesNotContainKeys("Authorization", "X-Api-Key");
+        assertThat(persisted).doesNotContainKeys("auth", "apiKey")
+                .containsKey("oauth");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> readMap(String json) {
+        try {
+            return JSON.readValue(json, Map.class);
+        } catch (Exception e) {
+            throw new AssertionError("invalid persisted config json", e);
+        }
+    }
+
+    @Test
+    void createAndUpdateWarnOnSensitiveHeadersWithoutLoggingValues() {
+        Logger logger = (Logger) LoggerFactory.getLogger(ConnectorService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            when(repo.findByTenantAndName("space-a", "c-warn")).thenReturn(Optional.empty());
+            when(repo.findById(anyString())).thenReturn(Optional.of(row("new-id", "space-a", true)));
+            service.create(tenant("space-a", "u-admin", "ADMIN"),
+                    new CreateRequest("c-warn", "HTTP", "API_KEY", Map.of(
+                            "baseUrl", "https://api.example.com",
+                            "allowedHosts", List.of("api.example.com"),
+                            "headers", Map.of("Authorization", "Bearer leaked-value",
+                                    "X-Safe", "ok"))), "t");
+        } finally {
+            logger.detachAppender(appender);
+        }
+        assertThat(appender.list).anySatisfy(event -> {
+            assertThat(event.getLevel().toString()).isEqualTo("WARN");
+            assertThat(event.getFormattedMessage()).contains("Authorization");
+            assertThat(event.getFormattedMessage()).doesNotContain("leaked-value");
+        });
+    }
+
+    @Test
+    void viewerAndEditorCannotUsePrivilegedConnectorOperations() {
+        Map<String, Object> config = Map.of("baseUrl", "https://api.example.com",
+                "allowedHosts", List.of("api.example.com"));
+        var llm = new ConnectorRow("conn-llm", "space-a", "llm", "LLM", "API_KEY",
+                JSON.valueToTree(config), true, "u-admin");
+        var mcp = new ConnectorRow("conn-mcp", "space-a", "mcp", "MCP", "NONE",
+                JSON.valueToTree(Map.of("baseUrl", "https://mcp.example.com/mcp",
+                        "allowedHosts", List.of("mcp.example.com"))), true, "u-admin");
+        when(repo.findById("conn-llm")).thenReturn(Optional.of(llm));
+        when(repo.findById("conn-mcp")).thenReturn(Optional.of(mcp));
+        when(repo.findById("oauth-conn")).thenReturn(Optional.of(oauthRow()));
+
+        var viewer = tenant("space-a", "u-view", "VIEWER");
+        var editor = tenant("space-a", "u-edit", "EDITOR");
+        assertThatThrownBy(() -> service.probeModels(viewer, "conn-llm"))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("insufficient role");
+        assertThatThrownBy(() -> service.probeMcpTools(viewer, "conn-mcp"))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("insufficient role");
+        assertThatThrownBy(() -> service.probeMcpResources(viewer, "conn-mcp"))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("insufficient role");
+        assertThatThrownBy(() -> service.probeMcpPrompts(viewer, "conn-mcp"))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("insufficient role");
+        assertThatThrownBy(() -> service.oauthAuthorizeUrl(editor, "oauth-conn"))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("admin required");
+        verify(invoker, never()).probeModels(any(), anyInt());
+        verify(invoker, never()).probeMcpTools(any(), anyInt());
     }
 
     private static ConnectorRow oauthRow() {

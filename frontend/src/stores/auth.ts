@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { authApi } from '@/api'
 import { setSessionHooks } from '@/api/http'
-import type { MeData } from '@/types/api'
+import type { MeData, RegisterRequest } from '@/types/api'
 
 interface AuthState {
   accessToken: string | null
@@ -36,6 +36,16 @@ export const useAuthStore = defineStore('auth', {
       // 重新登录成功后恢复正常的 401 自动续期；失败时保持原状态不误清。
       this.signedOut = false
       this.accessToken = data.accessToken
+      // 切换账号/重新登录：清掉上一个会话的工作空间选择，交给 loadMe 按新成员列表重选
+      this.user = null
+      this.currentSpaceId = null
+      await this.loadMe()
+    },
+    async register(body: RegisterRequest): Promise<void> {
+      const data = await authApi.register(body)
+      // 注册接口与登录一样签发 access token + refresh Cookie，成功后直接进入工作台。
+      this.signedOut = false
+      this.accessToken = data.accessToken
       await this.loadMe()
     },
     /**
@@ -65,15 +75,21 @@ export const useAuthStore = defineStore('auth', {
         await this.loadMe()
         return true
       } catch {
-        this.accessToken = null
-        this.user = null
+        this.clearSession()
         return false
       }
     },
+    /** 清掉当前登录态与工作空间选择；任何失效/退出路径都不能把旧空间 id 留给下一个账号。 */
+    clearSession(): void {
+      this.accessToken = null
+      this.user = null
+      this.currentSpaceId = null
+    },
     async loadMe(): Promise<void> {
       this.user = await authApi.me()
-      if (!this.currentSpaceId && this.user.memberships.length) {
-        this.currentSpaceId = this.user.memberships[0].tenantId
+      const memberships = this.user.memberships
+      if (!this.currentSpaceId || !memberships.some((m) => m.tenantId === this.currentSpaceId)) {
+        this.currentSpaceId = memberships[0]?.tenantId ?? null
       }
     },
     async logout(): Promise<void> {
@@ -102,7 +118,7 @@ export function wireSessionHooks(routerPushLogin: () => void): void {
     refresh: () => useAuthStore().refreshSession(),
     onUnauthorized: () => {
       const store = useAuthStore()
-      store.accessToken = null
+      store.clearSession()
       routerPushLogin()
     },
   })

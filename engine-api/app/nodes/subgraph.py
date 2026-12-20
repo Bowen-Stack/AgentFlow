@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..dsl.compile import compile_dag
 from ..dsl.models import AnyNode, SubGraph, WorkflowDsl
+from ..dsl.validate import MAX_SUBGRAPH_DEPTH
 from ..errors import PermanentNodeError
 from .base import NodeContext
 
@@ -22,13 +23,16 @@ if TYPE_CHECKING:
     from ..engine.state import ExecutionState
 
 
+_BRANCH_NODE_TYPES = frozenset({"condition", "human_gate"})
+
+
 def _edge_active(edge: Any, state: ExecutionState) -> bool:
     """入边激活判定（与 scheduler 同语义；本地化避免跨层 import 循环）。"""
     src = state.nodes.get(edge.from_)
     if src is None or src.status != "SUCCEEDED":
         return False
     if edge.branch is None:
-        return True
+        return src.node_type not in _BRANCH_NODE_TYPES
     return (src.output or {}).get("branch") == edge.branch
 
 
@@ -43,14 +47,19 @@ class SubgraphRunner:
         dsl: WorkflowDsl,
         *,
         depth: int = 0,
+        call_stack: tuple[str, ...] = (),
     ) -> None:
         self._runner = node_runner
         self._state = state
         self._ctx = ctx
         self._dsl = dsl
         self._depth = depth
-        if depth >= 8:
-            raise PermanentNodeError("SUBGRAPH-DEPTH-001", "subgraph nesting exceeds 8 levels")
+        self._call_stack = call_stack
+        if depth > MAX_SUBGRAPH_DEPTH:
+            raise PermanentNodeError(
+                "SUBGRAPH-DEPTH-001",
+                f"subgraph nesting exceeds {MAX_SUBGRAPH_DEPTH} levels",
+            )
 
     def _prefixed(self, node: AnyNode, prefix: str) -> AnyNode:
         return node.model_copy(update={"key": f"{prefix}#{node.key}"})
@@ -61,8 +70,23 @@ class SubgraphRunner:
         *,
         key_prefix: str,
         extra_variables: dict[str, Any] | None = None,
+        call_id: str | None = None,
     ) -> dict[str, Any]:
         """执行子图，返回 end 节点的 result 映射；无 end 时返回最后一层输出。"""
+        if call_id is not None:
+            if call_id in self._call_stack:
+                chain = " -> ".join([*self._call_stack, call_id])
+                raise PermanentNodeError(
+                    "SUBWF-RECURSION-001", f"cyclic subworkflow call detected: {chain}"
+                )
+            child_call_stack = (*self._call_stack, call_id)
+        else:
+            child_call_stack = self._call_stack
+        if self._depth >= MAX_SUBGRAPH_DEPTH:
+            raise PermanentNodeError(
+                "SUBGRAPH-DEPTH-001",
+                f"subgraph nesting exceeds {MAX_SUBGRAPH_DEPTH} levels",
+            )
         if any(n.type == "human_gate" for n in subgraph.nodes):
             # 子图节点挂起后无法原地续跑（裁决会重跑整段子图）；编译期已拦截，
             # 这里兜住 subworkflow 引用的外部 DSL（其校验发生在别的租户上下文）。
@@ -152,6 +176,8 @@ class SubgraphRunner:
                         space_id=self._ctx.space_id,
                         variables_override=local_vars,
                         outputs_override=dict(local_outputs),
+                        subgraph_depth=self._depth + 1,
+                        subgraph_call_stack=child_call_stack,
                     )
                 )
                 for n in ready
@@ -207,4 +233,11 @@ class SubgraphRunner:
         return tail
 
     def with_depth(self, depth: int) -> SubgraphRunner:
-        return SubgraphRunner(self._runner, self._state, self._ctx, self._dsl, depth=depth)
+        return SubgraphRunner(
+            self._runner,
+            self._state,
+            self._ctx,
+            self._dsl,
+            depth=depth,
+            call_stack=self._call_stack,
+        )

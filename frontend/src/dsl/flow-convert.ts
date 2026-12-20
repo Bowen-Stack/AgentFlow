@@ -166,17 +166,47 @@ export function newNodeConfig(
         maxIterations: 100,
         concurrency: 1,
         body: {
+          // 子图按 WorkflowDsl 解析，至少 2 个节点；transform → end 是最小可执行结构。
           nodes: [
-            { key: 'body_end', type: 'end', config: { resultMapping: { value: '{{ vars.item }}' } } },
+            {
+              key: 'body_step',
+              type: 'transform',
+              config: { mappings: [{ target: 'vars.body_value', template: '{{ vars.item }}' }] },
+            },
+            {
+              key: 'body_end',
+              type: 'end',
+              config: { resultMapping: { value: '{{ vars.body_value }}' } },
+            },
           ],
-          edges: [],
+          edges: [{ from: 'body_step', to: 'body_end' }],
         },
       }
     case 'parallel':
       return {
         branches: {
-          a: { nodes: [{ key: 'a_end', type: 'end', config: { resultMapping: { value: 'a' } } }], edges: [] },
-          b: { nodes: [{ key: 'b_end', type: 'end', config: { resultMapping: { value: 'b' } } }], edges: [] },
+          a: {
+            nodes: [
+              {
+                key: 'a_step',
+                type: 'transform',
+                config: { mappings: [{ target: 'vars.a_value', template: 'a' }] },
+              },
+              { key: 'a_end', type: 'end', config: { resultMapping: { value: '{{ vars.a_value }}' } } },
+            ],
+            edges: [{ from: 'a_step', to: 'a_end' }],
+          },
+          b: {
+            nodes: [
+              {
+                key: 'b_step',
+                type: 'transform',
+                config: { mappings: [{ target: 'vars.b_value', template: 'b' }] },
+              },
+              { key: 'b_end', type: 'end', config: { resultMapping: { value: '{{ vars.b_value }}' } } },
+            ],
+            edges: [{ from: 'b_step', to: 'b_end' }],
+          },
         },
         join: 'all',
         maxConcurrency: 4,

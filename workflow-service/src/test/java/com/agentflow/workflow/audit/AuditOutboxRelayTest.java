@@ -141,4 +141,52 @@ class AuditOutboxRelayTest {
         verify(mapper, never()).markDead(anyString(), anyString(), anyString());
         verify(mapper).markRetry(eq("c"), eq(DEAD_AFTER - 1), anyString(), eq(60));
     }
+
+    @Test
+    void processesOnlyBoundedBatchPerRound() throws Exception {
+        AuditOutboxMapper mapper = mock(AuditOutboxMapper.class);
+        AuditDelivery delivery = mock(AuditDelivery.class);
+        when(mapper.due(anyInt())).thenReturn(List.of(
+                row("a", 0), row("b", 0), row("c", 0), row("d", 0), row("e", 0)));
+
+        new AuditOutboxRelay(mapper, delivery, 3, DEAD_AFTER, 2, 10_000L).relay();
+
+        verify(mapper).due(2);
+        verify(mapper, times(2)).markSent(anyString());
+        verify(delivery, times(2)).deliver(any(AuditMessage.class));
+        verify(mapper, times(3)).releaseClaim(anyString());
+    }
+
+    @Test
+    void roundTimeBudgetReleasesUnprocessedRows() throws Exception {
+        AuditOutboxMapper mapper = mock(AuditOutboxMapper.class);
+        AuditDelivery delivery = mock(AuditDelivery.class);
+        when(mapper.due(anyInt())).thenReturn(List.of(
+                row("a", 0), row("b", 0), row("c", 0)));
+        org.mockito.Mockito.doAnswer(inv -> {
+            Thread.sleep(20);
+            return null;
+        }).when(delivery).deliver(any(AuditMessage.class));
+
+        new AuditOutboxRelay(mapper, delivery, 3, DEAD_AFTER, 10, 1L).relay();
+
+        verify(mapper, times(1)).markSent("a");
+        verify(mapper, times(2)).releaseClaim(anyString());
+        verify(delivery, times(1)).deliver(any(AuditMessage.class));
+    }
+
+    @Test
+    void oneFailingRowDoesNotBlockTheOthers() throws Exception {
+        AuditOutboxMapper mapper = mock(AuditOutboxMapper.class);
+        AuditDelivery delivery = mock(AuditDelivery.class);
+        when(mapper.due(anyInt())).thenReturn(List.of(row("a", 0), row("b", 0)));
+        org.mockito.Mockito.doThrow(new IllegalStateException("one bad row"))
+                .doNothing()
+                .when(delivery).deliver(any(AuditMessage.class));
+
+        new AuditOutboxRelay(mapper, delivery, 3, DEAD_AFTER).relay();
+
+        verify(mapper).markRetry(eq("a"), eq(1), anyString(), eq(5));
+        verify(mapper).markSent("b");
+    }
 }

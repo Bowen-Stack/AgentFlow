@@ -45,6 +45,23 @@
         ],
         "type": "object"
       },
+      "ApiResponseAuthConfigData": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/AuthConfigData"
+          },
+          "msg": {
+            "type": "string"
+          },
+          "traceId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ApiResponseBaseDto": {
         "properties": {
           "code": {
@@ -181,6 +198,40 @@
         },
         "type": "object"
       },
+      "ApiResponseInviteCreateResult": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/InviteCreateResult"
+          },
+          "msg": {
+            "type": "string"
+          },
+          "traceId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ApiResponseInviteView": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/InviteView"
+          },
+          "msg": {
+            "type": "string"
+          },
+          "traceId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ApiResponseListBaseDto": {
         "properties": {
           "code": {
@@ -289,6 +340,26 @@
           "data": {
             "items": {
               "$ref": "#/components/schemas/GateRow"
+            },
+            "type": "array"
+          },
+          "msg": {
+            "type": "string"
+          },
+          "traceId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ApiResponseListInviteView": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/InviteView"
             },
             "type": "array"
           },
@@ -570,6 +641,17 @@
         },
         "type": "object"
       },
+      "AuthConfigData": {
+        "properties": {
+          "demoMode": {
+            "type": "boolean"
+          },
+          "inviteRegistrationEnabled": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "BaseDto": {
         "properties": {
           "chunkCount": {
@@ -841,9 +923,6 @@
             "type": "string"
           },
           "label": {
-            "type": "string"
-          },
-          "password": {
             "type": "string"
           },
           "role": {
@@ -1220,6 +1299,119 @@
         },
         "type": "object"
       },
+      "InviteCreateRequest": {
+        "properties": {
+          "expiresInDays": {
+            "format": "int32",
+            "maximum": 365,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxUses": {
+            "format": "int32",
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "role": {
+            "maxLength": 16,
+            "minLength": 0,
+            "type": "string"
+          },
+          "spaceId": {
+            "maxLength": 36,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "spaceId"
+        ],
+        "type": "object"
+      },
+      "InviteCreateResult": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "codeMask": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "maxUses": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "role": {
+            "type": "string"
+          },
+          "spaceId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "InviteView": {
+        "properties": {
+          "codeMask": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "creatorEmail": {
+            "type": "string"
+          },
+          "creatorName": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "maxUses": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "revoked": {
+            "type": "boolean"
+          },
+          "revokedAt": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "spaceId": {
+            "type": "string"
+          },
+          "spaceName": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "usedCount": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "LlmModelsResponse": {
         "properties": {
           "configured": {
@@ -1396,6 +1588,38 @@
             "type": "object"
           }
         },
+        "type": "object"
+      },
+      "RegisterRequest": {
+        "properties": {
+          "displayName": {
+            "maxLength": 128,
+            "minLength": 0,
+            "type": "string"
+          },
+          "email": {
+            "format": "email",
+            "maxLength": 255,
+            "minLength": 0,
+            "type": "string"
+          },
+          "inviteCode": {
+            "maxLength": 256,
+            "minLength": 0,
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 72,
+            "minLength": 8,
+            "type": "string"
+          }
+        },
+        "required": [
+          "displayName",
+          "email",
+          "inviteCode",
+          "password"
+        ],
         "type": "object"
       },
       "ResolveRequest": {
@@ -1724,6 +1948,9 @@
             },
             "type": "array"
           },
+          "requireSignature": {
+            "type": "boolean"
+          },
           "secret": {
             "type": "string"
           },
@@ -2033,6 +2260,94 @@
         ]
       }
     },
+    "/api/v1/admin/invites": {
+      "get": {
+        "operationId": "list_2",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "spaceId",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponseListInviteView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "invite-controller"
+        ]
+      },
+      "post": {
+        "operationId": "create_2",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InviteCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponseInviteCreateResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "invite-controller"
+        ]
+      }
+    },
+    "/api/v1/admin/invites/{id}/revoke": {
+      "post": {
+        "operationId": "revoke",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponseInviteView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "invite-controller"
+        ]
+      }
+    },
     "/api/v1/admin/usage": {
       "get": {
         "operationId": "usage",
@@ -2072,6 +2387,26 @@
               "*/*": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiResponseBootstrapData"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "auth-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/config": {
+      "get": {
+        "operationId": "config",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponseAuthConfigData"
                 }
               }
             },
@@ -2149,6 +2484,36 @@
     "/api/v1/auth/refresh": {
       "post": {
         "operationId": "refresh",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponseLoginData"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "auth-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/register": {
+      "post": {
+        "operationId": "register",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -2550,7 +2915,7 @@
     },
     "/api/v1/executions": {
       "get": {
-        "operationId": "list_3",
+        "operationId": "list_4",
         "parameters": [
           {
             "in": "query",
@@ -3287,7 +3652,7 @@
     },
     "/api/v1/notifications": {
       "get": {
-        "operationId": "list_2",
+        "operationId": "list_3",
         "parameters": [
           {
             "in": "query",
@@ -3694,6 +4059,14 @@
             "in": "path",
             "name": "id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
             "schema": {
               "type": "string"
             }

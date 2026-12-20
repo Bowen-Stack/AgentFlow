@@ -92,6 +92,36 @@ function validateGraph(nodes: DslNode[], edges: DslEdge[], scope: GraphScope): V
     }
   }
 
+  // 分支出边完整性（与引擎 DSL-BRANCH-001 对齐）：
+  // 每个声明分支都必须有带对应标签的出边，分支节点不得留下无标签出边。
+  const outgoing = new Map<string, DslEdge[]>()
+  for (const e of edges) {
+    const list = outgoing.get(e.from)
+    if (list) list.push(e)
+    else outgoing.set(e.from, [e])
+  }
+  for (const n of nodes) {
+    if (!BRANCH_NODE_TYPES.has(n.type)) continue
+    const out = outgoing.get(n.key) ?? []
+    for (const e of out) {
+      if (!e.branch || !e.branch.trim()) {
+        at(n.key, `${n.type} 节点「${n.key}」到「${e.to}」的出边缺少分支标签，分支节点必须标明分支`)
+      }
+    }
+    const labels = new Set(
+      out.map((e) => e.branch?.trim()).filter((b): b is string => Boolean(b)),
+    )
+    const required =
+      n.type === 'human_gate'
+        ? ['approved', 'rejected']
+        : conditionBranches((n.config ?? {}) as Record<string, unknown>)
+    for (const branch of required) {
+      if (!labels.has(branch)) {
+        at(n.key, `${n.type} 节点「${n.key}」缺少分支「${branch}」的出边`)
+      }
+    }
+  }
+
   // 环检测（Kahn）
   const inDegree = new Map<string, number>()
   const out = new Map<string, string[]>()
@@ -235,6 +265,19 @@ function validateGraph(nodes: DslNode[], edges: DslEdge[], scope: GraphScope): V
     }
   }
   return issues
+}
+
+/** condition 声明的分支名：每个 case 的 name + elseBranch（去重）。 */
+function conditionBranches(cfg: Record<string, unknown>): string[] {
+  const cases = Array.isArray(cfg.cases) ? (cfg.cases as { name?: unknown }[]) : []
+  const names: string[] = []
+  for (const c of cases) {
+    const name = typeof c?.name === 'string' ? c.name.trim() : ''
+    if (name && !names.includes(name)) names.push(name)
+  }
+  const elseBranch = typeof cfg.elseBranch === 'string' ? cfg.elseBranch.trim() : ''
+  if (elseBranch && !names.includes(elseBranch)) names.push(elseBranch)
+  return names
 }
 
 /** 下钻所有子图：每层级联自己的可见作用域，问题位置带子图前缀。 */

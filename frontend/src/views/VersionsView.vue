@@ -1,14 +1,21 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import ConsoleMasthead from '@/components/design/ConsoleMasthead.vue'
 import { useRoute } from 'vue-router'
 import { workflowApi } from '@/api'
 import { errorText } from '@/api/errors'
 import { formatInstant } from '@/utils/instant'
 import type { WorkflowDefinitionDto, WorkflowVersionDto } from '@/types/api'
+import { canAdminRole, canEditRole, currentSpaceRole, isViewerRole } from '@/utils/roles'
 
 const route = useRoute()
 const workflowId = route.params.id as string
+
+/** 只读成员不能冻结/发布/回滚；发布与回滚还要求 OWNER/ADMIN。 */
+const role = computed(() => currentSpaceRole())
+const isViewer = computed(() => isViewerRole(role.value))
+const canEdit = computed(() => canEditRole(role.value))
+const canPublish = computed(() => canAdminRole(role.value))
 
 const def = ref<WorkflowDefinitionDto | null>(null)
 const versions = ref<WorkflowVersionDto[]>([])
@@ -25,6 +32,10 @@ async function load(): Promise<void> {
 }
 
 async function freeze(): Promise<void> {
+  if (!canEdit.value) {
+    error.value = '当前账号没有此操作权限：只读成员不能冻结版本'
+    return
+  }
   busy.value = true
   error.value = null
   try {
@@ -39,6 +50,10 @@ async function freeze(): Promise<void> {
 }
 
 async function publish(versionId: string): Promise<void> {
+  if (!canPublish.value) {
+    error.value = '仅空间管理员可以发布版本'
+    return
+  }
   busy.value = true
   error.value = null
   try {
@@ -53,6 +68,10 @@ async function publish(versionId: string): Promise<void> {
 }
 
 async function rollback(versionId: string): Promise<void> {
+  if (!canPublish.value) {
+    error.value = '仅空间管理员可以回滚版本'
+    return
+  }
   busy.value = true
   error.value = null
   try {
@@ -113,11 +132,26 @@ onMounted(() => load().catch((e) => {
     >
       <span class="af-accent">{{ notice }}</span>
     </div>
+    <div
+      v-if="isViewer"
+      class="af-panel"
+      style="margin-bottom: 12px; padding: 8px 12px; border-color: var(--af-accent-border)"
+    >
+      <span class="af-accent">只读成员</span> · 当前为只读成员：可以查看版本与差异，不能冻结、发布或回滚版本。
+    </div>
+    <div
+      v-else-if="!canPublish"
+      class="af-panel"
+      style="margin-bottom: 12px; padding: 8px 12px; border-color: var(--af-accent-border)"
+    >
+      发布与回滚仅空间管理员可操作；编辑成员可以冻结当前草稿为新版本。
+    </div>
 
     <div style="margin-bottom: 12px">
       <button
         class="af-btn"
-        :disabled="busy"
+        :disabled="busy || !canEdit"
+        :title="!canEdit ? '只读成员不能冻结版本' : undefined"
         @click="freeze"
       >
         冻结当前草稿为新版本
@@ -160,7 +194,8 @@ onMounted(() => load().catch((e) => {
               <button
                 v-if="v.id !== def?.currentVersionId"
                 class="af-btn af-btn--sm"
-                :disabled="busy"
+                :disabled="busy || !canPublish"
+                :title="!canPublish ? '仅空间管理员可发布版本' : undefined"
                 @click="publish(v.id)"
               >
                 发布
@@ -169,7 +204,8 @@ onMounted(() => load().catch((e) => {
                 v-if="v.id !== def?.currentVersionId"
                 class="af-btn af-btn--sm"
                 style="margin-left: 6px"
-                :disabled="busy"
+                :disabled="busy || !canPublish"
+                :title="!canPublish ? '仅空间管理员可回滚版本' : undefined"
                 @click="rollback(v.id)"
               >
                 回滚到此

@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   remove: vi.fn(),
   previewCron: vi.fn(),
   workflowPatch: vi.fn(),
+  role: null as string | null,
 }))
 
 vi.mock('@/api', async (importOriginal) => {
@@ -32,6 +33,15 @@ vi.mock('@/api', async (importOriginal) => {
 })
 
 vi.mock('vue-router', () => ({ useRoute: () => ({ params: { id: 'wf-1' } }) }))
+
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: () => ({
+    user: mocks.role
+      ? { memberships: [{ tenantId: 's1', name: 'Space One', type: 'SPACE', role: mocks.role }] }
+      : null,
+    currentSpaceId: 's1',
+  }),
+}))
 
 const DRAFT = JSON.stringify({
   dslVersion: '1.0',
@@ -81,6 +91,7 @@ async function mountView() {
 describe('触发页', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.role = null
     mocks.detail.mockResolvedValue(detail())
     mocks.list.mockResolvedValue([])
     mocks.create.mockResolvedValue(WEBHOOK)
@@ -114,8 +125,103 @@ describe('触发页', () => {
     const create = wrapper.findAll('button').find((b) => b.text() === '创建 Webhook')
     await create!.trigger('click')
     await flushPromises()
-    expect(mocks.create).toHaveBeenCalledWith('wf-1', { type: 'WEBHOOK' })
+    expect(mocks.create).toHaveBeenCalledWith('wf-1', {
+      type: 'WEBHOOK',
+      requireSignature: true,
+    })
     expect(mocks.list).toHaveBeenCalledTimes(2)
+  })
+
+  it('新建 Webhook 默认开启必须签名，取消勾选后按 false 创建', async () => {
+    const wrapper = await mountView()
+    const signature = wrapper
+      .findAll('label')
+      .find((l) => l.text().includes('必须签名'))!
+      .find('input')
+    expect((signature.element as HTMLInputElement).checked).toBe(true)
+    await signature.setValue(false)
+    const create = wrapper.findAll('button').find((b) => b.text() === '创建 Webhook')
+    await create!.trigger('click')
+    await flushPromises()
+    expect(mocks.create).toHaveBeenCalledWith('wf-1', {
+      type: 'WEBHOOK',
+      requireSignature: false,
+    })
+  })
+
+  it('已有 Webhook 展示并切换必须签名开关，请求带 requireSignature', async () => {
+    mocks.list.mockResolvedValue([{ ...WEBHOOK, requireSignature: true }])
+    const wrapper = await mountView()
+    expect(wrapper.text()).toContain('已开启「必须签名」')
+    expect(wrapper.text()).not.toContain('签名可选')
+    const signature = wrapper
+      .findAll('label')
+      .find((l) => l.text().trim() === '必须签名')!
+      .find('input')
+    expect((signature.element as HTMLInputElement).checked).toBe(true)
+    await signature.setValue(false)
+    await flushPromises()
+    expect(mocks.patch).toHaveBeenCalledWith('tr-1', { requireSignature: false })
+  })
+
+  it('旧版后端缺 requireSignature 字段时不报错，按默认开启展示', async () => {
+    mocks.list.mockResolvedValue([{ ...WEBHOOK }])
+    const wrapper = await mountView()
+    expect(wrapper.text()).toContain('已开启「必须签名」')
+    const signature = wrapper
+      .findAll('label')
+      .find((l) => l.text().trim() === '必须签名')!
+      .find('input')
+    expect((signature.element as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('只读成员看不到完整触发地址与管理操作，只看到无权限提示', async () => {
+    mocks.role = 'VIEWER'
+    mocks.list.mockResolvedValue([{ ...WEBHOOK, token: 'abcd****wxyz', requireSignature: true }])
+    const wrapper = await mountView()
+    expect(wrapper.text()).toContain('只读成员没有管理权限')
+    expect(wrapper.text()).toContain('不显示可复制的完整触发地址')
+    expect(wrapper.text()).toContain('abcd****wxyz')
+    expect(wrapper.text()).not.toContain('/api/v1/hooks/abcd****wxyz')
+    expect(wrapper.text()).not.toContain('轮换令牌')
+    expect(wrapper.text()).not.toContain('创建 Webhook')
+    expect(mocks.previewCron).not.toHaveBeenCalled()
+  })
+
+  it('只读成员即使旧版后端返回完整令牌也不展示可复制的地址', async () => {
+    mocks.role = 'VIEWER'
+    mocks.list.mockResolvedValue([{ ...WEBHOOK, token: 'tok-full-secret', requireSignature: true }])
+    const wrapper = await mountView()
+    expect(wrapper.text()).toContain('只读成员没有管理权限')
+    expect(wrapper.text()).not.toContain('tok-full-secret')
+    expect(wrapper.text()).not.toContain('/api/v1/hooks/')
+    expect(wrapper.text()).not.toContain('轮换令牌')
+  })
+
+  it('编辑成员拿到打码令牌时不拼完整地址', async () => {
+    mocks.role = 'EDITOR'
+    mocks.list.mockResolvedValue([{ ...WEBHOOK, token: 'abcd****wxyz' }])
+    const wrapper = await mountView()
+    expect(wrapper.text()).toContain('服务端返回的入口令牌已打码')
+    expect(wrapper.findAll('input[readonly]')[0].element).toBeTruthy()
+    expect((wrapper.findAll('input[readonly]')[0].element as HTMLInputElement).value).toBe('')
+  })
+
+  it('页面卸载会清理 cron 预览防抖定时器', async () => {
+    mocks.list.mockResolvedValue([SCHEDULE])
+    const wrapper = await mountView()
+    expect(mocks.previewCron).toHaveBeenCalledTimes(1)
+    vi.useFakeTimers()
+    try {
+      const cron = wrapper.find('input[placeholder="0 9 * * *"]')
+      await cron.setValue('*/5 * * * *')
+      expect(mocks.previewCron).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(mocks.previewCron).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('未发布时提示触发会失败', async () => {

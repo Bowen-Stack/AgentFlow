@@ -17,6 +17,9 @@ public enum ErrorCode {
     USR_AUTH_001("USR-AUTH-001", HttpStatus.UNAUTHORIZED, "auth", "认证失败"),
     USR_TOKEN_001("USR-TOKEN-001", HttpStatus.UNAUTHORIZED, "token", "令牌无效或已过期"),
     USR_RATE_LIMIT_001("USR-RATE_LIMIT-001", HttpStatus.TOO_MANY_REQUESTS, "rate-limit", "请求过于频繁"),
+    USR_INVITE_001("USR-INVITE-001", HttpStatus.BAD_REQUEST, "invite", "邀请码无效或已失效"),
+    USR_REGISTER_001("USR-REGISTER-001", HttpStatus.BAD_REQUEST, "register", "注册失败"),
+    USR_REGISTER_002("USR-REGISTER-002", HttpStatus.FORBIDDEN, "register-disabled", "注册暂未开放"),
 
     AGT_AUTH_001("AGT-AUTH-001", HttpStatus.UNAUTHORIZED, "auth", "未认证"),
     AGT_RATE_LIMIT_001("AGT-RATE_LIMIT-001", HttpStatus.TOO_MANY_REQUESTS, "rate-limit", "触发限流"),
@@ -28,8 +31,12 @@ public enum ErrorCode {
     WF_FORBIDDEN_001("WF-FORBIDDEN-001", HttpStatus.FORBIDDEN, "forbidden", "权限不足"),
     WF_IMMUTABLE_001("WF-IMMUTABLE-001", HttpStatus.CONFLICT, "immutable", "已冻结版本不可修改"),
     WF_STATE_001("WF-STATE-001", HttpStatus.CONFLICT, "state", "非法状态转移"),
+    WF_DRAFT_CONFLICT_001("WF-DRAFT-CONFLICT-001", HttpStatus.CONFLICT, "draft-conflict",
+            "草稿已被其他编辑者修改"),
     WF_CONCURRENCY_001("WF-CONCURRENCY-001", HttpStatus.TOO_MANY_REQUESTS, "concurrency",
             "并发执行已达上限"),
+    WF_IDEMPOTENCY_CONFLICT_001("WF-IDEMPOTENCY_CONFLICT-001", HttpStatus.CONFLICT,
+            "idempotency-conflict", "幂等键已用于不同的请求参数"),
     WF_BUDGET_001("WF-BUDGET-001", HttpStatus.TOO_MANY_REQUESTS, "budget-exceeded",
             "月度调用/额度已用尽，新的执行被拒绝"),
     WF_POLICY_CLAMPED_001("WF-POLICY_CLAMPED-001", HttpStatus.OK, "policy-clamped", "policy 被下调至租户上限"),
@@ -44,7 +51,7 @@ public enum ErrorCode {
 
     /** 枚举常量初始化早于静态字段，故 pattern 放进 holder。 */
     private static final class Patterns {
-        private static final Pattern CODE = Pattern.compile("^[A-Z]{2,4}-[A-Z_]+-[0-9]{3}$");
+        private static final Pattern CODE = Pattern.compile("^[A-Z]{2,4}-[A-Z][A-Z_-]*-[0-9]{3}$");
     }
 
     private final String code;

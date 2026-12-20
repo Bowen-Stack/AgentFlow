@@ -2,12 +2,42 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from ..events.types import Event, EventType
+
+
+def deadline_at_monotonic(
+    state: ExecutionState,
+    policy: Any,
+    *,
+    now_wall: datetime | None = None,
+    now_mono: float | None = None,
+) -> float | None:
+    """把绝对截止时刻换算成本进程的 monotonic 时间点。
+
+    基于 ExecutionCreated 的落库时间而非本次运行起点，并扣除审批挂起时长
+    （已结束区间 + 尚未 GateResolved 的进行中区间）：崩溃恢复、审批回填后的
+    续跑都不应重置/消耗总超时预算，挂起等待本身也不消耗预算。
+    """
+    deadline_ms = getattr(policy, "deadline_ms", None)
+    if not deadline_ms:
+        return None
+    now_wall = now_wall or datetime.now(UTC)
+    now_mono = time.monotonic() if now_mono is None else now_mono
+    created = state.created_at
+    if created is None:
+        return now_mono + deadline_ms / 1000
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=UTC)
+    suspended_ms = state.suspended_total_ms(now_wall)
+    elapsed_ms = (now_wall - created).total_seconds() * 1000 - suspended_ms
+    remaining_ms = deadline_ms - max(elapsed_ms, 0.0)
+    return now_mono + max(remaining_ms, 0) / 1000
 
 
 @dataclass
@@ -18,6 +48,7 @@ class NodeRuntime:
     token_used: int = 0
     error_code: str | None = None
     retry_count: int = 0
+    node_type: str | None = None
 
 
 @dataclass
@@ -39,6 +70,13 @@ class ExecutionState:
     # ExecutionCreated 的落库时间。deadline 必须按「执行创建」而非「本次 worker 启动」
     # 计算，否则崩溃恢复会把总超时窗口重置，长跑流程可被无限续命。
     created_at: datetime | None = None
+    # 兼容旧事件流：ExecutionCreated 尚未携带 initialVariables 时，恢复入口把
+    # ExecuteRequest.initial_variables 作为折叠起点，后续 CheckpointCreated 仍会覆盖。
+    _initial_variables_fallback: dict[str, Any] | None = field(default=None, repr=False)
+    # 人工审批挂起累计时长（毫秒）：执行总时限只计算实际运行时间，不把等待审批
+    # 的时间算进去。由 GateSuspended/GateResolved 事件时间戳折叠得到。
+    suspended_ms: float = 0.0
+    _gate_suspended_at: dict[str, datetime] = field(default_factory=dict, repr=False)
     # 步数账本的进程内预定/已计数节点集合。steps_used 由 NODE_STARTED
     # 事件折叠（每节点只计一次），不再依赖 checkpoint 快照；预定集合仅用于在
     # NodeStarted 落库前同步扣减，避免并行节点同时通过 maxSteps 检查。
@@ -57,6 +95,23 @@ class ExecutionState:
         self.steps_used += 1
         self._step_reserved_nodes.add(node_key)
         return True
+
+    def suspended_total_ms(self, now_wall: datetime | None = None) -> float:
+        """累计挂起时长（毫秒）：已结束区间 + 尚未 GateResolved 的进行中区间。
+
+        进程在审批等待期间重启时，事件流里只有 GateSuspended；这段挂起仍在
+        消耗「时间」，但不应该消耗执行预算，因此按到当前时刻计入。
+        """
+        total = max(self.suspended_ms, 0.0)
+        now = now_wall or datetime.now(UTC)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=UTC)
+        for started in self._gate_suspended_at.values():
+            start_at = started if started.tzinfo is not None else started.replace(tzinfo=UTC)
+            delta_ms = (now - start_at).total_seconds() * 1000
+            if delta_ms > 0:
+                total += delta_ms
+        return total
 
     def node(self, key: str) -> NodeRuntime:
         return self.nodes.setdefault(key, NodeRuntime())
@@ -96,6 +151,13 @@ class ExecutionState:
             self.status = "PENDING"
             self.seed = p.get("executionSeed", self.seed)
             self.created_at = event.created_at
+            initial_vars = p.get("initialVariables")
+            if isinstance(initial_vars, dict):
+                self.variables.clear()
+                self.variables.update(initial_vars)
+            elif self._initial_variables_fallback is not None:
+                self.variables.clear()
+                self.variables.update(self._initial_variables_fallback)
         elif et == EventType.EXECUTION_STARTED:
             self.status = "RUNNING"
         elif et == EventType.EXECUTION_COMPLETED:
@@ -112,10 +174,28 @@ class ExecutionState:
         elif et == EventType.EXECUTION_CANCELLED:
             self.status = "CANCELLED"
         elif event.node_key is not None:
+            if et == EventType.GATE_SUSPENDED:
+                self._gate_suspended_at[event.node_key] = event.created_at
+            elif et == EventType.GATE_RESOLVED:
+                started = self._gate_suspended_at.pop(event.node_key, None)
+                if started is not None:
+                    start_at = (
+                        started if started.tzinfo is not None else started.replace(tzinfo=UTC)
+                    )
+                    end_at = (
+                        event.created_at
+                        if event.created_at.tzinfo is not None
+                        else event.created_at.replace(tzinfo=UTC)
+                    )
+                    delta_ms = (end_at - start_at).total_seconds() * 1000
+                    if delta_ms > 0:
+                        self.suspended_ms += delta_ms
             nr = self.node(event.node_key)
             if et == EventType.NODE_SCHEDULED:
                 nr.status = "SCHEDULED"
                 nr.attempt = p.get("attempt", 1)
+                if isinstance(p.get("nodeType"), str):
+                    nr.node_type = p["nodeType"]
             elif et == EventType.NODE_STARTED:
                 nr.status = "RUNNING"
                 nr.attempt = p.get("attempt", nr.attempt)
@@ -133,6 +213,21 @@ class ExecutionState:
                 nr.output = p.get("output")
                 nr.token_used += p.get("tokenUsed", 0)
                 self.token_used += p.get("tokenUsed", 0)
+                # 顶层 start/transform/subworkflow 会写变量；重放时从完成输出补回，
+                # 这样「开始节点后、首个 checkpoint 前」崩溃也能恢复默认值与中间变量。
+                if "#" not in event.node_key and nr.node_type in (
+                    "start",
+                    "transform",
+                    "subworkflow",
+                ):
+                    out = p.get("output")
+                    if isinstance(out, dict):
+                        if nr.node_type == "start":
+                            merged = out.get("variables")
+                            if isinstance(merged, dict):
+                                self.variables.update(merged)
+                        else:
+                            self.variables.update(out)
                 # steps_used 已在 Scheduler._run_one 预占，此处不再重复计数
             elif et == EventType.NODE_FAILED:
                 nr.status = "FAILED"

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 import org.junit.jupiter.api.Test;
@@ -24,6 +25,11 @@ class WorkflowExecutionMapperSqlTest {
         if (annotation == Update.class) {
             Update found = target.getAnnotation(Update.class);
             assertThat(found).as(method + " must stay an @Update").isNotNull();
+            return String.join(" ", found.value()).replaceAll("\\s+", " ");
+        }
+        if (annotation == Insert.class) {
+            Insert found = target.getAnnotation(Insert.class);
+            assertThat(found).as(method + " must stay an @Insert").isNotNull();
             return String.join(" ", found.value()).replaceAll("\\s+", " ");
         }
         Select found = target.getAnnotation(Select.class);
@@ -55,6 +61,65 @@ class WorkflowExecutionMapperSqlTest {
         String suspended = sql(Update.class, WorkflowExecutionMapper.class, "markSuspended",
                 String.class);
         assertThat(suspended).contains("status IN ('RUNNING','DISPATCH_UNKNOWN')");
+    }
+
+    @Test
+    void dispatchFailureOnlyUpdatesPendingOrUnknownRows() throws Exception {
+        String sql = sql(Update.class, WorkflowExecutionMapper.class, "markFailedDispatch",
+                String.class, String.class, String.class);
+        assertThat(sql).contains("status IN ('PENDING','DISPATCH_UNKNOWN')");
+    }
+
+    @Test
+    void idempotencyLookupIsScopedByWorkflowAndStoresDigest() throws Exception {
+        String lookup = sql(Select.class, WorkflowExecutionMapper.class,
+                "findByIdempotency", String.class, String.class, String.class);
+        assertThat(lookup).contains("definition_id = #{definitionId}");
+        assertThat(lookup).contains("request_digest AS requestDigest");
+
+        String insert = sql(Insert.class,
+                WorkflowExecutionMapper.class, "insert",
+                WorkflowExecutionMapper.ExecutionRow.class);
+        assertThat(insert).contains("request_digest").contains("#{requestDigest}");
+    }
+
+    @Test
+    void executionRowSelectColumnOrderMatchesRecordFields() throws Exception {
+        String findOne = sql(Select.class, WorkflowExecutionMapper.class, "findByIdAndTenant",
+                String.class, String.class);
+        String findIdem = sql(Select.class, WorkflowExecutionMapper.class, "findByIdempotency",
+                String.class, String.class, String.class);
+        String list = sql(Select.class, WorkflowExecutionMapper.class, "listByTenant",
+                String.class, String.class, String.class, long.class, int.class);
+        String stale = sql(Select.class, WorkflowExecutionMapper.class, "findStale",
+                java.sql.Timestamp.class, java.sql.Timestamp.class, int.class);
+        for (String q : new String[] {findOne, findIdem, list, stale}) {
+            assertThat(q.indexOf("trace_id AS traceId"))
+                    .isPositive()
+                    .isLessThan(q.indexOf("token_budget AS tokenBudget"));
+            assertThat(q.indexOf("created_at AS createdAt"))
+                    .isPositive()
+                    .isLessThan(q.indexOf("request_digest AS requestDigest"));
+        }
+    }
+
+    @Test
+    void migrationRepartitionsIdempotencyIndexAndAddsDigest() throws Exception {
+        Path dir = Path.of(System.getProperty("user.dir")).toAbsolutePath();
+        Path migration = null;
+        for (Path candidate = dir; candidate != null; candidate = candidate.getParent()) {
+            Path file = candidate.resolve(
+                    "db/mysql/migration/V027__execution_idempotency_scope.sql");
+            if (Files.isRegularFile(file)) {
+                migration = file;
+                break;
+            }
+        }
+        assertThat(migration).as("V027 migration must exist").isNotNull();
+        String text = Files.readString(migration);
+        assertThat(text).contains("request_digest")
+                .contains("DROP INDEX uq_we_tenant_idem")
+                .contains("uq_we_tenant_def_idem (tenant_id, definition_id, idempotency_key)");
     }
 
     @Test

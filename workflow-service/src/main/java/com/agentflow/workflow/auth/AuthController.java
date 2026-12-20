@@ -9,11 +9,13 @@ import com.agentflow.common.tenant.TenantHierarchyResolver;
 import com.agentflow.workflow.tenant.MybatisTenantTreePort;
 import com.agentflow.workflow.tenant.TenantMapper;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
@@ -38,30 +40,28 @@ public class AuthController {
     private final boolean cookieSecure;
     private final long refreshTtlDays;
     private final boolean demoEnabled;
+    private final RegistrationService registrationService;
+    private final boolean inviteRegistrationEnabled;
     private final JwtService jwtService;
     private final AccessTokenBlacklist blacklist;
 
-    /** 与 db/mysql/init 中的种子账号一致；生产环境不会下发。口令与种子同源（AF_DEMO_PASSWORD）。 */
+    /** 演示账号只用于本地种子；不含口令，口令由管理员或本地启动输出提供。 */
     private static List<DemoAccount> demoAccounts() {
-        String password = System.getenv("AF_DEMO_PASSWORD");
-        if (password == null || password.isBlank()) {
-            password = "agentflow123"; // 直接注入静态 seed-demo.sql 的本地演示默认
-        }
         return List.of(
-                new DemoAccount("admin@agentflow.dev", password, "平台管理员", "ADMIN"),
-                new DemoAccount("editor@agentflow.dev", password, "空间编辑者", "EDITOR"),
-                new DemoAccount("viewer@agentflow.dev", password, "只读成员", "VIEWER"));
+                new DemoAccount("admin@agentflow.dev", "平台管理员", "ADMIN"),
+                new DemoAccount("editor@agentflow.dev", "空间编辑者", "EDITOR"),
+                new DemoAccount("viewer@agentflow.dev", "只读成员", "VIEWER"));
     }
 
     public AuthController(AuthService authService, RefreshTokenService refreshTokenService,
                           UserMapper userMapper, TenantMapper tenantMapper,
                           JwtService jwtService, AccessTokenBlacklist blacklist,
-                          @org.springframework.beans.factory.annotation.Value(
-                                  "${agentflow.jwt.cookie-secure:true}") boolean cookieSecure,
-                          @org.springframework.beans.factory.annotation.Value(
-                                  "${agentflow.jwt.refresh-ttl-days:14}") long refreshTtlDays,
-                          @org.springframework.beans.factory.annotation.Value(
-                                  "${agentflow.demo.enabled:false}") boolean demoEnabled) {
+                          RegistrationService registrationService,
+                          @Value("${agentflow.jwt.cookie-secure:true}") boolean cookieSecure,
+                          @Value("${agentflow.jwt.refresh-ttl-days:14}") long refreshTtlDays,
+                          @Value("${agentflow.demo.enabled:false}") boolean demoEnabled,
+                          @Value("${agentflow.auth.invite-registration-enabled:true}")
+                          boolean inviteRegistrationEnabled) {
         this.authService = authService;
         this.refreshTokenService = refreshTokenService;
         this.userMapper = userMapper;
@@ -69,12 +69,20 @@ public class AuthController {
         this.cookieSecure = cookieSecure;
         this.refreshTtlDays = refreshTtlDays;
         this.demoEnabled = demoEnabled;
+        this.registrationService = registrationService;
+        this.inviteRegistrationEnabled = inviteRegistrationEnabled;
         this.jwtService = jwtService;
         this.blacklist = blacklist;
     }
 
     public record LoginRequest(@NotBlank @Size(max = 255) String email,
                                @NotBlank @Size(max = 72) String password) {
+    }
+
+    public record RegisterRequest(@NotBlank @Email @Size(max = 255) String email,
+                                  @NotBlank @Size(min = 8, max = 72) String password,
+                                  @NotBlank @Size(max = 128) String displayName,
+                                  @NotBlank @Size(max = 256) String inviteCode) {
     }
 
     public record LoginData(String accessToken, String tokenType, long expiresIn) {
@@ -87,17 +95,27 @@ public class AuthController {
                          List<MembershipData> memberships) {
     }
 
-    public record DemoAccount(String email, String password, String label, String role) {
+    public record DemoAccount(String email, String label, String role) {
     }
 
     public record BootstrapData(boolean demoMode, List<DemoAccount> demoAccounts) {
     }
 
+    public record AuthConfigData(boolean inviteRegistrationEnabled, boolean demoMode) {
+    }
+
+    /** 登录/注册页配置：是否开放邀请码注册与是否演示模式；任何情况下都不下发口令。 */
+    @GetMapping("/config")
+    public ApiResponse<AuthConfigData> config() {
+        boolean demoMode = !ProductionGuard.productionEnabled() && demoEnabled;
+        return ApiResponse.ok(new AuthConfigData(inviteRegistrationEnabled, demoMode));
+    }
+
     /**
-     * 登录页启动数据：当前是否为演示环境、以及可直接试用的账号。
+     * 登录页启动数据：当前是否为演示环境、以及可直接试用的账号名（不含口令）。
      *
      * <p>演示账号只用于本地种子数据，生产环境恒定返回空列表——即便配置误开，
-     * {@link ProductionGuard#productionEnabled()} 也会把凭据挡掉，避免白名单泄露。
+     * {@link ProductionGuard#productionEnabled()} 也会把账号挡掉，避免信息泄露。
      */
     @GetMapping("/bootstrap")
     public ApiResponse<BootstrapData> bootstrap() {
@@ -117,6 +135,20 @@ public class AuthController {
                 .header(HttpHeaders.SET_COOKIE, refreshCookie(refresh.rawToken()).toString())
                 .body(ApiResponse.ok(
                         new LoginData(result.accessToken(), "Bearer", result.expiresIn())));
+    }
+
+    /** 邀请码注册：成功后与登录一致地签发 access token 并种下刷新 Cookie。 */
+    @PostMapping("/register")
+    public ResponseEntity<ApiResponse<LoginData>> register(
+            @Validated @RequestBody RegisterRequest body, HttpServletRequest request) {
+        var user = registrationService.register(body.email(), body.password(),
+                body.displayName(), body.inviteCode(), request.getRemoteAddr());
+        var login = authService.issueFor(user);
+        var refresh = refreshTokenService.startFamily(user.id());
+        return ResponseEntity.ok()
+                .header(HttpHeaders.SET_COOKIE, refreshCookie(refresh.rawToken()).toString())
+                .body(ApiResponse.ok(
+                        new LoginData(login.accessToken(), "Bearer", login.expiresIn())));
     }
 
     @PostMapping("/refresh")

@@ -35,9 +35,10 @@ start → decide(llm,JSON) → charge(tool,KEY_BASED) → gate(human_gate)
 
 - 事件是唯一真相：`ExecutionState.apply()` 逐事件折叠出 `status` / `nodes` / `variables` /
   `token_used` / `steps_used`；`version == 事件总数`。
-- `NODE_COMPLETED.output` 保存节点完整输出；`CHECKPOINT_CREATED.variablesSnapshot` 深拷贝变量，
-  所以审批回填后 `dispatcher._run()` 虽用 `initialVariables` 重置 `state.variables`，
-  checkpoint 仍把 transform 等中间变量恢复回来，续跑不会读到旧值。
+- `NODE_COMPLETED.output` 保存节点完整输出；`EXECUTION_CREATED.initialVariables`（脱敏后）与
+  `CHECKPOINT_CREATED.variablesSnapshot` 深拷贝变量，事件流是恢复的唯一来源，旧事件流在缺失
+  `initialVariables` 时回退 `ExecuteRequest.initial_variables`。start/transform/subworkflow 的
+  完成输出在折叠时写回变量，所以首个 checkpoint 之前崩溃也不会丢初始变量与默认值。
 - 恢复入口 `rebuild_state_hydrated()` 先按 `_overflow` 标记从 `node_io(OUT)` 回填超大载荷，再折叠。
   **重放只读事件，不会重发任何 Command**（`app/engine/replay.py` 顶部契约）。
 - 测试断言：每个完整跑完的场景里，重建状态的 status / token / 节点状态与增量执行状态一致；

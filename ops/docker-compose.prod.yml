@@ -1,0 +1,214 @@
+# AgentFlow 生产环境覆盖编排。与基础设施/应用两份开发编排叠加使用：
+#   AF_IMAGE_TAG=0.6.3 \
+#   AF_MYSQL_ROOT_PASSWORD=... AF_MYSQL_USER=af_app AF_MYSQL_PASSWORD=... \
+#   AF_AUDIT_MYSQL_USER=af_audit AF_AUDIT_MYSQL_PASSWORD=... \
+#   AF_JWT_SECRET=... AF_INTERNAL_TOKEN=... AF_ENGINE_INTERNAL_TOKEN=... \
+#   AF_CRED_MASTER_KEY=... AF_PG_PASSWORD=... AF_REDIS_URL=... \
+#   AF_CORS_ALLOWED_ORIGINS=https://agentflow.example.com \
+#   docker compose -f ops/docker-compose.infra.yml \
+#                  -f ops/docker-compose.app.yml \
+#                  -f ops/docker-compose.prod.yml up -d
+#
+# 设计约束：
+# - 所有生产必填变量一律使用 ${VAR:?msg}，缺失或为空时 `docker compose config` 直接失败；
+# - 应用镜像版本必须通过 AF_IMAGE_TAG 显式传入，不再回落到仓库内的开发默认 tag；
+#   该变量可写不可变版本 tag，或 `版本@sha256:<digest>` 以按摘要固定镜像；
+# - 安全 Cookie 默认开启（AF_COOKIE_SECURE 默认 true，仅在显式覆盖时关闭）；
+# - 每个服务设置 CPU/内存上限、日志轮转；长期运行服务自动重启；
+# - 不改变开发编排（infra + app）的默认行为。
+name: agentflow
+
+x-prod-logging: &prod-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-prod-java-env: &prod-java-env
+  AF_ENV: production
+  AF_PRODUCTION: "true"
+  AF_MYSQL_HOST: mysql
+  AF_MYSQL_PORT: "3306"
+  AF_MYSQL_USER: ${AF_MYSQL_USER:?AF_MYSQL_USER is required}
+  AF_MYSQL_PASSWORD: ${AF_MYSQL_PASSWORD:?AF_MYSQL_PASSWORD is required}
+  # Java ProductionGuard 要求生产开启 DB TLS 并关闭 allowPublicKeyRetrieval。
+  AF_MYSQL_USE_TLS: ${AF_MYSQL_USE_TLS:-true}
+  AF_MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL: ${AF_MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL:-false}
+  AF_REDIS_HOST: redis
+  AF_REDIS_PORT: "6379"
+  AF_ROCKETMQ_NAMESRV: rocketmq-namesrv:9876
+  AF_MQ_ENABLED: "true"
+  AF_JWT_SECRET: ${AF_JWT_SECRET:?AF_JWT_SECRET is required}
+  AF_INTERNAL_TOKEN: ${AF_INTERNAL_TOKEN:?AF_INTERNAL_TOKEN is required}
+  AF_CRED_MASTER_KEY: ${AF_CRED_MASTER_KEY:?AF_CRED_MASTER_KEY is required}
+  AF_DEMO_ACCOUNTS: "false"
+  # 安全 Cookie 默认开启；本地 HTTP 演示由 start-dev/compose 的 dev 模式保持 false。
+  AF_COOKIE_SECURE: ${AF_COOKIE_SECURE:-true}
+
+x-prod-engine-env: &prod-engine-env
+  AF_ENV: production
+  AF_PRODUCTION: "true"
+  AF_PG_DSN: postgresql://agentflow:${AF_PG_PASSWORD:?AF_PG_PASSWORD is required}@postgres:5432/agentflow_events
+  AF_REDIS_URL: ${AF_REDIS_URL:?AF_REDIS_URL is required}
+  AF_INTERNAL_TOKEN: ${AF_INTERNAL_TOKEN:?AF_INTERNAL_TOKEN is required}
+  AF_ENGINE_INTERNAL_TOKEN: ${AF_ENGINE_INTERNAL_TOKEN:?AF_ENGINE_INTERNAL_TOKEN is required}
+  AF_LLM_ALLOW_INSECURE_HTTP: "false"
+  AF_MQ_ENABLED: "true"
+
+services:
+  mysql:
+    environment:
+      MYSQL_ROOT_PASSWORD: ${AF_MYSQL_ROOT_PASSWORD:?AF_MYSQL_ROOT_PASSWORD is required}
+    restart: unless-stopped
+    logging: *prod-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+  flyway:
+    environment:
+      FLYWAY_PASSWORD: ${AF_MYSQL_ROOT_PASSWORD:?AF_MYSQL_ROOT_PASSWORD is required}
+    # 一次性迁移任务：由 compose 的 service_completed_successfully 驱动，不自动拉起重跑。
+    restart: "no"
+    logging: *prod-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 512M
+
+  grants:
+    environment:
+      MYSQL_ROOT_PASSWORD: ${AF_MYSQL_ROOT_PASSWORD:?AF_MYSQL_ROOT_PASSWORD is required}
+    restart: "no"
+    logging: *prod-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 256M
+
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: ${AF_PG_PASSWORD:?AF_PG_PASSWORD is required}
+    restart: unless-stopped
+    logging: *prod-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+  redis:
+    restart: unless-stopped
+    logging: *prod-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 512M
+
+  rocketmq-namesrv:
+    restart: unless-stopped
+    logging: *prod-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 512M
+
+  rocketmq-broker:
+    restart: unless-stopped
+    logging: *prod-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+  mq-init:
+    image: apache/rocketmq:5.3.1@sha256:d2b231c1b9204129e4f4dd65ec1521c81b8d6826e5f1fe8daa521dab0db5bf16
+    # 一次性 topic 预建任务：同样由 service_completed_successfully 驱动。
+    restart: "no"
+    logging: *prod-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 256M
+
+  engine-api:
+    image: ghcr.io/bowen-stack/agentflow-engine-api:${AF_IMAGE_TAG:?AF_IMAGE_TAG is required (use an immutable version or version@sha256:digest)}
+    environment:
+      <<: *prod-engine-env
+    restart: unless-stopped
+    logging: *prod-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+  workflow-service:
+    image: ghcr.io/bowen-stack/agentflow-workflow-service:${AF_IMAGE_TAG:?AF_IMAGE_TAG is required (use an immutable version or version@sha256:digest)}
+    environment:
+      <<: *prod-java-env
+    restart: unless-stopped
+    logging: *prod-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+  connector-service:
+    image: ghcr.io/bowen-stack/agentflow-connector-service:${AF_IMAGE_TAG:?AF_IMAGE_TAG is required (use an immutable version or version@sha256:digest)}
+    environment:
+      <<: *prod-java-env
+    restart: unless-stopped
+    logging: *prod-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+  audit-service:
+    image: ghcr.io/bowen-stack/agentflow-audit-service:${AF_IMAGE_TAG:?AF_IMAGE_TAG is required (use an immutable version or version@sha256:digest)}
+    environment:
+      <<: *prod-java-env
+      AF_AUDIT_MYSQL_USER: ${AF_AUDIT_MYSQL_USER:?AF_AUDIT_MYSQL_USER is required}
+      AF_AUDIT_MYSQL_PASSWORD: ${AF_AUDIT_MYSQL_PASSWORD:?AF_AUDIT_MYSQL_PASSWORD is required}
+    restart: unless-stopped
+    logging: *prod-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+  agent-gateway:
+    image: ghcr.io/bowen-stack/agentflow-agent-gateway:${AF_IMAGE_TAG:?AF_IMAGE_TAG is required (use an immutable version or version@sha256:digest)}
+    environment:
+      <<: *prod-java-env
+      AF_ENGINE_INTERNAL_TOKEN: ${AF_ENGINE_INTERNAL_TOKEN:?AF_ENGINE_INTERNAL_TOKEN is required}
+      AF_CORS_ALLOWED_ORIGINS: ${AF_CORS_ALLOWED_ORIGINS:?AF_CORS_ALLOWED_ORIGINS is required}
+    restart: unless-stopped
+    logging: *prod-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 512M
+
+  frontend:
+    image: ghcr.io/bowen-stack/agentflow-frontend:${AF_IMAGE_TAG:?AF_IMAGE_TAG is required (use an immutable version or version@sha256:digest)}
+    restart: unless-stopped
+    logging: *prod-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 256M

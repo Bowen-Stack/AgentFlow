@@ -5,8 +5,12 @@ import { workflowApi } from '@/api'
 import { ApiError } from '@/api/http'
 import { formatInstant } from '@/utils/instant'
 import type { WorkflowDefinitionDto } from '@/types/api'
+import { canEditRole, currentSpaceRole, isViewerRole } from '@/utils/roles'
 
 const router = useRouter()
+const role = computed(() => currentSpaceRole())
+const isViewer = computed(() => isViewerRole(role.value))
+const canEdit = computed(() => canEditRole(role.value))
 const items = ref<WorkflowDefinitionDto[]>([])
 const keyword = ref('')
 const status = ref('')
@@ -50,6 +54,10 @@ async function load(reset = true) {
 }
 
 async function create() {
+  if (!canEdit.value) {
+    error.value = '当前账号没有此操作权限：只读成员不能新建工作流'
+    return
+  }
   if (!newName.value.trim()) return
   creating.value = true
   try {
@@ -77,7 +85,10 @@ onMounted(() => load())
             把 Agent 编排成可审查、可重放的流程。
           </p>
         </div>
-        <div class="af-create">
+        <div
+          v-if="canEdit"
+          class="af-create"
+        >
           <input
             v-model="newName"
             class="af-input"
@@ -92,6 +103,11 @@ onMounted(() => load())
             ＋ 新建工作流
           </button>
         </div>
+        <span
+          v-else-if="isViewer"
+          class="af-faint"
+          style="font-size: 12px"
+        >只读成员可以查看工作流，新建与编辑需要编辑权限</span>
       </div>
 
       <div class="af-stat-strip">

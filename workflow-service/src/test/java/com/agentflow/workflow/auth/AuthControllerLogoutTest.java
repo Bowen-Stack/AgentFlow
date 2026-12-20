@@ -29,7 +29,8 @@ class AuthControllerLogoutTest {
     private final JwtService jwt = new JwtService(SECRET, 900_000);
     private final AuthController controller = new AuthController(
             mock(AuthService.class), refreshTokens, mock(UserMapper.class),
-            mock(TenantMapper.class), jwt, blacklist, false, 14, false);
+            mock(TenantMapper.class), jwt, blacklist, mock(RegistrationService.class),
+            false, 14, false, true);
 
     @Test
     void logoutRevokesAccessJtiAndRefreshCookie() {

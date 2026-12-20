@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -97,9 +98,11 @@ public class WorkflowController {
     }
 
     @PutMapping("/{id}/draft")
-    public ApiResponse<Map<String, Object>> saveDraft(@PathVariable String id,
-                                                      @RequestBody Map<String, Object> dsl) {
-        return ApiResponse.ok(service.saveDraft(TenantContext.require(), id, dsl));
+    public ApiResponse<Map<String, Object>> saveDraft(
+            @PathVariable String id,
+            @RequestBody Map<String, Object> dsl,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch) {
+        return ApiResponse.ok(service.saveDraft(TenantContext.require(), id, dsl, ifMatch));
     }
 
     @PostMapping("/{id}/versions")

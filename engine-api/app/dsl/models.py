@@ -125,14 +125,33 @@ class RetrievalConfig(CamelModel):
     retrieval_mode: Literal["lexical", "vector", "hybrid"] = "lexical"
 
 
+def _map_legacy_idempotent(data: Any) -> Any:
+    """旧布尔字段 idempotent 映射到幂等能力枚举（仅当未显式给出 idempotency）。
+
+    既有 DSL 仍可只写 idempotent=false；读取后按 NONE 处理，重试与恢复都以
+    idempotency 枚举为准。
+    """
+    if not isinstance(data, dict):
+        return data
+    if data.get("idempotency") is None:
+        legacy = data.get("idempotent", True)
+        data = {**data, "idempotency": "KEY_BASED" if legacy else "NONE"}
+    return data
+
+
 class ToolConfig(CamelModel):
     connector_id: str = Field(min_length=1)
     operation: str = Field(min_length=1)
     params_mapping: dict[str, str] = Field(default_factory=dict)
-    idempotent: bool = True  # False 时禁止重试
-    # 工具幂等能力声明，决定崩溃恢复时的策略。
+    idempotent: bool = True  # 旧字段：False 映射为 idempotency=NONE
+    # 工具幂等能力声明，决定重试与崩溃恢复策略。
     # 默认 KEY_BASED——连接器按稳定 (operationId, fingerprint) 去重，效果只发生一次。
     idempotency: Literal["IDEMPOTENT", "KEY_BASED", "QUERYABLE", "NONE"] = "KEY_BASED"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_idempotent(cls, data: Any) -> Any:
+        return _map_legacy_idempotent(data)
 
 
 class McpConfig(CamelModel):
@@ -143,7 +162,13 @@ class McpConfig(CamelModel):
     uri: str | None = None
     prompt_name: str | None = None
     arguments_mapping: dict[str, str] = Field(default_factory=dict)
-    idempotent: bool = True  # False 时禁止重试
+    idempotent: bool = True  # 旧字段：False 映射为 idempotency=NONE
+    idempotency: Literal["IDEMPOTENT", "KEY_BASED", "QUERYABLE", "NONE"] = "KEY_BASED"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_idempotent(cls, data: Any) -> Any:
+        return _map_legacy_idempotent(data)
 
     @model_validator(mode="after")
     def _locator_matches_capability(self) -> McpConfig:

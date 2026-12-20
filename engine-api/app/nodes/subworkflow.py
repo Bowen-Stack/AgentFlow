@@ -35,7 +35,12 @@ class SubworkflowExecutor:
         inputs = render_mapping(cfg.input_mapping, tctx) if cfg.input_mapping else {}
 
         sub = SubGraph.model_validate({"nodes": dsl["nodes"], "edges": dsl.get("edges", [])})
-        result = await ctx.subgraph.run(sub, key_prefix=f"{node.key}#run", extra_variables=inputs)
+        result = await ctx.subgraph.run(
+            sub,
+            key_prefix=f"{node.key}#run",
+            extra_variables=inputs,
+            call_id=cfg.definition_id,
+        )
 
         if cfg.output_mapping:
             # 子结果作为 vars 注入，渲染 output mapping

@@ -93,6 +93,7 @@ PERMANENT_CODES: frozenset[str] = frozenset(
         "SUBWF-NORESOLVER-001",
         "SUBWF-NOT-FOUND-001",
         "SUBWF-RESOLVE-001",
+        "SUBWF-RECURSION-001",
         "SIDE-EFFECT-NEEDS-RECONCILIATION",
         "SIDE-EFFECT-CONFLICT-001",
         "WF-STATE-001",

@@ -3,7 +3,7 @@
 -- af_audit：audit_event SELECT/INSERT（audit-service 专用账号）
 -- 生产环境密码必须经密钥管理注入，禁止沿用 dev 口令。
 --
--- 覆盖 db/mysql/migration/V001~V025 的全部 CREATE TABLE；由
+-- 覆盖 db/mysql/migration/V001~V028 的全部 CREATE TABLE；由
 -- scripts/check-grants.py 守卫「迁移表集合 == 授权表集合」，新增迁移时务必同步本文件。
 -- 授权策略：
 -- * audit_event 只追加：任何账号都只给 SELECT/INSERT（配合 trg_ae_no_update/no_delete）
@@ -68,5 +68,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON agentflow.connector_side_effect TO 'af_a
 
 -- V025 后台轮询选主租约
 GRANT SELECT, INSERT, UPDATE, DELETE ON agentflow.leader_lease TO 'af_app'@'%';
+
+-- V028 邀请码注册
+GRANT SELECT, INSERT, UPDATE, DELETE ON agentflow.invite_code TO 'af_app'@'%';
 
 FLUSH PRIVILEGES;

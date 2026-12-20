@@ -41,7 +41,7 @@ from ..events.types import EventType
 from ..expression.template import render_template
 from ..governance.pii import contains_pii, mask_text
 from ..governance.tokenmeter import estimate_tokens
-from .base import NodeContext, NodeResult
+from .base import NodeContext, NodeResult, settle_budget_quietly
 
 logger = logging.getLogger(__name__)
 
@@ -164,7 +164,9 @@ class LlmExecutor:
                 )
             max_tokens = grant - prompt_tokens
             if max_tokens < 1:
-                await ctx.budget.settle(ctx.execution_id, grant, 0)
+                await settle_budget_quietly(
+                    ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+                )
                 raise BudgetExhaustedError(
                     f"token budget {ctx.policy.token_budget} cannot cover prompt "
                     f"for node '{ctx.node_key}'"
@@ -202,8 +204,10 @@ class LlmExecutor:
                 if grant is not None and ctx.budget is not None:
                     # 复用发生在 provider 调用之前，已预占的额度必须立即结算；
                     # 否则每次恢复都会留下一个永不清零的 inflight。
-                    await ctx.budget.settle(ctx.execution_id, grant, 0)
-                await ctx.emit(
+                    await settle_budget_quietly(
+                        ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+                    )
+                await ctx.emit_side_effect(
                     EventType.SIDE_EFFECT_COMPLETED,
                     {
                         "operationId": operation_id,
@@ -227,7 +231,7 @@ class LlmExecutor:
 
         # 意图先行：外部调用发出前先落 SIDE_EFFECT_INTENDED（write-ahead intent）。
         if ledger is not None:
-            await ctx.emit(
+            await ctx.emit_side_effect(
                 EventType.SIDE_EFFECT_INTENDED,
                 {
                     "operationId": operation_id,
@@ -308,24 +312,27 @@ class LlmExecutor:
             await self._command_failed(ctx, call_id, exc.code)
             # provider 抛异常时未走到成功/失败结果分支，已 reserve 的 grant 必须在这里
             # 回冲，否则 pending 永远 > 0，reconcile 跳过，同执行后续节点预算被虚减。
-            if grant is not None and ctx.budget is not None:
-                await ctx.budget.settle(ctx.execution_id, grant, 0)
+            await settle_budget_quietly(
+                ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+            )
             raise
         except Exception as exc:  # provider 未分类异常按瞬时处理（网络/5xx 类）
             await self._side_effect_unknown(
                 ctx, operation_id, fingerprint, stable_key, "LLM-UPSTREAM-001"
             )
             await self._command_failed(ctx, call_id, "LLM-UPSTREAM-001")
-            if grant is not None and ctx.budget is not None:
-                await ctx.budget.settle(ctx.execution_id, grant, 0)
+            await settle_budget_quietly(
+                ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+            )
             raise TransientNodeError("LLM-UPSTREAM-001", str(exc)) from exc
         except BaseException:
             # asyncio.timeout 超时在 await provider.complete() 处抛 CancelledError，
             # 它继承 BaseException 而非 Exception，上面的分支都捕获不到。若不回冲，
             # 每次超时都会泄漏一笔 grant、:inflight +1，导致同执行后续节点被虚减的
             # 余额提前触发预算硬停止。注意此处只回冲、不吞异常。
-            if grant is not None and ctx.budget is not None:
-                await ctx.budget.settle(ctx.execution_id, grant, 0)
+            await settle_budget_quietly(
+                ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+            )
             raise
 
         if not result.ok:
@@ -335,8 +342,9 @@ class LlmExecutor:
                     ctx, operation_id, fingerprint, stable_key, error_code
                 )
             await self._command_failed(ctx, call_id, error_code)
-            if grant is not None and ctx.budget is not None:
-                await ctx.budget.settle(ctx.execution_id, grant, 0)
+            await settle_budget_quietly(
+                ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+            )
             error_cls = TransientNodeError if result.transient else PermanentNodeError
             raise error_cls(error_code, "llm command failed")
 
@@ -374,8 +382,9 @@ class LlmExecutor:
                 **({"requestedModel": cfg.model} if resolved_model != cfg.model else {}),
             },
         )
-        if grant is not None and ctx.budget is not None:
-            await ctx.budget.settle(ctx.execution_id, grant, result.token_usage)
+        await settle_budget_quietly(
+            ctx.budget, ctx.execution_id, grant, result.token_usage, node_key=ctx.node_key
+        )
 
         if result.data is None:
             # 空响应是「上游返回了非法结果」，属永久错误；不能沿用 LLM-UPSTREAM-001
@@ -399,7 +408,7 @@ class LlmExecutor:
         # 成功结果落幂等账本：崩溃恢复时若 NODE_COMPLETED 未落库，
         # 用 SIDE_EFFECT_COMPLETED 的结果直接复用，避免重复计费。
         if ledger is not None:
-            await ctx.emit(
+            await ctx.emit_side_effect(
                 EventType.SIDE_EFFECT_COMPLETED,
                 {
                     "operationId": operation_id,
@@ -443,7 +452,7 @@ class LlmExecutor:
         """外部结果未知（超时/断连/5xx）：落账本供恢复决策，绝不在此自动重放。"""
         if ctx.idempotency_ledger is None:
             return
-        await ctx.emit(
+        await ctx.emit_side_effect(
             EventType.SIDE_EFFECT_UNKNOWN,
             {
                 "operationId": operation_id,

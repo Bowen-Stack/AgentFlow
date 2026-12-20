@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { VueFlow } from '@vue-flow/core'
 import type { Connection, Edge as FlowEdge, Node as FlowNode } from '@vue-flow/core'
@@ -7,7 +7,7 @@ import { Background } from '@vue-flow/background'
 import { Controls } from '@vue-flow/controls'
 import { workflowApi, executionApi, llmApi, connectorApi, knowledgeApi } from '@/api'
 import { ApiError } from '@/api/http'
-import { errorText } from '@/api/errors'
+import { describeError, errorText } from '@/api/errors'
 import { bindConnectionToLlmNodes, inspectLegacyDsl } from '@/dsl/legacy-dsl'
 import { flowToDsl, dslToFlow, newNodeConfig, AF_NODE_TYPE } from '@/dsl/flow-convert'
 import { addEdge, removeEdge as removeEdgeOp, removeNode as removeNodeOp, markSelectedEdge, setEdgeBranch } from '@/dsl/graph-ops'
@@ -17,7 +17,7 @@ import { MAX_SUBGRAPH_DEPTH, validateDslLocal } from '@/dsl/validate'
 import type { ValidationIssue } from '@/dsl/validate'
 import { initialVariables } from '@/dsl/run-defaults'
 import { missingRequired } from '@/dsl/run-input'
-import { connectionProblem } from '@/dsl/connection'
+import { connectionProblem, edgeMissingBranch, nodeRequiresBranch } from '@/dsl/connection'
 import { autoLayout } from '@/dsl/auto-layout'
 import NodeSearch from '@/components/canvas/NodeSearch.vue'
 import { WORKFLOW_TEMPLATES } from '@/dsl/templates'
@@ -50,10 +50,17 @@ import WorkflowDefaultsDialog from '@/components/canvas/WorkflowDefaultsDialog.v
 import { displayModelName } from '@/dsl/model-presets'
 import { probeErrorMessage, withProbeItems } from '@/dsl/model-connection'
 import type { ConnectModelResult } from '@/dsl/model-connection'
+import { canAdminRole, canEditRole, currentSpaceRole, isViewerRole } from '@/utils/roles'
 
 const route = useRoute()
 const router = useRouter()
 const workflowId = route.params.id as string
+
+/** 当前空间角色：VIEWER 只读；发布/回滚还要求 OWNER/ADMIN。 */
+const role = computed(() => currentSpaceRole())
+const isViewer = computed(() => isViewerRole(role.value))
+const canEdit = computed(() => canEditRole(role.value))
+const canPublish = computed(() => canAdminRole(role.value))
 
 const def = ref<WorkflowDefinitionDto | null>(null)
 const nodes = ref<FlowNodeLike[]>([])
@@ -62,16 +69,31 @@ const variables = ref<Record<string, VariableSpec>>({})
 const defaults = ref<DslDefaults>({})
 const selectedKey = ref<string | null>(null)
 const selectedEdgeId = ref<string | null>(null)
+/** 从分支节点拉出的连线：先选分支，选完才真正落到画布上（不再产生无标签出边）。 */
+const pendingConnection = ref<{ source: string; target: string } | null>(null)
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 let suppressWatch = true
 /** 最近一次落盘的 DSL 快照；选中态变化不进 DSL，不应触发保存。 */
 let lastSavedJson = ''
-/** 保存进行中又有改动时置位，落盘完成后补排一次，避免丢草稿。 */
-let savePending = false
+/** 最近一次已知的服务端草稿校验值：保存时作为 If-Match 发送，成功后更新。 */
+let draftChecksum: string | null = null
+/** 串行化保存：自动保存与冻结/发布/运行并发时，每次都保存调用时刻的最新草稿。 */
+let saveQueue: Promise<boolean> = Promise.resolve(true)
 const sourceMode = ref(false)
 const issues = ref<ValidationIssue[]>([])
-const saveState = ref<'saved' | 'saving' | 'error'>('saved')
+/** 有未保存修改（防抖等待中、保存进行中或保存失败都保持 true）。 */
+const dirty = ref(false)
+const saveState = ref<'saved' | 'dirty' | 'saving' | 'error'>('saved')
+/** 服务端已有更新版本（If-Match 失败）：暂停自动保存，等待用户选择重新加载或另存。 */
+const draftConflict = ref<{ currentChecksum: string | null } | null>(null)
+const saveLabel = computed(() => {
+  if (draftConflict.value) return '草稿冲突'
+  if (saveState.value === 'saving') return '保存中…'
+  if (saveState.value === 'error') return '保存失败'
+  if (dirty.value || saveState.value === 'dirty') return '有未保存修改'
+  return '已保存'
+})
 const notice = ref<string | null>(null)
 const error = ref<string | null>(null)
 const runDialog = ref(false)
@@ -107,6 +129,7 @@ async function loadKnowledgeBases(): Promise<void> {
 
 /** 抽屉里的「立即拉取模型」：复用连接器页同一套探测 + 写回 config 的流程。 */
 async function probeConnectionModels(id: string): Promise<void> {
+  if (!canEdit.value) return
   try {
     const probe = await connectorApi.probeModels(id)
     if (!probe.ok || !probe.models.length) {
@@ -140,6 +163,10 @@ function goKnowledge(): void {
 
 /** 内置示例的 llm 节点全是 mock：一键整层挂到第一条可用连接，不必逐节点改。 */
 function applyConnectionToAllLlm(): void {
+  if (!canEdit.value) {
+    notice.value = '当前账号没有此操作权限：只读成员不能修改工作流'
+    return
+  }
   const target = llmConnections.value[0]
   if (!target) {
     quickConnectDemoModel()
@@ -221,7 +248,11 @@ const nodesForFlow = computed({
   },
 })
 const edgesForFlow = computed({
-  get: () => edges.value as unknown as FlowEdge[],
+  get: () =>
+    edges.value.map((e) => ({
+      ...e,
+      class: edgeMissingBranch(nodes.value, e) ? 'af-edge--invalid' : undefined,
+    })) as unknown as FlowEdge[],
   set: (v) => {
     edges.value = v as unknown as CanvasEdge[]
   },
@@ -286,6 +317,11 @@ const selectedEdgeBranch = computed<string>(() => {
 function setSelectedEdgeBranch(value: string): void {
   const current = edges.value.find((e) => e.id === selectedEdgeId.value)
   if (!current) return
+  const source = nodes.value.find((n) => n.id === current.source)
+  if (source && nodeRequiresBranch(source) && !value.trim()) {
+    notice.value = '分支节点的出边必须选择分支，不能留空'
+    return
+  }
   const next = setEdgeBranch(edges.value, current.id, value)
   if (!next) {
     notice.value = `该分支名已被另一条连线占用：${value || '（默认）'}`
@@ -296,7 +332,81 @@ function setSelectedEdgeBranch(value: string): void {
   selectedEdgeId.value = moved?.id ?? null
 }
 
+/** 选中连线来自分支节点却没有分支标签：选中条给出明确错误提示。 */
+const selectedEdgeMissingBranch = computed(() => {
+  const e = edges.value.find((x) => x.id === selectedEdgeId.value)
+  return e ? edgeMissingBranch(nodes.value, e) : false
+})
+
+const pendingSourceNode = computed(() =>
+  pendingConnection.value
+    ? nodes.value.find((n) => n.id === pendingConnection.value?.source) ?? null
+    : null,
+)
+
+const pendingBranchChoices = computed(() => {
+  const source = pendingSourceNode.value
+  if (!source) return []
+  const used = new Set(
+    edges.value
+      .filter((e) => e.source === source.id && typeof e.label === 'string' && e.label)
+      .map((e) => e.label as string),
+  )
+  return branchOptions({
+    type: source.data.nodeType,
+    config: (source.data.config ?? {}) as Record<string, unknown>,
+  }).map((branch) => ({ branch, used: used.has(branch) }))
+})
+
+function beginBranchConnect(source: string, target: string): boolean {
+  const node = nodes.value.find((n) => n.id === source)
+  if (!node || !nodeRequiresBranch(node)) return false
+  const options = branchOptions({
+    type: node.data.nodeType,
+    config: (node.data.config ?? {}) as Record<string, unknown>,
+  })
+  if (!options.length) {
+    notice.value = `${node.data.nodeType} 节点还没有可用分支，请先在配置里添加分支`
+    return true
+  }
+  pendingConnection.value = { source, target }
+  selectedKey.value = null
+  selectedEdgeId.value = null
+  if (edges.value.some((e) => e.selected)) {
+    edges.value = markSelectedEdge(edges.value, null)
+  }
+  return true
+}
+
+function choosePendingBranch(branch: string): void {
+  const pending = pendingConnection.value
+  if (!pending) return
+  const used = edges.value.some((e) => e.source === pending.source && e.label === branch)
+  if (used) {
+    notice.value = `分支「${branch}」已经有出边，请先删除或改掉原有连线`
+    return
+  }
+  const next = addEdge(edges.value, pending.source, pending.target, branch)
+  if (!next) {
+    notice.value = `连线 ${pending.source} → ${pending.target}（${branch}）已存在`
+    return
+  }
+  edges.value = next
+  pendingConnection.value = null
+  const created = next[next.length - 1]
+  if (created) selectEdge(created.id)
+}
+
+function cancelPendingConnect(): void {
+  pendingConnection.value = null
+}
+
 const hasStart = computed(() => nodes.value.some((n) => n.data.nodeType === 'start'))
+
+function updateVariables(next: Record<string, VariableSpec>): void {
+  if (!canEdit.value) return
+  variables.value = next
+}
 
 /** 模型清单：只影响配置抽屉的可选项与新建节点默认值，不参与 DSL 校验。 */
 const modelCatalog = ref<{
@@ -359,6 +469,7 @@ async function loadModelCatalog(): Promise<void> {
 async function load(): Promise<void> {
   const detail = await workflowApi.detail(workflowId)
   def.value = detail.definition
+draftChecksum = detail.definition.draftChecksum ?? null
   const dslText = detail.definition.draftDsl
     ?? detail.versions.find((v) => v.id === detail.definition.currentVersionId)?.dslJson
   if (dslText) {
@@ -366,11 +477,32 @@ async function load(): Promise<void> {
   }
 }
 
-function applyDsl(dsl: WorkflowDsl): void {
+function applyDsl(dsl: WorkflowDsl, options: { dirty?: boolean } = {}): void {
   rootDsl.value = dsl
   path.value = []
   loadLayer()
+  if (options.dirty) {
+    markDirty()
+    scheduleSave()
+    return
+  }
+  if (saveTimer) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
   lastSavedJson = JSON.stringify(toDsl())
+  dirty.value = false
+  saveState.value = 'saved'
+}
+
+/** DSL 源码面板点击「应用」：立即视为未保存并触发保存，避免停留在伪「已保存」状态。 */
+function applySourceDsl(dsl: WorkflowDsl): void {
+  if (!canEdit.value) {
+    notice.value = '当前账号没有此操作权限：只读成员不能编辑工作流'
+    return
+  }
+  applyDsl(dsl, { dirty: true })
+  void saveNow(true)
 }
 
 /** 从 rootDsl 重新装载当前层；路径失效（例如 JSON 里删掉了 body）时退回根层。 */
@@ -393,6 +525,7 @@ function loadLayer(): void {
   defaults.value = base.defaults ?? {}
   selectedKey.value = null
   selectedEdgeId.value = null
+  pendingConnection.value = null
   issues.value = validateDslLocal(toDsl())
   fitViewSoon()
 }
@@ -466,6 +599,10 @@ function newLlmDefaults(): { model?: string; connection: { id: string; defaultMo
 }
 
 function addNode(type: NodeType): void {
+  if (!canEdit.value) {
+    notice.value = '当前账号没有此操作权限：只读成员不能编辑工作流'
+    return
+  }
   if (type === 'start' && inSubgraph.value) {
     notice.value = '子图内不能创建 start 节点：进入子图就是它的入口'
     return
@@ -508,11 +645,19 @@ function addNode(type: NodeType): void {
 }
 
 function onConnect(conn: Connection): void {
-  const problem = connectionProblem(nodes.value, edges.value, conn, inSubgraph.value)
+  if (!canEdit.value) {
+    notice.value = '当前账号没有此操作权限：只读成员不能修改连线'
+    return
+  }
+  const problem = connectionProblem(nodes.value, edges.value, conn, inSubgraph.value, {
+    allowUnlabeledBranch: true,
+  })
   if (problem) {
     notice.value = problem
     return
   }
+  // 分支节点的出边必须先选分支，不再落一条无标签连线
+  if (beginBranchConnect(conn.source, conn.target)) return
   const next = addEdge(edges.value, conn.source, conn.target)
   if (!next) {
     notice.value = `连线 ${conn.source} → ${conn.target} 已存在`
@@ -523,6 +668,7 @@ function onConnect(conn: Connection): void {
 
 /** 只有一条选中通道：选中节点或选中连线，二者互斥。 */
 function selectNode(id: string): void {
+  pendingConnection.value = null
   selectedKey.value = id
   selectedEdgeId.value = null
   if (edges.value.some((e) => e.selected)) {
@@ -531,12 +677,14 @@ function selectNode(id: string): void {
 }
 
 function selectEdge(id: string): void {
+  pendingConnection.value = null
   selectedEdgeId.value = id
   selectedKey.value = null
   edges.value = markSelectedEdge(edges.value, id)
 }
 
 function clearSelection(): void {
+  pendingConnection.value = null
   selectedKey.value = null
   selectedEdgeId.value = null
   if (edges.value.some((e) => e.selected)) {
@@ -555,6 +703,7 @@ function onEdgeClick(e: unknown): void {
 }
 
 function updateNode(updated: DslNode): void {
+  if (!canEdit.value) return
   nodes.value = nodes.value.map((n) =>
     n.id === updated.key
       ? {
@@ -571,6 +720,7 @@ function updateNode(updated: DslNode): void {
 
 /** 节点卡片内联编辑：只改顶层字段，不重建节点，也不触碰嵌套结构。 */
 function patchNodeConfig(id: string, patch: Record<string, unknown>): void {
+  if (!canEdit.value) return
   nodes.value = nodes.value.map((n) =>
     n.id === id
       ? { ...n, data: { ...n.data, config: { ...(n.data.config ?? {}), ...patch } } }
@@ -591,6 +741,7 @@ function currentModelLabel(id: string | null): string {
 
 /** 点卡片上的「模型」或抽屉里的快速入口，就地打开模型清单 + 连接向导。 */
 function openModelHub(id: string): void {
+  if (!canEdit.value) return
   modelHubFor.value = id
 }
 
@@ -645,18 +796,20 @@ function addFromSearch(type: NodeType, connect: boolean): void {
       edges.value,
       { source: anchor, target: created },
       inSubgraph.value,
+      { allowUnlabeledBranch: true },
     )
-    if (!problem) {
+    if (problem) {
+      notice.value = problem
+    } else if (!beginBranchConnect(anchor, created)) {
       const next = addEdge(edges.value, anchor, created)
       if (next) edges.value = next
-    } else {
-      notice.value = problem
     }
   }
   searchOpen.value = false
 }
 
 function tidyLayout(): void {
+  if (!canEdit.value) return
   nodes.value = autoLayout(nodes.value, edges.value)
   fitViewSoon()
   notice.value = '已按依赖层级整理布局'
@@ -673,6 +826,7 @@ function copySelected(): void {
 }
 
 function pasteNode(): void {
+  if (!canEdit.value) return
   const source = clipboardNode.value
   if (!source) {
     notice.value = '剪贴板里没有节点'
@@ -715,7 +869,8 @@ function closeTemplates(): void {
 }
 
 /** 模板只替换草稿：已冻结/发布的版本是不可变的，不受影响。 */
-function confirmTemplate(): void {
+async function confirmTemplate(): Promise<void> {
+  if (!canEdit.value) return
   const template = pendingTemplate.value
   if (!template) return
   const dsl = JSON.parse(JSON.stringify(template.dsl)) as WorkflowDsl
@@ -724,8 +879,9 @@ function confirmTemplate(): void {
   const bound = conn
     ? bindConnectionToLlmNodes(dsl, { id: conn.id, defaultModel: conn.defaultModel })
     : 0
-  applyDsl(dsl)
-  void saveNow()
+  applyDsl(dsl, { dirty: true })
+  // 应用模板以「草稿确实落盘」为前提：保存失败时保留提示与未保存状态，不关闭弹窗
+  if (!(await saveNow(true))) return
   closeTemplates()
   notice.value = bound
     ? `已应用模板「${template.name}」，并把 ${bound} 个 llm 节点接到「${conn?.name}」`
@@ -734,6 +890,7 @@ function confirmTemplate(): void {
 }
 
 function removeNode(key: string): void {
+  if (!canEdit.value) return
   // 整图必须留一个 end 收口；子图不受此限（出口由上层 loop / parallel 决定）。
   const reason = subgraphRemovalError(
     {
@@ -761,6 +918,7 @@ function removeNode(key: string): void {
 }
 
 function removeEdge(id: string): void {
+  if (!canEdit.value) return
   edges.value = removeEdgeOp(edges.value, id)
   if (selectedEdgeId.value === id) selectedEdgeId.value = null
 }
@@ -777,35 +935,139 @@ function dslSnapshot(): string {
   return JSON.stringify(toDsl())
 }
 
-function scheduleSave(): void {
-  if (saveTimer) clearTimeout(saveTimer)
-  saveTimer = setTimeout(() => void saveNow(), 1000)
+function markDirty(): void {
+  dirty.value = true
+  if (saveState.value !== 'saving') saveState.value = 'dirty'
 }
 
-async function saveNow(): Promise<void> {
-  if (saveState.value === 'saving') {
-    savePending = true
-    return
+function scheduleSave(): void {
+  if (draftConflict.value) return
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => {
+    saveTimer = null
+    void saveNow()
+  }, 1000)
+}
+
+function isDraftConflict(e: unknown): e is ApiError {
+  return e instanceof ApiError && e.code === 'WF-DRAFT-CONFLICT-001'
+}
+
+function handleDraftConflict(e: ApiError): void {
+  if (saveTimer) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
+  dirty.value = true
+  saveState.value = 'error'
+  draftConflict.value = { currentChecksum: e.currentChecksum ?? null }
+  error.value = null
+}
+
+/**
+ * 保存草稿：本地有服务端校验值时带 If-Match，旧版后端会忽略该头保持覆盖行为；
+ * 新版后端发现冲突返回 409 WF-DRAFT-CONFLICT-001，此时绝不覆盖服务端草稿。
+ */
+async function persistDraft(dsl: WorkflowDsl): Promise<{ ok: boolean; checksum: string }> {
+  const saved = draftChecksum
+    ? await workflowApi.saveDraft(workflowId, dsl, draftChecksum)
+    : await workflowApi.saveDraft(workflowId, dsl)
+  if (saved?.checksum) draftChecksum = saved.checksum
+  return saved
+}
+
+/** 保存当前草稿；返回是否确实落盘。force 用于冻结/发布/运行/手动保存等必须确认的动作。 */
+function saveNow(force = false): Promise<boolean> {
+  if (saveTimer) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
+  if (draftConflict.value) return Promise.resolve(false)
+  const task = saveQueue.then(
+    () => performSave(force),
+    () => performSave(force),
+  )
+  saveQueue = task.then(() => true, () => false)
+  return task
+}
+
+async function performSave(force: boolean): Promise<boolean> {
+  if (draftConflict.value) return false
+  const dsl = toDsl()
+  const snapshot = JSON.stringify(dsl)
+  issues.value = validateDslLocal(dsl)
+  if (!force && snapshot === lastSavedJson) {
+    dirty.value = false
+    if (saveState.value !== 'saving') saveState.value = 'saved'
+    return true
   }
   saveState.value = 'saving'
   error.value = null
-  const dsl = toDsl()
-  issues.value = validateDslLocal(dsl)
   try {
-    await workflowApi.saveDraft(workflowId, dsl)
-    lastSavedJson = JSON.stringify(dsl)
+    await persistDraft(dsl)
+    lastSavedJson = snapshot
+    const remaining = dslSnapshot() !== lastSavedJson
+    dirty.value = remaining
+    if (remaining) {
+      saveState.value = 'dirty'
+      scheduleSave()
+    } else {
+      saveState.value = 'saved'
+    }
+    return true
+  } catch (e) {
+    dirty.value = true
+    saveState.value = 'error'
+    if (isDraftConflict(e)) {
+      handleDraftConflict(e)
+    } else {
+      if (e instanceof ApiError && e.fieldErrors.length) {
+        issues.value = e.fieldErrors.map((f) => ({ nodeKey: f.field, message: f.message }))
+      }
+      const described = describeError(e)
+      error.value = described.detail
+        ? `${described.text}：${described.detail}`
+        : (described.hint ? `${described.text}，${described.hint}` : described.text)
+    }
+    return false
+  }
+}
+
+async function reloadServerDraft(): Promise<void> {
+  error.value = null
+  notice.value = null
+  if (saveTimer) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
+  try {
+    await load()
+    draftConflict.value = null
+    dirty.value = false
     saveState.value = 'saved'
+    notice.value = '已重新加载服务端版本，本地未保存的改动已丢弃'
   } catch (e) {
     saveState.value = 'error'
-    if (e instanceof ApiError && e.fieldErrors.length) {
-      issues.value = e.fieldErrors.map((f) => ({ nodeKey: f.field, message: f.message }))
-    }
+    error.value = errorText(e)
+  }
+}
+
+/** 冲突时保留本地改动：新建一条工作流写入当前草稿，再跳转过去继续编辑。 */
+async function saveAsNewWorkflow(): Promise<void> {
+  if (!draftConflict.value) return
+  busy.value = true
+  error.value = null
+  notice.value = null
+  const dsl = toDsl()
+  try {
+    const created = await workflowApi.create(`${def.value?.name ?? '未命名工作流'}（副本）`)
+    await workflowApi.saveDraft(created.id, dsl)
+    draftConflict.value = null
+    void router.push({ name: 'editor', params: { id: created.id } })
+  } catch (e) {
     error.value = errorText(e)
   } finally {
-    if (savePending) {
-      savePending = false
-      if (dslSnapshot() !== lastSavedJson) scheduleSave()
-    }
+    busy.value = false
   }
 }
 
@@ -814,7 +1076,19 @@ watch(
   () => {
     if (suppressWatch) return
     issues.value = validateDslLocal(toDsl())
-    if (dslSnapshot() === lastSavedJson) return
+if (draftConflict.value) return
+    if (dslSnapshot() === lastSavedJson) {
+      if (saveState.value !== 'saving') {
+        dirty.value = false
+        saveState.value = 'saved'
+      }
+      if (saveTimer) {
+        clearTimeout(saveTimer)
+        saveTimer = null
+      }
+      return
+    }
+    markDirty()
     scheduleSave()
   },
   { deep: true },
@@ -833,6 +1107,10 @@ function isTextEntry(target: EventTarget | null): boolean {
 }
 
 function onKeydown(e: KeyboardEvent): void {
+  if (!canEdit.value) {
+    if (e.key === 'Escape') clearSelection()
+    return
+  }
   if (defaultsOpen.value) {
     if (e.key === 'Escape') defaultsOpen.value = false
     return
@@ -856,7 +1134,7 @@ function onKeydown(e: KeyboardEvent): void {
   const mod = e.ctrlKey || e.metaKey
   if (mod && e.key === 's') {
     e.preventDefault()
-    void saveNow()
+    void saveNow(true)
   } else if (mod && e.key.toLowerCase() === 'c' && !isTextEntry(e.target)) {
     e.preventDefault()
     copySelected()
@@ -867,6 +1145,7 @@ function onKeydown(e: KeyboardEvent): void {
     e.preventDefault()
     searchOpen.value = true
   } else if (e.key === 'Escape') {
+    if (pendingConnection.value) cancelPendingConnect()
     clearSelection()
     sourceMode.value = false
   } else if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -882,11 +1161,16 @@ function onKeydown(e: KeyboardEvent): void {
 }
 
 async function freeze(): Promise<string | null> {
+  if (!canEdit.value) {
+    error.value = '当前账号没有此操作权限：只读成员不能冻结版本'
+    return null
+  }
   busy.value = true
   error.value = null
   notice.value = null
   try {
-    await saveNow()
+// 冻结的是服务端草稿：保存失败或未完成时绝不继续，避免冻结上一版合法草稿
+    if (!(await saveNow(true))) return null
     const version = await workflowApi.freeze(workflowId)
     notice.value = `已冻结版本 v${version.versionNo}`
     await load()
@@ -900,6 +1184,14 @@ async function freeze(): Promise<string | null> {
 }
 
 async function freezeAndPublish(): Promise<void> {
+  if (!canEdit.value) {
+    error.value = '当前账号没有此操作权限：只读成员不能发布版本'
+    return
+  }
+  if (!canPublish.value) {
+    error.value = '仅空间管理员可以发布版本'
+    return
+  }
   const versionId = await freeze()
   if (!versionId) return
   busy.value = true
@@ -915,12 +1207,17 @@ async function freezeAndPublish(): Promise<void> {
 }
 
 function openRunDialog(): void {
+  if (!canEdit.value) {
+    error.value = '当前账号没有此操作权限：只读成员不能运行工作流'
+    return
+  }
   runVariables.value = initialVariables(variables.value)
   runDialog.value = true
 }
 
 /** 试跑面板：把卡片 / 抽屉上的入口收敛到同一个状态，面板关闭即清空。 */
 function openPreview(key: string): void {
+  if (!canEdit.value) return
   previewKey.value = key
 }
 
@@ -933,6 +1230,7 @@ const llmNodeCount = computed(() => nodes.value.filter((n) => n.data.nodeType ==
 
 /** 保存默认模型：可选同步到现有节点，避免节点一多就漏配。 */
 function saveDefaults(payload: { llm: LlmDefaults; applyAll: boolean }): void {
+  if (!canEdit.value) return
   defaultsOpen.value = false
   defaults.value = { ...defaults.value, llm: payload.llm }
   let applied = 0
@@ -979,15 +1277,8 @@ async function run(): Promise<void> {
   error.value = null
   try {
     const variables = runVariables.value
-    const dsl = toDsl()
-    const saved = await workflowApi.saveDraft(workflowId, dsl)
-    if (saveTimer) {
-      clearTimeout(saveTimer)
-      saveTimer = null
-    }
-    lastSavedJson = JSON.stringify(dsl)
-    saveState.value = 'saved'
-    const versionId = await draftRunVersionId(saved?.checksum)
+if (!(await saveNow(true))) return
+    const versionId = await draftRunVersionId(draftChecksum ?? undefined)
     const result = await executionApi.trigger(workflowId, {
       idempotencyKey: crypto.randomUUID(),
       ...(versionId ? { versionId } : {}),
@@ -995,10 +1286,37 @@ async function run(): Promise<void> {
     })
     void router.push({ name: 'execution-detail', params: { id: result.executionId } })
   } catch (e) {
-    error.value = errorText(e)
+    if (isDraftConflict(e)) {
+      handleDraftConflict(e)
+    } else {
+      error.value = errorText(e)
+    }
   } finally {
     busy.value = false
   }
+}
+
+/** 关闭标签页 / 刷新 / 跳转前：有未保存修改时交给浏览器弹出离开确认。 */
+function onBeforeUnload(e: BeforeUnloadEvent): void {
+  if (!dirty.value) return
+  e.preventDefault()
+  e.returnValue = ''
+}
+
+let removeRouteGuard: (() => void) | null = null
+
+function installRouteLeaveGuard(): void {
+  // 通过 router.beforeEach 而不是 onBeforeRouteLeave：既能在真实路由中拦截跳转，
+  // 也兼容只 mock 了 useRouter 的现有页面/组件测试。
+  const maybeGuard = router as typeof router & {
+    beforeEach?: (guard: () => boolean | void) => unknown
+  }
+  if (typeof maybeGuard.beforeEach !== 'function') return
+  const off = maybeGuard.beforeEach(() => {
+    if (!dirty.value) return true
+    return window.confirm('当前有未保存的修改，确定离开吗？')
+  })
+  if (typeof off === 'function') removeRouteGuard = off as () => void
 }
 
 onMounted(async () => {
@@ -1010,16 +1328,25 @@ onMounted(async () => {
   } catch (e) {
     error.value = errorText(e)
   } finally {
-    setTimeout(() => {
-      suppressWatch = false
-    }, 0)
+    // 首屏装载同步写完 lastSavedJson 后立即放开监听：无需等定时器，后续任何改动都能马上标记未保存
+    suppressWatch = false
   }
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('beforeunload', onBeforeUnload)
+  installRouteLeaveGuard()
 })
 
-onUnmounted(() => {
+onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
-  if (saveTimer) clearTimeout(saveTimer)
+  window.removeEventListener('beforeunload', onBeforeUnload)
+  removeRouteGuard?.()
+  removeRouteGuard = null
+  if (saveTimer) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
+  // 离开页面前尽量再落一次盘；失败时组件已卸载，无法再提示
+  if (dirty.value) void saveNow()
 })
 </script>
 
@@ -1051,12 +1378,14 @@ onUnmounted(() => {
       <span
         class="af-faint mono"
         style="font-size: 11px"
+        :title="dirty ? '当前修改尚未保存到服务端' : undefined"
       >
-        {{ saveState === 'saved' ? '已保存' : saveState === 'saving' ? '保存中…' : '保存失败' }}
+        {{ saveLabel }}
       </span>
       <button
         class="af-btn af-btn--sm"
         title="从常用流程骨架开始"
+        :disabled="!canEdit"
         @click="openTemplates"
       >
         模板
@@ -1064,6 +1393,7 @@ onUnmounted(() => {
       <button
         class="af-btn af-btn--sm"
         title="新建 llm 节点继承的模型"
+        :disabled="!canEdit"
         @click="defaultsOpen = true"
       >
         默认模型
@@ -1071,6 +1401,7 @@ onUnmounted(() => {
       <button
         class="af-btn af-btn--sm"
         title="双击画布或按空格唤起"
+        :disabled="!canEdit"
         @click="searchOpen = true"
       >
         搜索节点
@@ -1078,6 +1409,7 @@ onUnmounted(() => {
       <button
         class="af-btn af-btn--sm"
         title="按依赖层级自动排布"
+        :disabled="!canEdit"
         @click="tidyLayout"
       >
         整理布局
@@ -1085,6 +1417,7 @@ onUnmounted(() => {
       <button
         class="af-btn af-btn--sm"
         title="Ctrl+C 复制选中节点"
+        :disabled="!canEdit"
         @click="copySelected"
       >
         复制
@@ -1092,12 +1425,14 @@ onUnmounted(() => {
       <button
         class="af-btn af-btn--sm"
         title="Ctrl+V 粘贴"
+        :disabled="!canEdit"
         @click="pasteNode"
       >
         粘贴
       </button>
       <button
         class="af-btn af-btn--sm"
+        :disabled="!canEdit"
         @click="sourceMode = !sourceMode"
       >
         DSL
@@ -1111,27 +1446,44 @@ onUnmounted(() => {
           title="Webhook 与定时触发"
         >触发</button>
       </router-link>
+      <span
+        v-if="canEdit && !canPublish"
+        class="af-faint"
+        style="font-size: 11px"
+        title="发布类操作需要空间管理员角色"
+      >发布需管理员</span>
       <button
         class="af-btn af-btn--sm"
-        :disabled="busy"
+        :disabled="busy || !canEdit"
+        :title="!canEdit ? '只读成员不能冻结版本' : undefined"
         @click="freeze"
       >
         冻结版本
       </button>
       <button
         class="af-btn af-btn--sm af-btn--primary"
-        :disabled="busy"
+        :disabled="busy || !canEdit || !canPublish"
+        :title="!canEdit ? '只读成员不能发布' : !canPublish ? '仅空间管理员可发布' : undefined"
         @click="freezeAndPublish"
       >
         冻结并发布
       </button>
       <button
         class="af-btn af-btn--sm af-btn--primary"
-        :disabled="busy"
+        :disabled="busy || !canEdit"
+        :title="!canEdit ? '只读成员不能运行工作流' : undefined"
         @click="openRunDialog"
       >
         运行
       </button>
+    </div>
+
+    <div
+      v-if="isViewer"
+      class="af-panel"
+      style="margin: 8px 12px 0; padding: 8px 12px; border-color: var(--af-accent-border)"
+    >
+      <span class="af-accent">只读成员</span> · 当前为只读成员：可以查看画布，不能编辑、冻结、发布或运行；需要编辑权限才能修改工作流。
     </div>
 
     <div
@@ -1168,6 +1520,37 @@ onUnmounted(() => {
     </div>
 
     <div
+      v-if="draftConflict"
+      class="af-panel af-conflict"
+      role="alert"
+    >
+      <strong class="af-danger">草稿已被他人在别处修改</strong>
+      <div
+        class="af-faint"
+        style="margin-top: 4px; font-size: 12px; line-height: 1.6"
+      >
+        当前本地改动尚未保存，不会覆盖服务端版本。可以重新加载服务端版本（丢弃本地改动），
+        或把本地草稿另存为新工作流。
+      </div>
+      <div style="display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap">
+        <button
+          class="af-btn af-btn--sm af-btn--primary"
+          :disabled="busy"
+          @click="reloadServerDraft"
+        >
+          重新加载服务端版本
+        </button>
+        <button
+          class="af-btn af-btn--sm"
+          :disabled="busy"
+          @click="saveAsNewWorkflow"
+        >
+          另存为新工作流
+        </button>
+      </div>
+    </div>
+
+    <div
       v-if="error"
       class="af-error-box"
       style="margin: 8px 12px 0"
@@ -1188,28 +1571,30 @@ onUnmounted(() => {
       style="margin: 8px 12px 0; padding: 8px 12px; border-color: var(--af-accent-border); font-size: 12px; line-height: 1.6"
     >
       <span class="af-accent">旧版配置</span> · {{ legacyState.summary }}
-      <button
-        v-if="llmConnections.length"
-        class="af-btn af-btn--sm af-btn--primary"
-        style="margin-left: 8px"
-        @click="applyConnectionToAllLlm"
-      >
-        一键切到「{{ llmConnections[0].name }}」
-      </button>
-      <button
-        class="af-btn af-btn--sm"
-        style="margin-left: 8px"
-        @click="quickConnectDemoModel"
-      >
-        接入真实模型
-      </button>
-      <button
-        class="af-btn af-btn--sm"
-        style="margin-left: 6px"
-        @click="goKnowledge"
-      >
-        导入文档
-      </button>
+      <template v-if="canEdit">
+        <button
+          v-if="llmConnections.length"
+          class="af-btn af-btn--sm af-btn--primary"
+          style="margin-left: 8px"
+          @click="applyConnectionToAllLlm"
+        >
+          一键切到「{{ llmConnections[0].name }}」
+        </button>
+        <button
+          class="af-btn af-btn--sm"
+          style="margin-left: 8px"
+          @click="quickConnectDemoModel"
+        >
+          接入真实模型
+        </button>
+        <button
+          class="af-btn af-btn--sm"
+          style="margin-left: 6px"
+          @click="goKnowledge"
+        >
+          导入文档
+        </button>
+      </template>
       <div
         class="af-faint"
         style="margin-top: 6px"
@@ -1220,6 +1605,7 @@ onUnmounted(() => {
 
     <div style="flex: 1; display: flex; min-height: 0; position: relative">
       <NodePalette
+        v-if="canEdit"
         :start-taken="hasStart"
         :in-subgraph="inSubgraph"
         @add="addNode"
@@ -1238,6 +1624,9 @@ onUnmounted(() => {
           :multi-selection-key-code="'Control'"
           :connection-radius="26"
           :fit-view-on-init="true"
+          :nodes-draggable="canEdit"
+          :nodes-connectable="canEdit"
+          :edges-updatable="canEdit"
           @nodes-initialized="fitViewSoon"
           @connect="onConnect"
           @node-click="onNodeClick"
@@ -1265,15 +1654,24 @@ onUnmounted(() => {
         >
           <span class="mono af-dim">{{ selectedEdgeId ? `连线 ${selectedEdgeLabel}` : `节点 ${selectedKey}` }}</span>
           <template v-if="selectedEdgeId && edgeBranchOptions.length">
-            <span class="af-faint">branch</span>
+            <span
+              class="af-faint"
+              :class="{ 'af-danger': selectedEdgeMissingBranch }"
+            >branch（必填）</span>
             <input
               class="af-input mono af-selection__branch"
               list="af-edge-branches"
               :value="selectedEdgeBranch"
-              placeholder="（无）"
-              :title="`可选：${edgeBranchOptions.join(' / ')}`"
+              placeholder="选择分支"
+              :title="`必填：${edgeBranchOptions.join(' / ')}`"
+              :disabled="!canEdit"
               @input="setSelectedEdgeBranch(($event.target as HTMLInputElement).value)"
             >
+            <span
+              v-if="selectedEdgeMissingBranch"
+              class="af-danger"
+              style="font-size: 11px"
+            >缺少分支标签</span>
             <datalist id="af-edge-branches">
               <option
                 v-for="b in edgeBranchOptions"
@@ -1284,16 +1682,44 @@ onUnmounted(() => {
           </template>
           <button
             class="af-btn af-btn--sm af-btn--danger"
+            :disabled="!canEdit"
             @click="removeSelected"
           >
             删除
           </button>
           <span class="af-faint">Del</span>
         </div>
+        <div
+          v-if="pendingConnection"
+          class="af-selection"
+        >
+          <span class="mono af-dim">连线 {{ pendingConnection.source }} → {{ pendingConnection.target }}</span>
+          <span class="af-danger">选择分支（必填）</span>
+          <button
+            v-for="opt in pendingBranchChoices"
+            :key="opt.branch"
+            class="af-btn af-btn--sm"
+            :disabled="opt.used || !canEdit"
+            :title="opt.used ? '该分支已经有出边' : `使用分支 ${opt.branch}`"
+            @click="choosePendingBranch(opt.branch)"
+          >
+            {{ opt.branch }}
+          </button>
+          <span
+            v-if="!pendingBranchChoices.length"
+            class="af-faint"
+          >先在节点配置里添加分支</span>
+          <button
+            class="af-btn af-btn--sm"
+            @click="cancelPendingConnect"
+          >
+            取消
+          </button>
+        </div>
         <DslSourcePanel
           v-if="sourceMode"
           :dsl="dslForSource"
-          @apply="applyDsl"
+          @apply="applySourceDsl"
           @close="sourceMode = false"
         />
         <NodeSearch
@@ -1306,6 +1732,7 @@ onUnmounted(() => {
         />
       </div>
       <ConfigDrawer
+        v-if="canEdit"
         :node="selectedNode"
         :issues="issues"
         :model-catalog="modelCatalog"
@@ -1322,13 +1749,15 @@ onUnmounted(() => {
       />
     </div>
 
-    <VariablesPanel
-      :variables="variables"
-      @update="variables = $event"
-    />
+    <div :style="!canEdit ? 'pointer-events: none; opacity: 0.6' : undefined">
+      <VariablesPanel
+        :variables="variables"
+        @update="updateVariables"
+      />
+    </div>
 
     <ModelHub
-      v-if="modelHubFor"
+      v-if="canEdit && modelHubFor"
       :current-model="currentModelLabel(modelHubFor)"
       @connected="onModelConnected"
       @builtin="useBuiltinModel"
@@ -1398,7 +1827,7 @@ onUnmounted(() => {
     </div>
 
     <WorkflowDefaultsDialog
-      v-if="defaultsOpen"
+      v-if="canEdit && defaultsOpen"
       :current="defaults.llm"
       :catalog="modelCatalog"
       :connections="llmConnections"
@@ -1408,7 +1837,7 @@ onUnmounted(() => {
     />
 
     <NodePreviewPanel
-      v-if="previewNode"
+      v-if="canEdit && previewNode"
       :workflow-id="workflowId"
       :node-key="previewNode.key"
       :node-type="previewNode.type"
@@ -1503,6 +1932,12 @@ onUnmounted(() => {
   background: var(--af-bg);
 }
 
+.af-conflict {
+  margin: 8px 12px 0;
+  padding: 10px 12px;
+  border-color: var(--af-danger);
+}
+
 .af-flow .vue-flow__edge-path {
   stroke: var(--af-neutral);
   stroke-width: 1.5;
@@ -1516,6 +1951,14 @@ onUnmounted(() => {
 .af-flow .vue-flow__edge.selected:hover .vue-flow__edge-path {
   stroke: var(--af-accent);
   stroke-width: 2.5;
+}
+
+/* 分支节点缺少分支标签的历史连线：红色虚线，选中条同时给出文字错误 */
+.af-flow .vue-flow__edge.af-edge--invalid .vue-flow__edge-path,
+.af-flow .vue-flow__edge.af-edge--invalid:hover .vue-flow__edge-path {
+  stroke: var(--af-danger);
+  stroke-width: 2.5;
+  stroke-dasharray: 6 4;
 }
 
 .af-selection {

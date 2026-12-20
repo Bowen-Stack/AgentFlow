@@ -131,6 +131,7 @@ CREATE TABLE workflow_execution (
   status          ENUM('PENDING','RUNNING','SUCCEEDED','FAILED','CANCELLED','TIMED_OUT')
                   NOT NULL DEFAULT 'PENDING',
   idempotency_key VARCHAR(128) NOT NULL,
+  request_digest  CHAR(64)     NULL,                     -- V027 请求参数 SHA-256 摘要
   trace_id        VARCHAR(64)  NOT NULL,
   token_budget    INT NULL,
   max_steps       INT NULL,
@@ -143,7 +144,7 @@ CREATE TABLE workflow_execution (
   created_at      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
-  UNIQUE KEY uq_we_tenant_idem (tenant_id, idempotency_key),
+  UNIQUE KEY uq_we_tenant_def_idem (tenant_id, definition_id, idempotency_key), -- V027 按工作流限定幂等键
   KEY idx_we_tenant_status (tenant_id, status, seq),
   KEY idx_we_def (definition_id, seq),
   KEY idx_we_trace (trace_id)
@@ -278,6 +279,26 @@ CREATE TABLE notification (
   created_at   DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
   KEY idx_ntf_user (user_id, read_at)
+);
+
+-- V028__invite_code.sql ---------------------------------------------------------
+CREATE TABLE invite_code (
+  id          CHAR(36)     NOT NULL,
+  code_hash   CHAR(64)     NOT NULL,                     -- sha256(明文邀请码)，不存明文
+  code_mask   VARCHAR(32)  NOT NULL,                     -- 后台列表打码展示
+  tenant_id   CHAR(36)     NOT NULL,                     -- 目标空间（tenant.type='SPACE'）
+  role        ENUM('OWNER','ADMIN','EDITOR','VIEWER') NOT NULL,
+  max_uses    INT          NOT NULL,
+  used_count  INT          NOT NULL DEFAULT 0,
+  expires_at  DATETIME(3)  NOT NULL,
+  created_by  CHAR(36)     NOT NULL,
+  revoked     TINYINT(1)   NOT NULL DEFAULT 0,
+  revoked_at  DATETIME(3)  NULL,
+  created_at  DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_invite_hash (code_hash),
+  KEY idx_invite_tenant (tenant_id, created_at),
+  KEY idx_invite_creator (created_by)
 );
 ```
 

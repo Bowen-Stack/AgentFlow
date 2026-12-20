@@ -14,6 +14,9 @@ spring:
   data:
     redis:
       url: redis://${AF_REDIS_HOST}:${AF_REDIS_PORT}/0
+      # 命令超时与连接超时必须有界：Redis 停服时不能让每个请求同步挂起 60s。
+      timeout: ${AF_REDIS_TIMEOUT:1s}
+      connect-timeout: ${AF_REDIS_CONNECT_TIMEOUT:2s}
   jackson:
     default-property-inclusion: non_null
 

@@ -2,6 +2,7 @@
 
 import os
 from functools import lru_cache
+from urllib.parse import unquote, urlsplit
 
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -128,6 +129,16 @@ class Settings(BaseSettings):
 
 
 _WEAK_INTERNAL_TOKENS = {"dev-internal-token", ""}
+# 与 Java ProductionGuard.WEAK_VALUES 保持一致：仓库中出现过的 dev 默认值/弱口令。
+_WEAK_VALUES = {
+    "root",
+    "agentflow",
+    "dev-internal-token",
+    "dev-only-secret-key-0123456789abcdef",
+    "ZGV2LW9ubHktY3JlZC1tYXN0ZXIta2V5LTMyYnl0ZXM=",
+}
+_DEFAULT_PG_DSN = "postgresql://agentflow:agentflow@127.0.0.1:5433/agentflow_events"
+_DEFAULT_REDIS_URL = "redis://127.0.0.1:6379/0"
 _DEV_MARKERS = {"dev", "local", "test", "development"}
 
 
@@ -136,30 +147,102 @@ def _is_true(value: str) -> bool:
 
 
 def production_enabled() -> bool:
-    """生产守护判定（引擎侧 opt-in）。
+    """生产守护判定，与 Java ProductionGuard 语义一致（fail-closed）。
 
-    显式声明 dev/local/test 时一律不守护（便于本地以生产档位调试其余行为）。
-    注意与 Java ProductionGuard 的刻意差异：Java 侧未声明环境时默认守护
-    （fail-closed），引擎的 dev 默认令牌只在显式生产信号出现时才被拒绝；
-    引擎不持有 DB/凭据主密钥等高危默认值，且 AF_ENV 由 start-dev/compose 统一注入。
+    判定优先级：
+    1. ``AF_PRODUCTION=true`` 强制守护（即使同时残留 ``AF_ENV=dev``）；
+    2. ``AF_ENV=dev/local/test/development`` 显式豁免；
+    3. ``AF_ENV=production/prod/staging`` 或 active profiles 含 prod；
+    4. 以上均未声明时仍按生产处理（未声明环境不再等价于可裸奔）。
     """
+    if _is_true(os.getenv("AF_PRODUCTION", "")):
+        return True
     env_name = os.getenv("AF_ENV", "").strip().lower()
     if env_name in _DEV_MARKERS:
         return False
-    if _is_true(os.getenv("AF_PRODUCTION", "false")):
-        return True
     if env_name in {"production", "prod", "staging"}:
         return True
     profiles = os.getenv("SPRING_PROFILES_ACTIVE", "")
-    return any(p.strip().lower().startswith("prod") for p in profiles.split(","))
+    if any(p.strip().lower().startswith("prod") for p in profiles.split(",")):
+        return True
+    return True
+
+
+def _is_weak_secret(value: str) -> bool:
+    """Java ProductionGuard.requireStrong 的等义判定（空值、dev- 前缀、弱口令集合）。"""
+    normalized = value.strip()
+    return (
+        not normalized
+        or normalized.lower().startswith("dev-")
+        or normalized in _WEAK_VALUES
+        or normalized.lower() in _WEAK_VALUES
+    )
+
+
+def _guard_database_and_cache(settings: "Settings") -> None:
+    """生产模式拒绝 PG / Redis 连接串中的弱口令或默认地址。"""
+    if not settings.pg_dsn or settings.pg_dsn.strip() == _DEFAULT_PG_DSN:
+        raise RuntimeError(
+            "FAIL-FAST: AF_PG_DSN still uses the development default. "
+            "Provide a strong PostgreSQL connection string in production."
+        )
+    pg = urlsplit(settings.pg_dsn)
+    if pg.scheme not in {"postgresql", "postgres"} or not pg.hostname:
+        raise RuntimeError("FAIL-FAST: AF_PG_DSN must be a valid postgresql:// URL in production.")
+    pg_user = unquote(pg.username or "")
+    pg_password = unquote(pg.password or "")
+    if not pg_user.strip() or pg_user.strip().lower() == "root":
+        raise RuntimeError(
+            "FAIL-FAST: AF_PG_DSN must use an explicit non-root database account in production."
+        )
+    if _is_weak_secret(pg_password):
+        raise RuntimeError("FAIL-FAST: AF_PG_DSN uses a weak or default password in production.")
+
+    redis_raw = (settings.redis_url or "").strip()
+    if not redis_raw or redis_raw == _DEFAULT_REDIS_URL:
+        raise RuntimeError(
+            "FAIL-FAST: AF_REDIS_URL still uses the development default. "
+            "Provide a production Redis URL in production."
+        )
+    redis = urlsplit(redis_raw)
+    if redis.scheme not in {"redis", "rediss"} or not redis.hostname:
+        raise RuntimeError("FAIL-FAST: AF_REDIS_URL must be a valid redis:// URL in production.")
+    redis_password = unquote(redis.password or "")
+    if redis_password:
+        if _is_weak_secret(redis_password):
+            raise RuntimeError(
+                "FAIL-FAST: AF_REDIS_URL uses a weak or default password in production."
+            )
+    elif (redis.hostname or "").strip().lower() in {"127.0.0.1", "localhost", "::1"}:
+        raise RuntimeError(
+            "FAIL-FAST: AF_REDIS_URL points at the default unauthenticated local Redis. "
+            "Provide a production Redis URL with a strong password."
+        )
+
+
+def _guard_model_endpoints(settings: "Settings") -> None:
+    """生产模式拒绝 Embedding / Rerank 的弱口令或已知 dev 默认值。"""
+    for name, base_url, api_key in (
+        ("AF_EMBEDDING", settings.embedding_base_url, settings.embedding_api_key),
+        ("AF_RERANK", settings.rerank_base_url, settings.rerank_api_key),
+    ):
+        if api_key and _is_weak_secret(api_key):
+            raise RuntimeError(
+                f"FAIL-FAST: {name}_API_KEY uses a weak or default value in production."
+            )
+        if base_url and api_key and not base_url.startswith("https://"):
+            raise RuntimeError(
+                f"FAIL-FAST: {name}_BASE_URL must use https when a real API key is configured. "
+                "Use a local endpoint only in non-production environments."
+            )
 
 
 def _guard_production(settings: "Settings") -> None:
-    """生产模式拒绝仓库内的 dev 默认令牌与外送密钥的明文通道。"""
+    """生产模式拒绝仓库内的 dev 默认令牌、弱口令与外送密钥的明文通道。"""
     if not production_enabled():
         return
     token = settings.internal_token
-    if token in _WEAK_INTERNAL_TOKENS or token.startswith("dev-"):
+    if _is_weak_secret(token) or token in _WEAK_INTERNAL_TOKENS:
         raise RuntimeError(
             "FAIL-FAST: AF_INTERNAL_TOKEN still uses a development default. "
             "Provide a strong value in production."
@@ -169,15 +252,21 @@ def _guard_production(settings: "Settings") -> None:
     engine_token = settings.engine_token
     if (
         engine_token == token
+        or _is_weak_secret(engine_token)
         or engine_token in _WEAK_INTERNAL_TOKENS
-        or engine_token.startswith("dev-")
     ):
         raise RuntimeError(
             "FAIL-FAST: AF_ENGINE_INTERNAL_TOKEN must be set to a strong value distinct from "
             "AF_INTERNAL_TOKEN in production "
             "(engine ingress credentials are server-injected)."
         )
+    _guard_database_and_cache(settings)
+    _guard_model_endpoints(settings)
     if settings.llm_api_key:
+        if _is_weak_secret(settings.llm_api_key):
+            raise RuntimeError(
+                "FAIL-FAST: AF_LLM_API_KEY uses a weak or default value in production."
+            )
         insecure = not settings.llm_base_url.startswith("https://")
         if insecure and not settings.llm_allow_insecure_http:
             raise RuntimeError(

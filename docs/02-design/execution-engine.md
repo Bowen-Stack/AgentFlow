@@ -61,7 +61,7 @@ stateDiagram-v2
 
 | 事件 | 级别 | payload 关键字段 | 依据 |
 |---|---|---|---|
-| ExecutionCreated | 执行 | definitionId, versionId, tenantId/spaceId, triggeredBy, idempotencyKey, policy{tokenBudget,maxSteps,deadlineMs,clamped}, variablesDigest, traceId | 核心 |
+| ExecutionCreated | 执行 | definitionId, versionId, tenantId/spaceId, triggeredBy, idempotencyKey, policy{tokenBudget,maxSteps,deadlineMs,clamped}, variablesDigest, initialVariables(脱敏；超上限时省略并回退请求快照), traceId | 核心 |
 | ExecutionStarted `ex` | 执行 | workerId, leaseId, startedAt | 恢复/租约观测 |
 | ExecutionCompleted | 执行 | result, tokenUsed, stepsUsed, durationMs | 核心 |
 | ExecutionFailed | 执行 | errorCode, message(脱敏), failedNodeKey, tokenUsed, stepsUsed | 核心 |
@@ -99,7 +99,7 @@ stateDiagram-v2
 - loop：迭代实例键 `loopKey#i`，体内节点键 `loopKey#i/innerKey`；超 `maxIterations` 即 `FAILED` + `EXEC-LOOP_LIMIT_EXCEEDED`，已完成迭代结果保留在事件中。
 - parallel：分支并发受 `maxConcurrency`；join=`all` 等待全部，`first_success` 首个成功即合并、其余分支允许收尾后忽略（不再发新 Command）。
 - subworkflow：子执行是独立 execution（独立预算，父级扣减 `maxTokens` 上界），父节点等待子执行终态。
-- 永久/瞬时错误分类：永久（DSL/参数/权限/PII 命中/表达式错误）不重试；瞬时（超时/限流/5xx）指数退避 ≤3 次。节点 `timeoutMs` 与执行 `deadlineMs` 双约束，到期前停止发新 Command。
+- 永久/瞬时错误分类：永久（DSL/参数/权限/PII 命中/表达式错误）不重试；瞬时（超时/限流/5xx）指数退避 ≤3 次。节点 `timeoutMs` 与执行 `deadlineMs` 双约束，到期前停止发新 Command；节点超时与重试退避均不超过剩余执行时间，人工审批挂起等待时长不计入 `deadlineMs`（含重启时尚未结束的挂起区间）。
 
 ### 5.5 租约
 

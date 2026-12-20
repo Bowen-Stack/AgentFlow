@@ -314,3 +314,97 @@ def test_human_gate_inside_loop_body_is_rejected(settings):
     result = validate_dsl(dsl, settings)
     assert not result.ok
     assert any("top-level graph" in e.message for e in result.errors)
+
+
+async def test_gate_wait_longer_than_deadline_then_approved_still_completes(
+    settings, fake_redis, mem_store
+):
+    """审批等待超过执行时限：挂起时长不计入，审批后仍能完成。"""
+    dispatcher, _, _ = make_stack(settings, fake_redis, mem_store)
+    req = ExecuteRequest.model_validate(
+        make_execute_request(
+            _gate_dsl(),
+            initialVariables={"question": "q"},
+            policy={"tokenBudget": 8000, "maxSteps": 30, "deadlineMs": 300},
+        )
+    )
+    await dispatcher.submit(req)
+    await _wait_gate(mem_store, req.execution_id)
+    await asyncio.sleep(0.45)  # 超过 300ms 执行时限
+    result = await dispatcher.resolve_gate(req.execution_id, "gate", "APPROVED", "u-admin", None)
+    assert result["ok"] and result["branch"] == "approved"
+    assert await wait_terminal(mem_store, req.execution_id) == "SUCCEEDED"
+    events = await mem_store.read_all(req.execution_id)
+    completed = next(e for e in events if str(e.event_type) == "ExecutionCompleted")
+    assert completed.payload["result"] == {"answer": "approved:q-mid"}
+
+
+async def test_restart_while_gate_waiting_beyond_deadline_recovers_and_completes(
+    settings, fake_redis, mem_store
+):
+    """审批挂起期间进程重启：重启扫描不因已过 deadline 判超时，审批后续跑成功。"""
+    first, _, _ = make_stack(settings, fake_redis, mem_store)
+    req = ExecuteRequest.model_validate(
+        make_execute_request(
+            _gate_dsl(),
+            initialVariables={"question": "q"},
+            policy={"tokenBudget": 8000, "maxSteps": 30, "deadlineMs": 200},
+        )
+    )
+    await first.submit(req)
+    await _wait_gate(mem_store, req.execution_id)
+    task = first._tasks.get(req.execution_id)
+    if task is not None:
+        await asyncio.wait_for(task, timeout=2.0)
+    await asyncio.sleep(0.35)  # 挂起等待超过 200ms 执行时限
+
+    recovered, _, _ = make_stack(settings, fake_redis, mem_store)
+    await recovered.recover_on_startup()
+    events = await mem_store.read_all(req.execution_id)
+    assert not _terminal(events), "挂起中的执行在恢复扫描时不得被判超时/失败"
+
+    result = await recovered.resolve_gate(req.execution_id, "gate", "APPROVED", "u-admin", None)
+    assert result["ok"] and result["branch"] == "approved"
+    assert await wait_terminal(mem_store, req.execution_id) == "SUCCEEDED"
+
+
+async def test_scheduler_does_not_timeout_suspended_execution_past_deadline(
+    settings, fake_redis, mem_store
+):
+    """挂起状态的执行即使已过 deadline，也不会被调度器直接判为 TIMED_OUT。"""
+    from types import SimpleNamespace
+
+    from app.dsl.models import WorkflowDsl
+    from app.engine.replay import rebuild_state_hydrated
+    from app.nodes.base import Policy
+
+    dispatcher, _, _ = make_stack(settings, fake_redis, mem_store)
+    req = ExecuteRequest.model_validate(
+        make_execute_request(
+            _gate_dsl(),
+            initialVariables={"question": "q"},
+            policy={"tokenBudget": 8000, "maxSteps": 30, "deadlineMs": 100},
+        )
+    )
+    await dispatcher.submit(req)
+    await _wait_gate(mem_store, req.execution_id)
+    task = dispatcher._tasks.get(req.execution_id)
+    if task is not None:
+        await asyncio.wait_for(task, timeout=2.0)
+
+    events = await mem_store.read_all(req.execution_id)
+    state = await rebuild_state_hydrated(req.execution_id, events, mem_store)
+    assert any(n.status == "SUSPENDED" for n in state.nodes.values())
+    state.created_at = datetime.now(UTC) - timedelta(hours=1)  # 按旧口径早已超时
+    before = len(events)
+    status = await dispatcher._scheduler.run(
+        execution_id=req.execution_id,
+        dsl=WorkflowDsl.model_validate(req.version_snapshot),
+        state=state,
+        trace_id=req.trace_id,
+        policy=Policy(token_budget=8000, max_steps=30, deadline_ms=100),
+        authorized_connector_ids=frozenset(),
+        lease=SimpleNamespace(fencing_token=1),
+    )
+    assert status == "SUSPENDED"
+    assert len(await mem_store.read_all(req.execution_id)) == before

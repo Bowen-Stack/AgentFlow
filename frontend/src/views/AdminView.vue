@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import ConsoleMasthead from '@/components/design/ConsoleMasthead.vue'
+import InviteCodesPanel from '@/components/admin/InviteCodesPanel.vue'
 import { adminApi } from '@/api'
 import type {
   AdminAuditRow,
@@ -15,7 +16,7 @@ import type {
 import { describeError, type DescribedError } from '@/api/errors'
 import { formatInstant } from '@/utils/instant'
 
-const tab = ref<'usage' | 'cross' | 'audit' | 'ops'>('usage')
+const tab = ref<'usage' | 'cross' | 'audit' | 'ops' | 'invites'>('usage')
 const usage = ref<AdminUsage | null>(null)
 const period = ref(currentMonth())
 const auditItems = ref<AdminAuditRow[]>([])
@@ -187,6 +188,12 @@ function openOps(): void {
   void loadStale()
 }
 
+/** 空间管理员可管理邀请码；切到该页时清掉平台级用量请求留下的错误提示。 */
+function openInvites(): void {
+  tab.value = 'invites'
+  error.value = null
+}
+
 /** 卡了多久：给人看的时间单位，超过一天就只说「天」。 */
 function durationText(seconds: number): string {
   if (seconds < 60) return `${seconds} 秒`
@@ -245,6 +252,13 @@ onMounted(() => loadUsage())
         @click="openOps()"
       >
         看护
+      </button>
+      <button
+        class="af-btn af-btn--sm"
+        :class="{ 'af-btn--primary': tab === 'invites' }"
+        @click="openInvites()"
+      >
+        邀请码
       </button>
     </div>
 
@@ -774,6 +788,10 @@ onMounted(() => loadUsage())
           加载更多
         </button>
       </div>
+    </div>
+
+    <div v-else-if="tab === 'invites'">
+      <InviteCodesPanel />
     </div>
 
     <div v-else>

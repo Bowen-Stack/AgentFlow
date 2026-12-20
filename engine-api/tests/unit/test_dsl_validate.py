@@ -747,3 +747,178 @@ def test_join_all_does_not_require_idempotency(settings):
     """join=all 不会因为 NONE 操作被拒——没有「取消其它分支」的语义。"""
     result = validate_dsl(_first_success_dsl(capability="NONE", join="all"), settings)
     assert result.ok, [e.model_dump() for e in result.errors]
+
+
+# ---- 分支出边完整性（AF-01） ----
+
+
+def _valid_condition_dsl() -> dict:
+    return {
+        "dslVersion": "1.0",
+        "variables": {"score": {"type": "integer", "required": True}},
+        "defaults": {"timeoutMs": 5000, "maxParallelism": 2},
+        "nodes": [
+            {"key": "start", "type": "start", "config": {}},
+            {
+                "key": "gate",
+                "type": "condition",
+                "config": {
+                    "cases": [
+                        {"name": "high", "when": "vars.score >= 60"},
+                        {"name": "low", "when": "vars.score < 60"},
+                    ],
+                    "elseBranch": "default",
+                },
+            },
+            {"key": "yes", "type": "end", "config": {"resultMapping": {"r": "yes"}}},
+            {"key": "no", "type": "end", "config": {"resultMapping": {"r": "no"}}},
+        ],
+        "edges": [
+            {"from": "start", "to": "gate"},
+            {"from": "gate", "to": "yes", "branch": "high"},
+            {"from": "gate", "to": "no", "branch": "low"},
+            {"from": "gate", "to": "yes", "branch": "default"},
+        ],
+    }
+
+
+def _human_gate_min_dsl() -> dict:
+    return {
+        "dslVersion": "1.0",
+        "variables": {},
+        "defaults": {"timeoutMs": 5000, "maxParallelism": 2},
+        "nodes": [
+            {"key": "start", "type": "start", "config": {}},
+            {
+                "key": "gate",
+                "type": "human_gate",
+                "config": {
+                    "approvers": {"type": "ROLE", "role": "ADMIN"},
+                    "promptTemplate": "ok?",
+                },
+            },
+            {"key": "yes", "type": "end", "config": {"resultMapping": {"r": "yes"}}},
+            {"key": "no", "type": "end", "config": {"resultMapping": {"r": "no"}}},
+        ],
+        "edges": [
+            {"from": "start", "to": "gate"},
+            {"from": "gate", "to": "yes", "branch": "approved"},
+            {"from": "gate", "to": "no", "branch": "rejected"},
+        ],
+    }
+
+
+def test_condition_all_declared_branches_have_labeled_edges(settings):
+    result = validate_dsl(_valid_condition_dsl(), settings)
+    assert result.ok, [e.model_dump() for e in result.errors]
+
+
+def test_condition_missing_case_branch_edge_is_rejected(settings):
+    dsl = _valid_condition_dsl()
+    dsl["edges"] = [e for e in dsl["edges"] if not (e["to"] == "no" and e["branch"] == "low")]
+    result = validate_dsl(dsl, settings)
+    assert not result.ok
+    errors = [e for e in result.errors if e.code == DSL_BRANCH]
+    assert any(e.node_key == "gate" and "low" in e.message for e in errors), [
+        e.model_dump() for e in result.errors
+    ]
+
+
+def test_condition_missing_else_branch_edge_is_rejected(settings):
+    dsl = _valid_condition_dsl()
+    dsl["edges"] = [e for e in dsl["edges"] if e.get("branch") != "default"]
+    result = validate_dsl(dsl, settings)
+    assert not result.ok
+    assert any(
+        e.code == DSL_BRANCH and e.node_key == "gate" and "default" in e.message
+        for e in result.errors
+    ), [e.model_dump() for e in result.errors]
+
+
+def test_condition_unlabeled_outgoing_edge_is_rejected(settings):
+    dsl = _valid_condition_dsl()
+    for edge in dsl["edges"]:
+        if edge["from"] == "gate" and edge["to"] == "yes" and edge.get("branch") == "high":
+            del edge["branch"]
+    result = validate_dsl(dsl, settings)
+    assert not result.ok
+    assert any(
+        e.code == DSL_BRANCH and e.node_key == "gate" and "without a branch label" in e.message
+        for e in result.errors
+    ), [e.model_dump() for e in result.errors]
+
+
+def test_condition_unknown_branch_label_is_rejected(settings):
+    dsl = _valid_condition_dsl()
+    dsl["edges"].append({"from": "gate", "to": "no", "branch": "nope"})
+    result = validate_dsl(dsl, settings)
+    assert not result.ok
+    assert any(
+        e.code == DSL_BRANCH and e.node_key == "gate" and "nope" in e.message for e in result.errors
+    )
+
+
+def test_human_gate_requires_both_approved_and_rejected_edges(settings):
+    dsl = _human_gate_min_dsl()
+    dsl["edges"] = [e for e in dsl["edges"] if e.get("branch") != "rejected"]
+    result = validate_dsl(dsl, settings)
+    assert not result.ok
+    assert any(
+        e.code == DSL_BRANCH and e.node_key == "gate" and "rejected" in e.message
+        for e in result.errors
+    ), [e.model_dump() for e in result.errors]
+
+
+def test_human_gate_unlabeled_edge_is_rejected(settings):
+    dsl = _human_gate_min_dsl()
+    for edge in dsl["edges"]:
+        if edge.get("branch") == "approved":
+            del edge["branch"]
+    result = validate_dsl(dsl, settings)
+    assert not result.ok
+    assert any(
+        e.code == DSL_BRANCH and e.node_key == "gate" and "without a branch label" in e.message
+        for e in result.errors
+    )
+
+
+def test_condition_missing_branch_inside_subgraph_is_rejected(settings):
+    dsl = _loop_dsl(
+        body_nodes=[
+            {
+                "key": "cond",
+                "type": "condition",
+                "config": {
+                    "cases": [{"name": "has", "when": "vars.item"}],
+                    "elseBranch": "none",
+                },
+            },
+            {"key": "yes_end", "type": "end", "config": {"resultMapping": {"v": "yes"}}},
+            {"key": "no_end", "type": "end", "config": {"resultMapping": {"v": "no"}}},
+        ],
+        body_edges=[
+            {"from": "cond", "to": "yes_end", "branch": "has"},
+            {"from": "cond", "to": "no_end"},
+        ],
+    )
+    result = validate_dsl(dsl, settings)
+    assert not result.ok
+    assert any(
+        e.code == DSL_BRANCH and e.node_key == "cond" and "without a branch label" in e.message
+        for e in result.errors
+    )
+
+
+def test_unlabeled_edge_from_branch_node_is_never_active_at_runtime() -> None:
+    import uuid
+
+    from app.dsl.models import Edge
+    from app.engine.scheduler import _edge_active
+    from app.engine.state import ExecutionState, NodeRuntime
+
+    state = ExecutionState(execution_id=uuid.uuid4(), seed="s")
+    state.nodes["gate"] = NodeRuntime(
+        status="SUCCEEDED", output={"branch": "high"}, node_type="condition"
+    )
+    assert _edge_active(Edge(from_="gate", to="yes"), state) is False
+    assert _edge_active(Edge(from_="gate", to="yes", branch="high"), state) is True

@@ -392,9 +392,9 @@ class TriggerServiceTest {
             WorkflowTriggerMapper.Row r = invocation.getArgument(0);
             stored.set(new WorkflowTriggerMapper.Row(r.id(), r.definitionId(), r.tenantId(),
                     r.triggerType(), r.token(), r.secret(), r.cronExpr(), r.timezone(),
-                    r.variablesJson(), r.versionId(), r.enabled(), r.misfirePolicy(),
-                    r.lastFiredAt(), r.lastSlotAt(), r.lastOutcome(), r.createdBy(),
-                    r.createdAt(), r.updatedAt()));
+                    r.variablesJson(), r.versionId(), r.enabled(), r.requireSignature(),
+                    r.misfirePolicy(), r.lastFiredAt(), r.lastSlotAt(), r.lastOutcome(),
+                    r.createdBy(), r.createdAt(), r.updatedAt()));
             return 1;
         }).when(triggers).insert(any());
         when(triggers.findByIdAndTenant(anyString(), eq("t-1")))
@@ -408,6 +408,7 @@ class TriggerServiceTest {
         assertEquals(stored.get().secret(), created.secret());
         assertTrue(created.hasSecret());
         assertEquals(stored.get().token(), created.token());
+        assertTrue(created.requireSignature(), "new triggers require signatures by default");
 
         var listed = service.list(tenant, "d-1").get(0);
         assertNull(listed.secret(), "list 不得回传签名密钥明文");
@@ -426,9 +427,10 @@ class TriggerServiceTest {
             rotated.set(new WorkflowTriggerMapper.Row(old.id(), old.definitionId(),
                     old.tenantId(), old.triggerType(), invocation.getArgument(2),
                     invocation.getArgument(3), old.cronExpr(), old.timezone(),
-                    old.variablesJson(), old.versionId(), old.enabled(), old.misfirePolicy(),
-                    old.lastFiredAt(), old.lastSlotAt(), old.lastOutcome(), old.createdBy(),
-                    old.createdAt(), old.updatedAt()));
+                    old.variablesJson(), old.versionId(), old.enabled(),
+                    old.requireSignature(), old.misfirePolicy(), old.lastFiredAt(),
+                    old.lastSlotAt(), old.lastOutcome(), old.createdBy(), old.createdAt(),
+                    old.updatedAt()));
             return 1;
         }).when(triggers).rotate(eq(created.id()), eq("t-1"), anyString(), anyString());
         when(triggers.findByIdAndTenant(created.id(), "t-1"))
@@ -503,6 +505,17 @@ class TriggerServiceTest {
     }
 
     @Test
+    void webhookRateLimitFailsOpenWhenRedisIsDown() {
+        var row = stubWebhook("tr-w", "top-secret");
+        when(ops.increment(anyString())).thenThrow(new IllegalStateException("redis down"));
+
+        var result = service.fireWebhook("tok-tr-w", "{}", null, null, null, null);
+
+        assertEquals("e-1", result.executionId());
+        assertEquals("top-secret", row.secret());
+    }
+
+    @Test
     void nonceStoreFailureFailsClosedForSignedRequests() throws Exception {
         var row = stubWebhook("tr-w", "top-secret");
         when(ops.setIfAbsent(anyString(), anyString(), any(Duration.class)))
@@ -518,6 +531,78 @@ class TriggerServiceTest {
         assertEquals(ErrorCode.WF_STATE_001, error.errorCode());
         verify(executions, never()).triggerFromExternal(anyString(), anyString(), anyString(),
                 isNull(), anyString(), any(), anyString());
+    }
+
+    @Test
+    void explicitOptOutOfRequireSignatureIsHonored() {
+        when(definitions.findByIdAndTenant("d-1", "t-1")).thenReturn(definition());
+        var stored = new AtomicReference<WorkflowTriggerMapper.Row>();
+        Mockito.doAnswer(invocation -> {
+            WorkflowTriggerMapper.Row r = invocation.getArgument(0);
+            stored.set(r);
+            return 1;
+        }).when(triggers).insert(any());
+        when(triggers.findByIdAndTenant(anyString(), eq("t-1")))
+                .thenAnswer(invocation -> stored.get());
+
+        var created = service.create(new TenantInfo("t-1", "u-1", "EDITOR"), "d-1",
+                "WEBHOOK", null, null, null, false);
+
+        assertFalse(created.requireSignature());
+        assertFalse(stored.get().requireSignature());
+    }
+
+    @Test
+    void viewerListMasksWebhookTokenWhileEditorSeesFullToken() {
+        var row = new WorkflowTriggerMapper.Row("tr-list", "d-1", "t-1", "WEBHOOK",
+                "abcdefghijklmnopqrstuvwxyz123456", "sec", null, "Asia/Shanghai", null,
+                null, true, true, "CATCH_UP_LATEST", null, null, null, "u-1", null, null);
+        when(definitions.findByIdAndTenant("d-1", "t-1")).thenReturn(definition());
+        when(triggers.listByDefinition("d-1", "t-1")).thenReturn(List.of(row));
+
+        var viewerView = service.list(new TenantInfo("t-1", "u-view", "VIEWER"), "d-1").get(0);
+        var editorView = service.list(new TenantInfo("t-1", "u-edit", "EDITOR"), "d-1").get(0);
+
+        assertEquals("abcdefghijklmnopqrstuvwxyz123456", editorView.token());
+        assertNotEquals("abcdefghijklmnopqrstuvwxyz123456", viewerView.token());
+        assertTrue(viewerView.token().startsWith("abcd"));
+        assertTrue(viewerView.token().endsWith("3456"));
+        assertTrue(viewerView.token().contains("****"));
+        assertTrue(viewerView.requireSignature());
+    }
+
+    @Test
+    void webhookIdempotencyKeyIsScopedByTrigger() {
+        stubWebhook("tr-w", "top-secret");
+        service.fireWebhook("tok-tr-w", "{}", null, null, null, "shared-key");
+        service.fireWebhook("tok-tr-w", "{}", null, null, null, "shared-key");
+
+        verify(executions, Mockito.times(2)).triggerFromExternal(eq("t-1"),
+                eq("system:webhook"), eq("d-1"), isNull(),
+                eq("hook-tr-w-shared-key"), any(), eq("hook-tr-w"));
+    }
+
+    @Test
+    void unsignedRequestToSignatureRequiredTriggerIsRejectedExplicitly() {
+        var row = new WorkflowTriggerMapper.Row("tr-sig", "d-1", "t-1", "WEBHOOK",
+                "tok-tr-sig", "top-secret", null, "Asia/Shanghai", null, null, true, true,
+                "CATCH_UP_LATEST", null, null, null, "u-1", null, null);
+        when(triggers.findByToken("tok-tr-sig")).thenReturn(row);
+
+        var error = assertThrows(BusinessException.class, () -> service.fireWebhook(
+                "tok-tr-sig", "{}", null, null, null, null));
+
+        assertEquals(ErrorCode.WF_FORBIDDEN_001, error.errorCode());
+        assertTrue(error.getMessage().contains("X-AF-Signature is required"));
+        verify(executions, never()).triggerFromExternal(anyString(), anyString(), anyString(),
+                isNull(), anyString(), any(), anyString());
+    }
+
+    @Test
+    void viewerCannotPreviewCron() {
+        var error = assertThrows(BusinessException.class, () -> service.previewCron(
+                new TenantInfo("t-1", "u-view", "VIEWER"), "d-1", "0 9 * * *", null, 3));
+        assertEquals(ErrorCode.WF_FORBIDDEN_001, error.errorCode());
     }
 
     private WorkflowTriggerMapper.Row stubWebhook(String id, String secret) {

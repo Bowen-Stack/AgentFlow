@@ -20,7 +20,7 @@ x-java-env: &java-env
   AF_MQ_ENABLED: "true"
   AF_JWT_SECRET: ${AF_JWT_SECRET:-dev-only-secret-key-0123456789abcdef}
   AF_INTERNAL_TOKEN: ${AF_INTERNAL_TOKEN:-dev-internal-token}
-  AF_COOKIE_SECURE: "false"
+  AF_COOKIE_SECURE: ${AF_COOKIE_SECURE:-false}
 
 # 凭据/配置透传：值来自进程环境（start-dev.sh 导出），替换结果为字面量。
 # 刻意不用 env_file：compose 会对 env_file 内容做二次插值，含 $ 的凭据会被吞段。
@@ -61,12 +61,18 @@ x-engine-secrets: &engine-secrets
   AF_PRODUCTION: ${AF_PRODUCTION:-}
 
 services:
+  # 全容器模式：broker 以 compose 服务名登记到 namesrv，workflow-service / engine-api
+  # 等容器都能直接解析；不覆盖 infra.yml 时保持 127.0.0.1（宿主机 dev 模式）。
+  rocketmq-broker:
+    environment:
+      AF_MQ_BROKER_IP1: rocketmq-broker
+
   mq-init:
     image: apache/rocketmq:5.3.1@sha256:d2b231c1b9204129e4f4dd65ec1521c81b8d6826e5f1fe8daa521dab0db5bf16
     container_name: agentflow-mq-init
-    # 共享 broker 网络栈：broker 向 namesrv 广播的 brokerIP1 是 127.0.0.1:10911
-    # （宿主机端口映射依赖它）。独立容器里 127.0.0.1 指向自己，mqadmin 连不上 broker
-    # → updateTopic 必然失败。共享网络后 localhost 即 broker。
+    # 共享 broker 网络栈：mq-init 与 broker 同网络命名空间。容器模式下 brokerIP1
+    # 被覆盖为服务名 rocketmq-broker，共享网络内同样可解析；独立容器里的 127.0.0.1
+    # 指向自己，mqadmin 连不上 broker，因此仍共享网络栈兜底。
     network_mode: "service:rocketmq-broker"
     environment:
       HOME: /tmp
@@ -101,8 +107,7 @@ services:
       AF_GATEWAY_BASE_URL: http://agent-gateway:8080
       AF_MQ_ENABLED: "true"
       AF_MQ_NAMESRV: rocketmq-namesrv:9876
-      # namesrv 广播的 brokerIP1=127.0.0.1 在引擎容器里指向自己；用 compose 网络服务名
-      # 覆盖 host（端口 10911 不变），走容器内网直连 broker，不暴露端口到局域网。
+      # 保留客户端侧重写作为兜底；broker 在 app.yml 覆盖层也以服务名登记。
       AF_MQ_BROKER_HOST: rocketmq-broker
       AF_INTERNAL_TOKEN: ${AF_INTERNAL_TOKEN:-dev-internal-token}
       AF_ENGINE_INTERNAL_TOKEN: ${AF_ENGINE_INTERNAL_TOKEN:-dev-internal-token}

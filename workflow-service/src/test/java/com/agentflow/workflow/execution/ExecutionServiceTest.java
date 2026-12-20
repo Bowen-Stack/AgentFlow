@@ -31,6 +31,7 @@ class ExecutionServiceTest {
     private EngineGatewayClient engine;
     private AuditPublisher audit;
     private UsageService usage;
+    private BudgetLedgerMapper budgets;
     private ExecutionSlotClaimer slotClaimer;
     private ExecutionService service;
 
@@ -49,8 +50,9 @@ class ExecutionServiceTest {
         // 用真实的 claimer 接同一组 mock mapper：既保留 insert/countActive 的断言，
         // 又实际覆盖短事务领取逻辑（lock → 重查幂等 → count → insert）。
         slotClaimer = new ExecutionSlotClaimer(definitions, executions);
+        budgets = Mockito.mock(BudgetLedgerMapper.class);
         service = new ExecutionService(executions, definitions, versions, engine, audit, canary,
-                usage, Mockito.mock(BudgetLedgerMapper.class), slotClaimer, 50_000, 50, 120_000,
+                usage, budgets, slotClaimer, 50_000, 50, 120_000,
                 "mock.search,mock.echo,mock.flaky");
     }
 
@@ -77,7 +79,7 @@ class ExecutionServiceTest {
     @Test
     void idempotentReplayReturnsExistingWithoutDispatch() {
         givenDefinitionAndVersion(); // 定义存在是前置校验
-        when(executions.findByIdempotency("space-1", "idem-12345678"))
+        when(executions.findByIdempotency("space-1", "d1", "idem-12345678"))
                 .thenReturn(new WorkflowExecutionMapper.ExecutionRow(
                         7L, "exec-existing", "d1", "v1", "space-1", "user-1", "RUNNING",
                         "idem-12345678", "t", 8000, 30, null, 0, 0, null, null, null, null));
@@ -238,7 +240,7 @@ class ExecutionServiceTest {
                 7L, "exec-other", "d1", "v1", "space-1", "user-1", "PENDING",
                 "idem-12345678", "t", 8000, 30, null, 0, 0, null, null, null, null);
         // 门口那次为 null（放行），claimer 锁内重查命中已存在的行。
-        when(executions.findByIdempotency("space-1", "idem-12345678"))
+        when(executions.findByIdempotency("space-1", "d1", "idem-12345678"))
                 .thenReturn(null, existing);
 
         var result = service.trigger(editor, "d1", null, "idem-12345678",
@@ -273,7 +275,7 @@ class ExecutionServiceTest {
                         1L, "d1", "space-1", "wf", null, "PUBLISHED", "v1", 1, "{}", null,
                         "user-1", null, null));
         when(executions.countActive("d1")).thenReturn(1);
-        when(executions.findByIdempotency("space-1", "idem-12345678"))
+        when(executions.findByIdempotency("space-1", "d1", "idem-12345678"))
                 .thenReturn(new WorkflowExecutionMapper.ExecutionRow(
                         7L, "exec-existing", "d1", "v1", "space-1", "user-1", "RUNNING",
                         "idem-12345678", "t", 8000, 30, null, 0, 0, null, null, null, null));
@@ -284,6 +286,119 @@ class ExecutionServiceTest {
 
         assertTrue(result.idempotentReplay());
         assertEquals("exec-existing", result.executionId());
+    }
+
+    @Test
+    void sameKeyWithDifferentVariablesIs409Conflict() {
+        givenDefinitionAndVersion();
+        service.trigger(editor, "d1", null, "idem-12345678",
+                Map.of("question", "first"), null, "trace-1");
+        var inserted = ArgumentCaptor.forClass(WorkflowExecutionMapper.ExecutionRow.class);
+        verify(executions).insert(inserted.capture());
+        var existing = inserted.getValue();
+        assertTrue(existing.requestDigest() != null && existing.requestDigest().length() == 64);
+        Mockito.reset(executions);
+        Mockito.clearInvocations(engine);
+        givenDefinitionAndVersion();
+        when(executions.findByIdempotency("space-1", "d1", "idem-12345678"))
+                .thenReturn(existing);
+
+        var error = assertThrows(BusinessException.class, () -> service.trigger(
+                editor, "d1", null, "idem-12345678", Map.of("question", "second"), null,
+                "trace-1"));
+
+        assertEquals(ErrorCode.WF_IDEMPOTENCY_CONFLICT_001, error.errorCode());
+        assertEquals(409, error.errorCode().status().value());
+        verify(engine, never()).submitExecution(any());
+        verify(executions, never()).insert(any());
+    }
+
+    @Test
+    void sameKeyWithSameVariablesReplaysEvenAcrossKeyOrder() {
+        givenDefinitionAndVersion();
+        service.trigger(editor, "d1", null, "idem-12345678",
+                Map.of("a", 1, "b", "x"), null, "trace-1");
+        var inserted = ArgumentCaptor.forClass(WorkflowExecutionMapper.ExecutionRow.class);
+        verify(executions).insert(inserted.capture());
+        var existing = inserted.getValue();
+        Mockito.reset(executions);
+        Mockito.clearInvocations(engine);
+        givenDefinitionAndVersion();
+        when(executions.findByIdempotency("space-1", "d1", "idem-12345678"))
+                .thenReturn(existing);
+        var variables = new java.util.LinkedHashMap<String, Object>();
+        variables.put("b", "x");
+        variables.put("a", 1);
+
+        var result = service.trigger(editor, "d1", null, "idem-12345678", variables, null,
+                "trace-1");
+
+        assertTrue(result.idempotentReplay());
+        verify(engine, never()).submitExecution(any());
+    }
+
+    @Test
+    void sameKeyOnAnotherWorkflowIsScopedToThatWorkflow() {
+        givenDefinitionAndVersion();
+        when(definitions.findByIdAndTenant("d2", "space-1"))
+                .thenReturn(new WorkflowDefinitionMapper.DefinitionRow(
+                        2L, "d2", "space-1", "wf2", null, "PUBLISHED", "v2", 0, "{}", null,
+                        "user-1", null, null));
+        when(versions.findById("v2")).thenReturn(new WorkflowVersionMapper.VersionRow(
+                "v2", "d2", 1, "{\"dslVersion\":\"1.0\"}", "c", null, null, "user-1", null));
+        when(executions.findByIdempotency("space-1", "d2", "idem-12345678")).thenReturn(null);
+
+        var result = service.trigger(editor, "d2", null, "idem-12345678",
+                Map.of("question", "q"), null, "trace-1");
+
+        assertEquals("PENDING", result.status());
+        verify(executions, Mockito.atLeastOnce())
+                .findByIdempotency("space-1", "d2", "idem-12345678");
+        verify(executions).insert(any());
+        verify(engine).submitExecution(any());
+    }
+
+    private ExecutionService serviceWithPreviewLimit(int maxPerMinute) {
+        return new ExecutionService(executions, definitions, versions, engine, audit,
+                Mockito.mock(CanaryService.class), usage, budgets, slotClaimer, 50_000, 50,
+                120_000, "mock.search,mock.echo,mock.flaky",
+                new PreviewRateLimiter(maxPerMinute));
+    }
+
+    @Test
+    void previewRejectedWhenMonthlyBudgetExhausted() {
+        givenDefinitionAndVersion();
+        when(budgets.find(eq("space-1"), anyString())).thenReturn(
+                java.util.Optional.of(new BudgetLedgerMapper.BudgetLedgerRow(
+                        "space-1", "2026-12", 10, 0, 10, 50_000)));
+
+        var error = assertThrows(BusinessException.class, () -> service.preview(
+                editor, "d1", "draft", Map.of("nodes", java.util.List.of()), Map.of()));
+
+        assertEquals(ErrorCode.WF_BUDGET_001, error.errorCode());
+        verify(engine, never()).previewNode(any());
+        var captor = ArgumentCaptor.forClass(AuditMessage.class);
+        verify(audit).publish(captor.capture());
+        assertEquals("EXECUTION_REJECTED", captor.getValue().eventType());
+        assertEquals("BUDGET_EXCEEDED", captor.getValue().payloadRedacted().get("reason"));
+        assertEquals("PREVIEW", captor.getValue().payloadRedacted().get("action"));
+    }
+
+    @Test
+    void previewIsRateLimitedPerUserPerMinute() {
+        givenDefinitionAndVersion();
+        when(engine.previewNode(any())).thenReturn(Map.of("status", "SUCCEEDED"));
+        ExecutionService limited = serviceWithPreviewLimit(2);
+        Map<String, Object> dsl = Map.of("nodes", java.util.List.of());
+
+        limited.preview(editor, "d1", "draft", dsl, Map.of());
+        limited.preview(editor, "d1", "draft", dsl, Map.of());
+        var error = assertThrows(BusinessException.class,
+                () -> limited.preview(editor, "d1", "draft", dsl, Map.of()));
+
+        assertEquals(ErrorCode.AGT_RATE_LIMIT_001, error.errorCode());
+        assertEquals(429, error.errorCode().status().value());
+        verify(engine, Mockito.times(2)).previewNode(any());
     }
 
     @Test

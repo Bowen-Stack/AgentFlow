@@ -82,6 +82,10 @@ class DeadlineExceededError(EngineError):
         super().__init__("EXEC-DEADLINE_EXCEEDED", message)
 
 
+class LeaseLostError(Exception):
+    """租约丢失：必须静默停止，禁止再写任何事件。"""
+
+
 class StateTransitionError(EngineError):
     def __init__(self, message: str) -> None:
         super().__init__("WF-STATE-001", message)
