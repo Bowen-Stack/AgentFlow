@@ -20,6 +20,7 @@ const displayName = ref('')
 const inviteCode = ref('')
 const errorMain = ref('')
 const errorDebug = ref('')
+const infoNotice = ref('')
 const busy = ref(false)
 const inviteRegistrationEnabled = ref(false)
 const demoAccounts = ref<DemoAccount[]>([])
@@ -31,6 +32,15 @@ const modules = [
 ] as const
 
 onMounted(async () => {
+  try {
+    const msg = window.sessionStorage.getItem('af.account.deleted')
+    if (msg) {
+      infoNotice.value = msg
+      window.sessionStorage.removeItem('af.account.deleted')
+    }
+  } catch {
+    // 无存储环境忽略
+  }
   const [cfg, boot] = await Promise.allSettled([authApi.config(), authApi.bootstrap()])
   if (cfg.status === 'fulfilled') {
     inviteRegistrationEnabled.value = cfg.value.inviteRegistrationEnabled
@@ -228,6 +238,15 @@ async function submit(): Promise<void> {
               placeholder="再输入一次密码"
             >
           </template>
+
+          <div
+            v-if="infoNotice"
+            class="af-panel"
+            style="margin-bottom: 10px; padding: 8px 10px; border-color: var(--af-accent-border)"
+            role="status"
+          >
+            <span class="af-accent">{{ infoNotice }}</span>
+          </div>
 
           <div
             v-if="errorMain"
