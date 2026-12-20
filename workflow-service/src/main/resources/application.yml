@@ -98,6 +98,8 @@ agentflow:
   sse:
     # 每用户最多同时持有的实时连接数（AF-13）
     max-connections-per-user: ${AF_SSE_MAX_CONNECTIONS_PER_USER:5}
+    # 心跳间隔：断开检测依赖下一次写失败，保持默认 1s 以便 1-2s 内释放连接名额
+    heartbeat-interval-ms: ${AF_SSE_HEARTBEAT_INTERVAL_MS:1000}
   knowledge:
     cleanup-interval-ms: ${AF_KNOWLEDGE_CLEANUP_INTERVAL_MS:5000}
     cleanup-batch: ${AF_KNOWLEDGE_CLEANUP_BATCH:20}
