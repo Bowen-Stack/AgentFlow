@@ -46,7 +46,7 @@
         "start": "SUCCEEDED"
       },
       "result": {
-        "answer": "[fake-llm:eval-model #c79cafa8] 确定性测试输出。输入摘要：续跑校验:prepared",
+        "answer": "[fake-llm:eval-model #7acda6eb] 确定性测试输出。输入摘要：续跑校验:<untrusted source=\"var:prepped\"> prepared </untrusted>",
         "prepped": "prepared"
       },
       "resumed": true,
@@ -55,7 +55,7 @@
       "skipped": [],
       "status": "SUCCEEDED",
       "stepsUsed": 5,
-      "tokenUsed": 33
+      "tokenUsed": 55
     },
     "condition-high": {
       "attempts": {
@@ -183,7 +183,7 @@
         "start": "SUCCEEDED"
       },
       "result": {
-        "answer": "[fake-llm:eval-model #1b2b2472] 确定性测试输出。输入摘要：请回答:AgentFlow 如何保证恰好一次?(prepared)",
+        "answer": "[fake-llm:eval-model #5bafa576] 确定性测试输出。输入摘要：请回答:<untrusted source=\"var:question\"> AgentFlow 如何保证恰好一次? </untrusted>(<untrusted source=\"var:prepped\"> prepared </untrusted>)",
         "prepped": "prepared",
         "query": "AgentFlow 如何保证恰好一次？"
       },
@@ -191,7 +191,7 @@
       "skipped": [],
       "status": "SUCCEEDED",
       "stepsUsed": 5,
-      "tokenUsed": 53
+      "tokenUsed": 99
     },
     "mcp-prompt-get": {
       "attempts": {

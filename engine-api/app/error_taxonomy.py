@@ -27,7 +27,6 @@ TRANSIENT_CODES: frozenset[str] = frozenset(
         "LLM-TIMEOUT-001",
         "LLM-RATE_LIMIT-001",
         "LLM-UPSTREAM-001",
-        "LLM-SCHEMA-001",
         "LLM-TRANSIENT",
         # 向量化 / 检索 / 重排
         "EMBED-TIMEOUT-001",
@@ -69,6 +68,7 @@ PERMANENT_CODES: frozenset[str] = frozenset(
         # 请求/响应非法
         "LLM-REQUEST-001",
         "LLM-RESPONSE-001",
+        "LLM-SCHEMA-001",
         "EMBED-REQUEST-001",
         "EMBED-RESPONSE-001",
         "EMBED-AUTH-001",
@@ -87,6 +87,7 @@ PERMANENT_CODES: frozenset[str] = frozenset(
         "LOOP-ITEMS-001",
         "PARALLEL-ALL-FAILED",
         "PARALLEL-BRANCH-FAILED",
+        "AGENT-TOOL_LIMIT-001",
         "SUBGRAPH-DEPTH-001",
         "SUBGRAPH-GATE-001",
         "SUBGRAPH-RUNTIME-001",

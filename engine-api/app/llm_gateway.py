@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import inspect
 import json
@@ -17,7 +18,10 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from redis.exceptions import WatchError
+
 from .commands.base import CommandResult
+from .governance.redact import safe_exception_summary
 
 logger = logging.getLogger(__name__)
 
@@ -110,24 +114,36 @@ class SemanticCache:
         self._max_entries = max(1, max_entries)
         self._prefix = prefix
         self._embed_timeout_s = embed_timeout_s
+        # 同进程内串行化读-改-写；跨进程冲突由下面的 WATCH/MULTI 兜底。
+        self._lock = asyncio.Lock()
 
     def _key(self, namespace: str) -> str:
         return self._prefix + hashlib.sha256(namespace.encode("utf-8")).hexdigest()[:32]
 
-    async def _embed(self, text: str) -> list[float] | None:
+    async def _embed(self, text: str, trace_id: str = "") -> list[float] | None:
         if self._embedder is None:
             return None
         try:
-            vectors = await self._embedder.embed([text], self._embed_timeout_s)
-        except Exception:  # 缓存增强失败不影响真实调用
-            logger.warning("semantic cache embed failed", exc_info=True)
+            embed = self._embedder.embed
+            try:
+                accepts_trace = "trace_id" in inspect.signature(embed).parameters
+            except (TypeError, ValueError):
+                accepts_trace = False
+            if trace_id and accepts_trace:
+                vectors = await embed([text], self._embed_timeout_s, trace_id=trace_id)
+            else:
+                vectors = await embed([text], self._embed_timeout_s)
+        except Exception as exc:  # 缓存增强失败不影响真实调用
+            logger.warning("semantic cache embed failed error=%s", safe_exception_summary(exc))
             return None
         if not vectors or not isinstance(vectors[0], list):
             return None
         return [float(x) for x in vectors[0]]
 
-    async def lookup(self, namespace: str, query: str) -> dict[str, Any] | None:
-        vector = await self._embed(query)
+    async def lookup(
+        self, namespace: str, query: str, *, trace_id: str = ""
+    ) -> dict[str, Any] | None:
+        vector = await self._embed(query, trace_id)
         if vector is None:
             return None
         try:
@@ -135,8 +151,8 @@ class SemanticCache:
             if not raw:
                 return None
             entries = json.loads(raw)
-        except Exception:
-            logger.warning("semantic cache read failed", exc_info=True)
+        except Exception as exc:
+            logger.warning("semantic cache read failed error=%s", safe_exception_summary(exc))
             return None
         if not isinstance(entries, list):
             return None
@@ -154,22 +170,51 @@ class SemanticCache:
             return {**best["r"], "similarity": round(best_score, 4)}
         return None
 
-    async def store(self, namespace: str, query: str, response: dict[str, Any], model: str) -> None:
-        vector = await self._embed(query)
+    async def store(
+        self,
+        namespace: str,
+        query: str,
+        response: dict[str, Any],
+        model: str,
+        *,
+        trace_id: str = "",
+    ) -> None:
+        vector = await self._embed(query, trace_id)
         if vector is None:
             return
         key = self._key(namespace)
-        try:
-            raw = await self._redis.get(key)
-            entries = json.loads(raw) if raw else []
-            if not isinstance(entries, list):
-                entries = []
-            entries.append({"v": vector, "r": response, "m": model})
-            if len(entries) > self._max_entries:
-                entries = entries[-self._max_entries :]
-            await self._redis.set(key, json.dumps(entries, ensure_ascii=False), ex=self._ttl_s)
-        except Exception:
-            logger.warning("semantic cache write failed", exc_info=True)
+        async with self._lock:
+            try:
+                async with self._redis.pipeline() as pipe:
+                    for _ in range(8):
+                        try:
+                            await pipe.watch(key)
+                            raw = await pipe.get(key)
+                            entries = json.loads(raw) if raw else []
+                            if not isinstance(entries, list):
+                                entries = []
+                            entries.append({"v": vector, "r": response, "m": model})
+                            if len(entries) > self._max_entries:
+                                entries = entries[-self._max_entries :]
+                            pipe.multi()
+                            pipe.set(
+                                key,
+                                json.dumps(entries, ensure_ascii=False),
+                                ex=self._ttl_s,
+                            )
+                            await pipe.execute()
+                            break
+                        except WatchError:
+                            continue
+                    else:
+                        # 乐观冲突重试耗尽：在进程内锁保护下做一次无条件写入，
+                        # 避免并发写整批丢失；跨进程极端冲突下最坏只丢一次合并。
+                        await self._redis.set(
+                            key, json.dumps(entries, ensure_ascii=False), ex=self._ttl_s
+                        )
+                        logger.warning("semantic cache store degraded after watch contention")
+            except Exception as exc:
+                logger.warning("semantic cache write failed error=%s", safe_exception_summary(exc))
 
 
 def cosine(a: list[float], b: Any) -> float | None:
@@ -267,12 +312,17 @@ class ResilientLlmProvider:
         on_delta: Callable[[str], Awaitable[None]] | None = None,
         **extra: Any,
     ) -> CommandResult:
-        cache_allowed = self._cache is not None and output_mode == "text"
+        # 流式响应（显式 stream=True，或底层 provider 默认流式）逐 token 产出，
+        # 不读也不写语义缓存：半截/流式结果不能固化进缓存。
+        effective_stream = (
+            stream if stream is not None else bool(getattr(self._provider, "_stream", False))
+        )
+        cache_allowed = self._cache is not None and output_mode == "text" and not effective_stream
         namespace = self._namespace(
             output_mode, system, temperature, model=model, space_id=space_id
         )
         if cache_allowed:
-            cached = await self._cache.lookup(namespace, prompt)
+            cached = await self._cache.lookup(namespace, prompt, trace_id=trace_id)
             if cached is not None:
                 return CommandResult(
                     ok=True,
@@ -306,7 +356,7 @@ class ResilientLlmProvider:
         if on_delta is not None:
             base_kwargs["on_delta"] = on_delta
         # 流式逐 token 展示结果不完整，写入缓存会固化半截文本，因此仅非流式缓存。
-        cacheable_result = cache_allowed and stream is not True
+        cacheable_result = cache_allowed
 
         last: CommandResult | None = None
         breaker = self._router.breaker
@@ -337,6 +387,7 @@ class ResilientLlmProvider:
                             "model": result.extra.get("model") or candidate,
                         },
                         candidate,
+                        trace_id=trace_id,
                     )
                 return result
             if not result.transient:
@@ -419,6 +470,7 @@ def build_llm_gateway(base_provider: Any, settings: Any, redis: Any, embedder: A
             threshold=float(getattr(settings, "semantic_cache_threshold", 0.95)),
             ttl_s=int(getattr(settings, "semantic_cache_ttl_s", 3600)),
             max_entries=int(getattr(settings, "semantic_cache_max_entries", 500)),
+            embed_timeout_s=float(getattr(settings, "embedding_timeout_ms", 10_000)) / 1000.0,
         )
     if not fallbacks and cache is None:
         return base_provider

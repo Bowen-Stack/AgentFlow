@@ -41,7 +41,8 @@ from ..events.types import EventType
 from ..expression.template import render_template
 from ..governance.pii import contains_pii, mask_text
 from ..governance.tokenmeter import estimate_tokens
-from .base import NodeContext, NodeResult, settle_budget_quietly
+from ..governance.untrusted import prompt_template_context
+from .base import NodeContext, NodeResult, reserve_budget, settle_budget_quietly
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +111,8 @@ class LlmExecutor:
 
     async def execute(self, node: LlmNode, ctx: NodeContext) -> NodeResult:
         cfg = node.config
-        tctx = ctx.template_context()
+        # 用户变量与上游节点输出拼入提示词前统一按不可信数据包裹转义。
+        tctx = prompt_template_context(ctx.template_context())
         prompt = render_template(cfg.prompt_template, tctx)
         system = render_template(cfg.system_prompt, tctx) if cfg.system_prompt else None
 
@@ -155,8 +157,12 @@ class LlmExecutor:
         grant: int | None = None
         prompt_tokens = estimate_tokens(prompt + (system or ""))
         if ctx.policy.token_budget is not None and ctx.budget is not None:
-            grant = await ctx.budget.reserve(
-                ctx.execution_id, ctx.policy.token_budget, prompt_tokens + max_tokens
+            grant = await reserve_budget(
+                ctx.budget,
+                ctx.execution_id,
+                ctx.policy.token_budget,
+                prompt_tokens + max_tokens,
+                generation=ctx.fencing_token,
             )
             if grant < 0:
                 raise BudgetExhaustedError(
@@ -165,7 +171,12 @@ class LlmExecutor:
             max_tokens = grant - prompt_tokens
             if max_tokens < 1:
                 await settle_budget_quietly(
-                    ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+                    ctx.budget,
+                    ctx.execution_id,
+                    grant,
+                    0,
+                    node_key=ctx.node_key,
+                    generation=ctx.fencing_token,
                 )
                 raise BudgetExhaustedError(
                     f"token budget {ctx.policy.token_budget} cannot cover prompt "
@@ -205,7 +216,12 @@ class LlmExecutor:
                     # 复用发生在 provider 调用之前，已预占的额度必须立即结算；
                     # 否则每次恢复都会留下一个永不清零的 inflight。
                     await settle_budget_quietly(
-                        ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+                        ctx.budget,
+                        ctx.execution_id,
+                        grant,
+                        0,
+                        node_key=ctx.node_key,
+                        generation=ctx.fencing_token,
                     )
                 await ctx.emit_side_effect(
                     EventType.SIDE_EFFECT_COMPLETED,
@@ -264,8 +280,8 @@ class LlmExecutor:
         )
 
         # 将稳定键传给 provider：经 connector-service 的 LLM 调用按此键去重，
-        # 即便引擎完成事件丢失，连接器侧也不会因重放重复计费。
-        provider_call_id = stable_key if cfg.connection_id else call_id
+        # 直连路径也用它作为 X-Call-Id；同一逻辑调用在重试/恢复时标识保持稳定。
+        provider_call_id = stable_key
 
         result: CommandResult | None = None
         # 流式只对纯文本模式有意义：JSON 模式必须一次性拿到完整结果做 schema 校验，
@@ -313,7 +329,12 @@ class LlmExecutor:
             # provider 抛异常时未走到成功/失败结果分支，已 reserve 的 grant 必须在这里
             # 回冲，否则 pending 永远 > 0，reconcile 跳过，同执行后续节点预算被虚减。
             await settle_budget_quietly(
-                ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+                ctx.budget,
+                ctx.execution_id,
+                grant,
+                0,
+                node_key=ctx.node_key,
+                generation=ctx.fencing_token,
             )
             raise
         except Exception as exc:  # provider 未分类异常按瞬时处理（网络/5xx 类）
@@ -322,7 +343,12 @@ class LlmExecutor:
             )
             await self._command_failed(ctx, call_id, "LLM-UPSTREAM-001")
             await settle_budget_quietly(
-                ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+                ctx.budget,
+                ctx.execution_id,
+                grant,
+                0,
+                node_key=ctx.node_key,
+                generation=ctx.fencing_token,
             )
             raise TransientNodeError("LLM-UPSTREAM-001", str(exc)) from exc
         except BaseException:
@@ -331,7 +357,12 @@ class LlmExecutor:
             # 每次超时都会泄漏一笔 grant、:inflight +1，导致同执行后续节点被虚减的
             # 余额提前触发预算硬停止。注意此处只回冲、不吞异常。
             await settle_budget_quietly(
-                ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+                ctx.budget,
+                ctx.execution_id,
+                grant,
+                0,
+                node_key=ctx.node_key,
+                generation=ctx.fencing_token,
             )
             raise
 
@@ -343,7 +374,12 @@ class LlmExecutor:
                 )
             await self._command_failed(ctx, call_id, error_code)
             await settle_budget_quietly(
-                ctx.budget, ctx.execution_id, grant, 0, node_key=ctx.node_key
+                ctx.budget,
+                ctx.execution_id,
+                grant,
+                0,
+                node_key=ctx.node_key,
+                generation=ctx.fencing_token,
             )
             error_cls = TransientNodeError if result.transient else PermanentNodeError
             raise error_cls(error_code, "llm command failed")
@@ -383,7 +419,12 @@ class LlmExecutor:
             },
         )
         await settle_budget_quietly(
-            ctx.budget, ctx.execution_id, grant, result.token_usage, node_key=ctx.node_key
+            ctx.budget,
+            ctx.execution_id,
+            grant,
+            result.token_usage,
+            node_key=ctx.node_key,
+            generation=ctx.fencing_token,
         )
 
         if result.data is None:

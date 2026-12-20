@@ -17,13 +17,15 @@ from typing import Protocol
 import httpx
 
 from ..errors import PermanentNodeError, TransientNodeError
+from ..governance.pii import mask_text
+from ..observability.trace import new_traceparent
 
 
 class RerankProvider(Protocol):
     model: str
 
     async def rerank(
-        self, query: str, documents: list[str], timeout_s: float
+        self, query: str, documents: list[str], timeout_s: float, trace_id: str = ""
     ) -> list[tuple[int, float]]:
         """返回 (原下标, 相关性分) 按相关性降序。provider 只给名次，调用方不得拿分当相似度。"""
         ...
@@ -54,20 +56,23 @@ class OpenAIRerankProvider:
             await self._client.aclose()
 
     async def rerank(
-        self, query: str, documents: list[str], timeout_s: float
+        self, query: str, documents: list[str], timeout_s: float, trace_id: str = ""
     ) -> list[tuple[int, float]]:
         if not documents:
             return []
         headers = {"Content-Type": "application/json"}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
+        headers["traceparent"] = new_traceparent(trace_id)
+        headers["X-Trace-Id"] = trace_id
+        # 与模型调用同级别的 L2 脱敏：query 与候选文档出站前统一脱敏。
         try:
             response = await self._client.post(
                 f"{self._base_url}/rerank",
                 json={
                     "model": self.model,
-                    "query": query,
-                    "documents": documents,
+                    "query": mask_text(query).masked,
+                    "documents": [mask_text(str(doc)).masked for doc in documents],
                     "top_n": len(documents),
                 },
                 headers=headers,

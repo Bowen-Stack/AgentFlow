@@ -11,10 +11,14 @@ from typing import Protocol
 import httpx
 
 from ..errors import PermanentNodeError, TransientNodeError
+from ..governance.pii import mask_text
+from ..observability.trace import new_traceparent
 
 
 class EmbeddingProvider(Protocol):
-    async def embed(self, texts: list[str], timeout_s: float) -> list[list[float]]: ...
+    async def embed(
+        self, texts: list[str], timeout_s: float, trace_id: str = ""
+    ) -> list[list[float]]: ...
 
 
 class OpenAIEmbeddingProvider:
@@ -48,16 +52,22 @@ class OpenAIEmbeddingProvider:
         if self._owns_client:
             await self._client.aclose()
 
-    async def embed(self, texts: list[str], timeout_s: float) -> list[list[float]]:
+    async def embed(
+        self, texts: list[str], timeout_s: float, trace_id: str = ""
+    ) -> list[list[float]]:
         if not texts:
             return []
         headers = {"Content-Type": "application/json"}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
+        headers["traceparent"] = new_traceparent(trace_id)
+        headers["X-Trace-Id"] = trace_id
+        # 与模型调用同级别的 L2 脱敏：外发向量化请求不携带原始 PII。
+        masked_texts = [mask_text(str(text)).masked for text in texts]
         try:
             response = await self._client.post(
                 f"{self._base_url}/embeddings",
-                json={"model": self.model, "input": texts},
+                json={"model": self.model, "input": masked_texts},
                 headers=headers,
                 timeout=httpx.Timeout(max(0.1, timeout_s), connect=min(3.0, max(0.1, timeout_s))),
             )
