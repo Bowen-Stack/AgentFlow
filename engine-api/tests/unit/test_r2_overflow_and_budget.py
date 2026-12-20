@@ -491,3 +491,58 @@ def test_prompt_template_context_handles_non_mapping_shapes():
     assert ctx["vars"] == "raw"
     assert ctx["nodes"]["a"].startswith('<untrusted source="node:a">')
     assert ctx["extra"] == 1
+
+
+async def test_budget_charge_adds_unreserved_usage_and_discards_stale_generation(fake_redis):
+    ledger = BudgetLedger(fake_redis)
+    eid = uuid.uuid4()
+    await ledger.charge(eid, 15, generation=2)
+    assert await ledger.used(eid) == 15
+    assert await fake_redis.get(ledger._epoch_key(eid)) == "2"
+    # 旧代次写入丢弃；0/负数不产生账本
+    await ledger.charge(eid, 99, generation=1)
+    await ledger.charge(eid, 0, generation=2)
+    assert await ledger.used(eid) == 15
+    ttl = await fake_redis.ttl(ledger._key(eid))
+    assert 0 < ttl <= 7 * 24 * 3600
+
+
+async def test_budget_charge_watch_fallback_and_failure(fake_redis):
+    ledger = BudgetLedger(fake_redis)
+    eid = uuid.uuid4()
+    ledger._r = _WatchFailRedis(fake_redis)  # type: ignore[assignment]
+    await ledger.charge(eid, 12, generation=1)
+    assert await fake_redis.get(ledger._key(eid)) == "12"
+    # 兜底路径同样校验代次
+    await fake_redis.set(ledger._epoch_key(eid), 5)
+    await ledger.charge(eid, 99, generation=1)
+    assert await fake_redis.get(ledger._key(eid)) == "12"
+
+    eid2 = uuid.uuid4()
+    ledger2 = BudgetLedger(fake_redis)
+    ledger2._r = _WatchFailRedis(fake_redis, fail_op=True)  # type: ignore[assignment]
+    with pytest.raises(RuntimeError, match="redis write failed"):
+        await ledger2.charge(eid2, 5, generation=1)
+
+
+async def test_charge_budget_quietly_counts_or_logs_failure():
+    from app.nodes.base import charge_budget_quietly
+
+    captured: list[tuple] = []
+
+    class _Budget:
+        async def charge(self, execution_id, tokens, *, generation=None):
+            captured.append((execution_id, tokens, generation))
+
+    eid = uuid.uuid4()
+    await charge_budget_quietly(_Budget(), eid, 15, generation=3)
+    assert captured == [(eid, 15, 3)]
+    await charge_budget_quietly(_Budget(), eid, 0, generation=3)  # 0 不调用
+    await charge_budget_quietly(None, eid, 15)  # 无 budget 跳过
+    await charge_budget_quietly(object(), eid, 15)  # 无 charge 方法跳过
+
+    class _BrokenBudget:
+        async def charge(self, *_args, **_kwargs):
+            raise RuntimeError("redis down")
+
+    await charge_budget_quietly(_BrokenBudget(), eid, 5, node_key="n")  # 记 ERROR 不抛出

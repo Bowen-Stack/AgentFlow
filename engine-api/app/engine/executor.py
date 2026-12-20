@@ -33,7 +33,13 @@ from ..events.log import EventLog
 from ..events.store import EventStore
 from ..events.types import EventType
 from ..governance.redact import redact_text, safe_exception_summary
-from ..nodes.base import NodeContext, NodeResult, Policy, reconcile_budget
+from ..nodes.base import (
+    NodeContext,
+    NodeResult,
+    Policy,
+    charge_budget_quietly,
+    reconcile_budget,
+)
 from ..nodes.registry import NodeExecutor
 from ..nodes.subgraph import SubgraphRunner
 from ..observability.tracing import node_span
@@ -152,7 +158,13 @@ class NodeRunner:
             )
         last_attempt = max(max_attempts, start_attempt)
 
-        async def emit(event_type: str, payload: dict[str, Any], *, node_key: str | None = None):
+        async def emit(
+            event_type: str,
+            payload: dict[str, Any],
+            *,
+            node_key: str | None = None,
+            charge_tokens: int = 0,
+        ):
             if state.lease_lost:
                 raise LeaseLostError(str(execution_id))
             ev = await self._event_log.append(
@@ -169,6 +181,16 @@ class NodeRunner:
                 et = None
             if et in _SIDE_EFFECT_EVENTS:
                 ledger.apply_payload(et, payload)
+            if charge_tokens > 0:
+                # 未预占的实际用量（如 MCP sampling）在状态已计入 tokenUsed 之后、
+                # checkpoint 对账之前补记，避免 checkpoint 用事件汇总额把补记抹掉或重复。
+                await charge_budget_quietly(
+                    budget,
+                    execution_id,
+                    charge_tokens,
+                    node_key=node.key,
+                    generation=state.fencing_token,
+                )
             if state.events_since_checkpoint >= self._checkpoint_interval:
                 await self._event_log.append(
                     execution_id,
@@ -345,6 +367,7 @@ class NodeRunner:
                             "tokenUsed": result.token_used,
                             "latencyMs": latency_ms,
                         },
+                        charge_tokens=(result.token_used if result.unreserved_tokens else 0),
                     )
                     return
 

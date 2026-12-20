@@ -161,3 +161,161 @@ async def test_retry_attempt_uses_same_stable_call_id():
     ctx2.attempt = 2
     await McpExecutor(ConnectorRegistry(lambda cid: fake)).execute(_node(), ctx2)
     assert fake.calls[0]["call_id"] == fake.calls[1]["call_id"]
+
+
+@pytest.mark.asyncio
+async def test_sampling_metadata_counts_into_node_and_command_tokens():
+    sampling = {
+        "text": "hello",
+        "contents": [],
+        "sampling": {"requests": 2, "promptTokens": 10, "completionTokens": 5},
+    }
+    fake = FakeMcp(CommandResult(ok=True, data=sampling, latency_ms=3))
+    ctx, events = _ctx()
+    result = await McpExecutor(ConnectorRegistry(lambda cid: fake)).execute(_node(), ctx)
+    assert result.token_used == 15
+    assert result.output["tokenUsage"] == {"prompt": 10, "completion": 5, "total": 15}
+    completed = next(p for e, p in events if e == EventType.COMMAND_COMPLETED)
+    assert completed["tokenUsed"] == 15
+    assert completed["samplingRequests"] == 2
+
+
+@pytest.mark.asyncio
+async def test_mcp_without_sampling_reports_zero_tokens():
+    fake = FakeMcp(CommandResult(ok=True, data={"text": "hello", "contents": []}))
+    ctx, events = _ctx()
+    result = await McpExecutor(ConnectorRegistry(lambda cid: fake)).execute(_node(), ctx)
+    assert result.token_used == 0
+    assert "tokenUsage" not in result.output
+    completed = next(p for e, p in events if e == EventType.COMMAND_COMPLETED)
+    assert completed["tokenUsed"] == 0
+    assert "samplingRequests" not in completed
+
+
+@pytest.mark.asyncio
+async def test_mcp_reused_result_preserves_sampling_token_usage():
+    from app.commands.base import (
+        idempotency_key,
+        make_fingerprint,
+        make_operation_id,
+    )
+    from app.commands.idempotency import IdempotencyLedger
+    from app.events.types import Event
+
+    ctx, _ = _ctx()
+    sdata = {
+        "text": "cached",
+        "contents": [],
+        "sampling": {"requests": 1, "promptTokens": 7, "completionTokens": 3},
+    }
+    params = {"uri": "test://doc"}
+    fp = make_fingerprint("test.mcp", "mcp:resources/read:test://doc", params)
+    op = make_operation_id(ctx.execution_id, "fetch")
+    key = idempotency_key(ctx.execution_id, "fetch", fp)
+    ledger = IdempotencyLedger()
+    ledger.apply_payload(
+        EventType.SIDE_EFFECT_INTENDED,
+        {
+            "operationId": op,
+            "fingerprint": fp,
+            "idempotencyKey": key,
+            "attempt": 1,
+        },
+    )
+    ledger.apply(
+        Event(
+            seq=1,
+            execution_id=ctx.execution_id,
+            event_type=EventType.SIDE_EFFECT_COMPLETED,
+            node_key="fetch",
+            payload={
+                "operationId": op,
+                "fingerprint": fp,
+                "idempotencyKey": key,
+                "status": "COMPLETED",
+                "result": sdata,
+            },
+            aggregate_version=1,
+            created_at=__import__("datetime").datetime.now(__import__("datetime").UTC),
+        )
+    )
+    ctx.idempotency_ledger = ledger
+    ctx.attempt = 2
+    fake = FakeMcp()
+    result = await McpExecutor(ConnectorRegistry(lambda cid: fake)).execute(_node(), ctx)
+    assert result.output["replayed"] is True
+    assert result.token_used == 10
+    assert result.output["tokenUsage"]["total"] == 10
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
+async def test_mcp_sampling_tokens_flow_into_execution_and_budget(settings, fake_redis):
+    from app.engine.requests import ExecuteRequest
+    from app.events.types import EventType
+    from tests.unit.conftest import (
+        InMemoryEventStore,
+        make_execute_request,
+        make_stack,
+    )
+    from tests.unit.test_scheduler import wait_terminal
+
+    class _SamplingMcp(FakeMcp):
+        async def invoke(self, **kwargs):
+            self.calls.append(kwargs)
+            return CommandResult(
+                ok=True,
+                data={
+                    "text": "hello",
+                    "contents": [],
+                    "sampling": {"requests": 2, "promptTokens": 10, "completionTokens": 5},
+                },
+                latency_ms=3,
+            )
+
+    dsl = {
+        "dslVersion": "1.0",
+        "variables": {},
+        "defaults": {"timeoutMs": 5000, "maxParallelism": 2},
+        "nodes": [
+            {"key": "start", "type": "start", "config": {}},
+            {
+                "key": "fetch",
+                "type": "mcp",
+                "config": {
+                    "connectorId": "test.mcp",
+                    "capability": "resource",
+                    "uri": "test://doc",
+                },
+            },
+            {
+                "key": "end",
+                "type": "end",
+                "config": {"resultMapping": {"text": "{{ nodes.fetch.output.result.text }}"}},
+            },
+        ],
+        "edges": [{"from": "start", "to": "fetch"}, {"from": "fetch", "to": "end"}],
+    }
+    store = InMemoryEventStore()
+    dispatcher, _, budget = make_stack(settings, fake_redis, store)
+    dispatcher._scheduler._runner._executors["mcp"] = McpExecutor(
+        ConnectorRegistry(lambda cid: _SamplingMcp())
+    )
+    req = ExecuteRequest.model_validate(
+        make_execute_request(
+            dsl,
+            initialVariables={},
+            authorizedConnectorIds=["test.mcp"],
+            policy={"tokenBudget": 8000, "maxSteps": 30, "deadlineMs": 60000},
+        )
+    )
+    await dispatcher.submit(req)
+    assert await wait_terminal(store, req.execution_id) == "SUCCEEDED"
+    events = await store.read_all(req.execution_id)
+    node_done = next(
+        e for e in events if e.event_type == EventType.NODE_COMPLETED and e.node_key == "fetch"
+    )
+    assert node_done.payload["tokenUsed"] == 15
+    terminal = next(e for e in events if e.event_type == EventType.EXECUTION_COMPLETED)
+    assert terminal.payload["tokenUsed"] == 15
+    assert await budget.used(req.execution_id) == 15

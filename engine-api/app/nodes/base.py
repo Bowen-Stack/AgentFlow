@@ -65,6 +65,40 @@ async def reconcile_budget(
     return await budget.reconcile(execution_id, used, **kwargs)
 
 
+async def charge_budget_quietly(
+    budget: Any,
+    execution_id: uuid.UUID,
+    tokens: int,
+    *,
+    node_key: str = "",
+    generation: int | None = None,
+) -> None:
+    """把已在外部发生、未预先预占的用量（如 MCP sampling）记入执行预算账本。
+
+    预算实现没有 charge 方法时跳过（兼容测试替身）；失败记 ERROR，不阻断已成功的节点，
+    事件流里的 tokenUsed 会在后续 checkpoint / 接管对账时收敛。
+    """
+    if budget is None or tokens <= 0:
+        return
+    charge = getattr(budget, "charge", None)
+    if not callable(charge):
+        return
+    try:
+        if generation is not None and _accepts_kwarg(charge, "generation"):
+            await charge(execution_id, tokens, generation=generation)
+        else:
+            await charge(execution_id, tokens)
+    except Exception as exc:
+        logger.error(
+            "budget charge failed execution=%s node=%s tokens=%s error=%s: %s",
+            execution_id,
+            node_key,
+            tokens,
+            type(exc).__name__,
+            exc,
+        )
+
+
 async def settle_budget_quietly(
     budget: Any,
     execution_id: uuid.UUID,
@@ -111,6 +145,9 @@ class NodeResult:
     output: dict[str, Any]
     input_snapshot: dict[str, Any] | None = None
     token_used: int = 0
+    # True 表示 token_used 来自外部已发生但引擎未预先预占的用量（如 MCP sampling）：
+    # NodeRunner 会在 NodeCompleted 落库、状态计入后再补记到执行预算账本。
+    unreserved_tokens: bool = False
 
 
 @dataclass

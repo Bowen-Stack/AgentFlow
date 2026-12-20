@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from ..commands.base import (
     CommandKind,
     IdempotencyCapability,
@@ -25,6 +27,39 @@ from ..events.types import EventType
 from ..expression.template import render_mapping
 from .base import NodeContext, NodeResult
 from .tool import ConnectorRegistry
+
+
+def _as_nonnegative_int(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return max(parsed, 0)
+
+
+def _sampling_usage(data: Any) -> tuple[dict[str, int] | None, int]:
+    """解析 connector-service 回传的 MCP sampling 计量元数据。
+
+    Java 侧在 `data.sampling` 中给出 {requests, promptTokens, completionTokens}；
+    月度账本按 promptTokens + completionTokens 记 token（见 SamplingBudgetRecorder），
+    引擎按同一口径计入节点/执行 tokenUsed，避免两边口径不一致。
+    """
+    if not isinstance(data, dict):
+        return None, 0
+    raw = data.get("sampling")
+    if not isinstance(raw, dict):
+        return None, 0
+    requests = _as_nonnegative_int(raw.get("requests"))
+    prompt = _as_nonnegative_int(raw.get("promptTokens"))
+    completion = _as_nonnegative_int(raw.get("completionTokens"))
+    total = prompt + completion
+    if total == 0:
+        total = _as_nonnegative_int(raw.get("totalTokens")) or _as_nonnegative_int(
+            raw.get("tokens")
+        )
+    return {"requests": requests, "prompt": prompt, "completion": completion, "total": total}, total
 
 
 class McpExecutor:
@@ -66,6 +101,7 @@ class McpExecutor:
                 cached = ledger.lookup(stable_key)
                 if cached is None or cached.result is None:
                     raise RuntimeError("REUSE_RESULT without a cached result")
+                usage, tokens = _sampling_usage(cached.result)
                 await ctx.emit_side_effect(
                     EventType.SIDE_EFFECT_COMPLETED,
                     {
@@ -76,20 +112,29 @@ class McpExecutor:
                         "attempt": ctx.attempt,
                     },
                 )
+                reused_output: dict[str, Any] = {
+                    "result": cached.result,
+                    "callId": call_id,
+                    "idempotencyKey": stable_key,
+                    "replayed": True,
+                    "latencyMs": 0,
+                }
+                if usage is not None:
+                    reused_output["tokenUsage"] = {
+                        "prompt": usage["prompt"],
+                        "completion": usage["completion"],
+                        "total": tokens,
+                    }
                 return NodeResult(
-                    output={
-                        "result": cached.result,
-                        "callId": call_id,
-                        "idempotencyKey": stable_key,
-                        "replayed": True,
-                        "latencyMs": 0,
-                    },
+                    output=reused_output,
                     input_snapshot={
                         "connectorId": cfg.connector_id,
                         "capability": cfg.capability,
                         "params": params,
                         "idempotencyKey": stable_key,
                     },
+                    token_used=tokens,
+                    unreserved_tokens=tokens > 0,
                 )
             if decision == "HALT":
                 record = ledger.lookup(stable_key)
@@ -171,6 +216,7 @@ class McpExecutor:
             error_cls = TransientNodeError if result.transient else PermanentNodeError
             raise error_cls(error_code, "mcp command failed")
 
+        usage, tokens = _sampling_usage(result.data)
         await ctx.emit_side_effect(
             EventType.SIDE_EFFECT_COMPLETED,
             {
@@ -183,25 +229,38 @@ class McpExecutor:
                 "attempt": ctx.attempt,
             },
         )
+        completed_payload: dict[str, Any] = {
+            "callId": call_id,
+            "idempotencyKey": stable_key,
+            "responseDigest": digest_of(result.data),
+            "latencyMs": result.latency_ms,
+            "tokenUsed": tokens,
+        }
+        if usage is not None:
+            completed_payload["samplingRequests"] = usage["requests"]
         await ctx.emit(
             EventType.COMMAND_COMPLETED,
-            {
-                "callId": call_id,
-                "idempotencyKey": stable_key,
-                "responseDigest": digest_of(result.data),
-                "latencyMs": result.latency_ms,
-            },
+            completed_payload,
         )
+        output: dict[str, Any] = {
+            "result": result.data,
+            "callId": call_id,
+            "idempotencyKey": stable_key,
+            "latencyMs": result.latency_ms,
+        }
+        if usage is not None:
+            output["tokenUsage"] = {
+                "prompt": usage["prompt"],
+                "completion": usage["completion"],
+                "total": tokens,
+            }
         return NodeResult(
-            output={
-                "result": result.data,
-                "callId": call_id,
-                "idempotencyKey": stable_key,
-                "latencyMs": result.latency_ms,
-            },
+            output=output,
             input_snapshot={
                 "connectorId": cfg.connector_id,
                 "capability": cfg.capability,
                 "params": params,
             },
+            token_used=tokens,
+            unreserved_tokens=tokens > 0,
         )
