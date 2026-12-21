@@ -16,9 +16,32 @@ $root = Split-Path -Parent $PSScriptRoot
 $logs = Join-Path $root 'logs'
 New-Item -ItemType Directory -Force -Path $logs | Out-Null
 
+# compose 失败时把真实原因（容器状态 + 日志）打出来，不再一律误报成 Docker Desktop 未启动。
+# 只有守护进程连不上时才提示检查 Docker Desktop；其余情况以容器日志为准。
+function Invoke-ComposeUp {
+  param([string[]] $ComposeFiles, [string] $Stage, [switch] $RemoveOrphans)
+  $baseArgs = @()
+  foreach ($f in $ComposeFiles) { $baseArgs += @('-f', $f) }
+  $upArgs = @($baseArgs) + @('up', '-d')
+  if ($RemoveOrphans) { $upArgs += '--remove-orphans' }
+  & docker compose @upArgs
+  $code = $LASTEXITCODE
+  if ($code -ne 0) {
+    Write-Host ''
+    Write-Host "---- $Stage 失败（exit $code）：容器状态 ----"
+    & docker compose @baseArgs ps -a 2>&1 | ForEach-Object { Write-Host $_ }
+    Write-Host "---- $Stage 失败（exit $code）：最近 60 行日志 ----"
+    & docker compose @baseArgs logs --tail 60 2>&1 | ForEach-Object { Write-Host $_ }
+    Write-Host '---- 以上为真实失败原因 ----'
+    throw "$Stage 失败（docker compose 退出码 $code）：请按上方日志修复。仅当日志是 Cannot connect to the Docker daemon 时才是 Docker Desktop 未启动；迁移 checksum 漂移时先执行 docker compose -f ops/docker-compose.infra.yml run --rm flyway repair。"
+  }
+}
+
 Write-Host '==> [1/5] 基础设施 (docker compose)'
-docker compose -f (Join-Path $root 'ops/docker-compose.infra.yml') up -d
-if ($LASTEXITCODE -ne 0) { throw 'docker compose up failed — 请先启动 Docker Desktop' }
+# infra-only 启动时，上一次 -Containers 模式留下的 app 容器会被 compose 视作 orphan；
+# --remove-orphans 清掉它们，避免 WARN 刷屏，也避免残留容器占用 8080/8081 端口。
+Invoke-ComposeUp -ComposeFiles @((Join-Path $root 'ops/docker-compose.infra.yml')) `
+                 -Stage '基础设施 compose up' -RemoveOrphans
 
 Write-Host '==> [2/5] 等待 MySQL / RocketMQ 就绪并等待 Flyway 迁移和 grants 授权'
 # Flyway 与 grants 都是一次性容器：等待 exited=0；非零退出立即打印尾部日志并终止。
@@ -158,9 +181,9 @@ if ($Containers) {
   # 镜像-源码新鲜度预检：防止用过期本地镜像跑新迁移导致 Flyway checksum 冲突。
   # 仅警告（exit 2），不阻断；docker 不可用时跳过。
   python (Join-Path $root 'scripts/check_image_freshness.py') 2>&1 | ForEach-Object { Write-Host $_ }
-  docker compose -f (Join-Path $root 'ops/docker-compose.infra.yml') `
-                 -f (Join-Path $root 'ops/docker-compose.app.yml') up -d
-  if ($LASTEXITCODE -ne 0) { throw 'docker compose up (app) failed' }
+  Invoke-ComposeUp -ComposeFiles @((Join-Path $root 'ops/docker-compose.infra.yml'),
+                                   (Join-Path $root 'ops/docker-compose.app.yml')) `
+                   -Stage '应用层 compose up'
   Wait-AllServices 'http://127.0.0.1:8081' -ContainersMode
   Write-Host '==> 网关 http://127.0.0.1:8080 / 前端 http://127.0.0.1:8081'
   return
