@@ -47,36 +47,50 @@ describe('租户月度限额编辑', () => {
     const inputs = wrapper.findAll('input[type="number"]')
     expect((inputs[0].element as HTMLInputElement).value).toBe('5000')
     expect((inputs[1].element as HTMLInputElement).value).toBe('50000')
-    expect(wrapper.text()).toContain('0 表示该维度不限')
+    expect(wrapper.text()).toContain('-1 表示该维度不限')
     expect(wrapper.text()).toContain('继承')
     expect(wrapper.text()).toContain('Demo Org')
   })
 
-  it('没有自有上限时回填 0（不限）', () => {
+  it('没有自有上限时回填 -1（不限）', () => {
     const wrapper = mount(TenantLimitsDialog, {
       props: { tenant: tenant({ ownCallLimit: null, ownTokenLimit: null, effectiveCallLimit: null, effectiveTokenLimit: null }) },
     })
     const inputs = wrapper.findAll('input[type="number"]')
-    expect((inputs[0].element as HTMLInputElement).value).toBe('0')
-    expect((inputs[1].element as HTMLInputElement).value).toBe('0')
-    expect(wrapper.text()).toContain('无上限')
+    expect((inputs[0].element as HTMLInputElement).value).toBe('-1')
+    expect((inputs[1].element as HTMLInputElement).value).toBe('-1')
+    expect(wrapper.text()).toContain('不限 calls / 不限 tokens')
   })
 
-  it('校验非负整数，不合法时不调用接口', async () => {
+  it('校验限额取值（-1 合法，< -1 / 非整数 / 空不合法），不合法时不调用接口', async () => {
     const wrapper = mount(TenantLimitsDialog, { props: { tenant: tenant() } })
     const inputs = wrapper.findAll('input[type="number"]')
-    await inputs[0].setValue('-1')
-    await wrapper.findAll('button').find((b) => b.text() === '保存限额')!.trigger('click')
-    expect(wrapper.text()).toContain('必须是非负整数')
+    const saveButton = () => wrapper.findAll('button').find((b) => b.text() === '保存限额')!
+
+    await inputs[0].setValue('-2')
+    await saveButton().trigger('click')
+    expect(wrapper.text()).toContain('不能小于 -1')
     expect(mocks.updateTenantLimits).not.toHaveBeenCalled()
 
     await inputs[0].setValue('1.5')
-    await wrapper.findAll('button').find((b) => b.text() === '保存限额')!.trigger('click')
+    await saveButton().trigger('click')
+    expect(wrapper.text()).toContain('必须是整数')
     expect(mocks.updateTenantLimits).not.toHaveBeenCalled()
 
     await inputs[0].setValue('')
-    await wrapper.findAll('button').find((b) => b.text() === '保存限额')!.trigger('click')
+    await saveButton().trigger('click')
     expect(wrapper.text()).toContain('请填写月度调用次数上限')
+    expect(mocks.updateTenantLimits).not.toHaveBeenCalled()
+
+    // -1 表示不限，是合法值
+    await inputs[0].setValue('-1')
+    await inputs[1].setValue('-1')
+    await saveButton().trigger('click')
+    await flushPromises()
+    expect(mocks.updateTenantLimits).toHaveBeenCalledWith('t-space-a', {
+      callLimit: -1,
+      tokenLimit: -1,
+    })
   })
 
   it('保存成功后调用 PUT 接口并通知父级刷新', async () => {
