@@ -324,7 +324,9 @@ class RetrievalExecutor:
         except asyncio.CancelledError:
             raise
         except BudgetExhaustedError:
-            logger.info("background index warm stopped: token budget exhausted tenant=%s", tenant_id)
+            logger.info(
+                "background index warm stopped: budget exhausted tenant=%s", tenant_id
+            )
             return
         except Exception as exc:
             logger.warning(

@@ -1,4 +1,4 @@
--- AF4-07：限额语义调整——旧口径 0 表示「不限」，新口径 -1 表示「不限」、0 表示「额度为零（禁止）」。
+-- 限额语义调整——旧口径 0 表示「不限」，新口径 -1 表示「不限」、0 表示「额度为零（禁止）」。
 -- 升级时把历史上按旧口径写入的 0 迁移为 -1，避免升级后原有「不限」租户被意外清零。
 UPDATE tenant_limit SET call_limit = -1 WHERE call_limit = 0;
 UPDATE tenant_limit SET token_limit = -1 WHERE token_limit = 0;
