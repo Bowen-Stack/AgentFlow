@@ -6,7 +6,7 @@
     <parent>
         <groupId>com.agentflow</groupId>
         <artifactId>agentflow-parent</artifactId>
-        <version>0.7.0</version>
+        <version>0.7.1</version>
     </parent>
     <artifactId>connector-service</artifactId>
 
@@ -18,7 +18,7 @@
         <dependency>
             <groupId>com.agentflow</groupId>
             <artifactId>common</artifactId>
-            <version>0.7.0</version>
+            <version>0.7.1</version>
         </dependency>
         <!-- 观测端点（health/info/prometheus）；版本由 Boot BOM 管理，不显式写版本号 -->
         <dependency>
