@@ -101,6 +101,44 @@ class ExecutionControllerTest {
     }
 
     @Test
+    void nodeIoReturnsEnginePayloadForOwnedExecution() {
+        Map<String, Object> payload = Map.of(
+                "in", Map.of("payload", Map.of("prompt", "p"), "contentHash", "h-in"),
+                "out", Map.of("payload", Map.of("output", Map.of("text", "ok")),
+                        "contentHash", "h-out"));
+        when(engine.nodeIo("exec-1", "draft")).thenReturn(payload);
+
+        ApiResponse<Map<String, Object>> resp = controller("").nodeIo("exec-1", "draft");
+
+        assertEquals("OK", resp.code());
+        assertEquals(payload, resp.data());
+        verify(engine).nodeIo("exec-1", "draft");
+    }
+
+    @Test
+    void nodeIoHidesExecutionFromAnotherSpace() {
+        TenantContext.set(new TenantContext.TenantInfo("tenant-b", "user-1", "EDITOR"));
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> controller("").nodeIo("exec-1", "draft"));
+
+        assertEquals(ErrorCode.WF_NOT_FOUND_001, error.errorCode());
+        verify(engine, never()).nodeIo(anyString(), anyString());
+    }
+
+    @Test
+    void viewerCanReadOwnedNodeIo() {
+        TenantContext.set(new TenantContext.TenantInfo("tenant-a", "viewer", "VIEWER"));
+        when(engine.nodeIo("exec-1", "draft"))
+                .thenReturn(Map.of("in", Map.of(), "out", Map.of()));
+
+        ApiResponse<Map<String, Object>> resp = controller("").nodeIo("exec-1", "draft");
+
+        assertEquals("OK", resp.code());
+        verify(engine).nodeIo("exec-1", "draft");
+    }
+
+    @Test
     void viewerCannotCancelTerminalExecution() {
         var terminal = new WorkflowExecutionMapper.ExecutionRow(
                 2L, "terminal-exec", "def-1", "ver-1", "tenant-a", "user-1", "SUCCEEDED",

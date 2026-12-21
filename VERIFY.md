@@ -48,7 +48,7 @@ npm run typecheck && npm run lint && npm run build                 # 类型 / �
 npx playwright test                                                # 3 passed，约 10s
 ```
 
-Compose 全栈：`AF_IMAGE_TAG=0.6.3 docker compose -f ops/docker-compose.infra.yml -f ops/docker-compose.app.yml up -d`，
+Compose 全栈：`AF_IMAGE_TAG=0.7.0 docker compose -f ops/docker-compose.infra.yml -f ops/docker-compose.app.yml up -d`，
 随后 `http://127.0.0.1:8081/` 返回 200；网关 `http://127.0.0.1:8080/api/v1/auth/me` 返回 401（受保护路由，预期）。
 
 ## 4. 常见故障排查
@@ -68,4 +68,4 @@ Compose 全栈：`AF_IMAGE_TAG=0.6.3 docker compose -f ops/docker-compose.infra.
 - 未从源码重新 `docker compose build`（使用本机已有 0.6.0 镜像重打 tag 起栈）。
 - 未做 Compose 全栈之上的浏览器端到端数据流回归（Playwright 跑的是前端 + 本地 mock/独立后端）。
 - 第二轮修复后已在本分支复跑前端 `npm run typecheck`、`npm run lint`、`npm run test:coverage`、`npm run build`（全部通过）；未在本轮复跑引擎 / Java 测试（后端由其他修复分支负责）。
-- 未重新采集文档截图（截图仍为较早界面版本，已在 README 与 product-guide 中注明）。
+- 文档截图已于 2026-12-21 在恢复后的本地演示栈重新采集（README 与 product-guide 共用 docs/images/ 下截图），采集时执行了 1 次真实示例工作流（wf-demo-triage）用于执行详情与审批截图。

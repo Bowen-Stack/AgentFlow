@@ -10,7 +10,7 @@
 | 节点索引 `node_execution` | 同上（随所属执行） | 90 天 | 归档到 `node_execution_archive` 后删除；每批 500（`AF_RETENTION_BATCH_SIZE`） |
 | 审计记录 `audit_event` | `agentflow.retention.audit-days`（`AF_RETENTION_AUDIT_DAYS`） | **0（永久保留）** | 保守策略：默认完全不清理；仅当显式设为正整数时尝试按 `occurred_at` 分批清理（见第 4 节） |
 | 引擎事件 `execution_event` | `agentflow.retention.event-days`（`AF_RETENTION_EVENT_DAYS`） | 90 天 | **由 engine-api 执行**（PG 侧迁移 `V005__event_archive.sql` / `V006__event_overflow_and_vector_scope.sql`，后台任务间隔 `AF_RETENTION_SWEEP_INTERVAL_S` 默认 21600 秒）；Java 只暴露配置，不跨库删除 |
-| 节点输入输出（node I/O） | `agentflow.retention.node-io-days`（`AF_RETENTION_NODE_IO_DAYS`） | 90 天 | **由 engine-api 执行**；Java 侧不持有节点 I/O 原文 |
+| 节点输入输出（node I/O） | `agentflow.retention.node-io-days`（`AF_RETENTION_NODE_IO_DAYS`） | 90 天 | **由 engine-api 执行**；Java 侧不持有节点 I/O 原文；每个 `NodeCompleted` 都会写 `node_io(OUT)`（不只溢出事件），与事件同保留期归档到 `node_io_archive` |
 
 其他配置：
 
