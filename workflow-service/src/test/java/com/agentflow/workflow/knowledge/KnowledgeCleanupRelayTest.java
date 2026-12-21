@@ -13,7 +13,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
-/** AF3-16：删除后的向量清理 outbox 发送成功落 DONE，失败退避重试。 */
+/** 删除后的向量清理 outbox 发送成功落 DONE，失败退避重试。 */
 class KnowledgeCleanupRelayTest {
 
     private final KnowledgeCleanupMapper outbox = mock(KnowledgeCleanupMapper.class);

@@ -62,8 +62,13 @@ public class GatewaySecurityConfiguration {
     public SecurityFilterChain metricsRoutes(
             HttpSecurity http, JwtDecoder gatewayJwtDecoder,
             @Value("${agentflow.metrics.expose-public:false}") boolean exposePublic,
-            @Value("${agentflow.metrics.allowed-cidrs:127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7,fe80::/10}")
-            String allowedCidrs) throws Exception {
+            // 默认只信任环回 + ADMIN JWT，不再默认放行全部 RFC1918——反代部署下
+            // remoteAddr 恒为代理内网地址，会被 RFC1918 误判为内网而对所有公网流量放行。
+            // 内网监控采集器需显式配置 allowed-cidrs；经可信反代时配置 trusted-proxies。
+            @Value("${agentflow.metrics.allowed-cidrs:127.0.0.1/32,::1/128}")
+            String allowedCidrs,
+            @Value("${agentflow.metrics.trusted-proxies:}")
+            String trustedProxies) throws Exception {
         http.securityMatcher("/actuator/prometheus", "/actuator/prometheus/**")
                 // Stateless bearer API: the same request-matcher exemption the other chains use,
                 // rather than switching CSRF handling off for the whole filter chain.
@@ -74,7 +79,7 @@ public class GatewaySecurityConfiguration {
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(a -> a.anyRequest().permitAll())
                 .addFilterBefore(new MetricsAccessFilter(exposePublic, allowedCidrs,
-                        gatewayJwtDecoder), AuthorizationFilter.class);
+                        trustedProxies, gatewayJwtDecoder), AuthorizationFilter.class);
         return http.build();
     }
 

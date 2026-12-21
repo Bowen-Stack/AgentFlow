@@ -22,10 +22,15 @@ from ..commands.base import (
 )
 from ..commands.idempotency import recovery_decision
 from ..dsl.models import McpNode
-from ..errors import NeedsReconciliationError, PermanentNodeError, TransientNodeError
+from ..errors import (
+    BudgetExhaustedError,
+    NeedsReconciliationError,
+    PermanentNodeError,
+    TransientNodeError,
+)
 from ..events.types import EventType
 from ..expression.template import render_mapping
-from .base import NodeContext, NodeResult
+from .base import NodeContext, NodeResult, reserve_budget, settle_budget_quietly
 from .tool import ConnectorRegistry
 
 
@@ -60,6 +65,12 @@ def _sampling_usage(data: Any) -> tuple[dict[str, int] | None, int]:
             raw.get("tokens")
         )
     return {"requests": requests, "prompt": prompt, "completion": completion, "total": total}, total
+
+
+# MCP server 发起 sampling 时连接器侧的单次调用上限（maxRequests × maxTokens，见
+# McpConnectorClient）。节点在外呼前按这个上限预占执行预算，结束后按实际 sampling
+# 用量结算：此前只在完成后 charge，既可能突破执行预算也未预占。
+SAMPLING_RESERVE_TOKENS = 8 * 4096
 
 
 class McpExecutor:
@@ -143,6 +154,21 @@ class McpExecutor:
                     operation_id, f"capability={capability.value}, status={status}"
                 )
 
+        #  / MCP 调用可能触发 server 侧 sampling（外部计费）。外呼前按单次
+        # 上限预占执行预算，额度不足直接硬停止；调用结束后按实际 sampling 用量结算。
+        sampling_grant: int | None = None
+        if ctx.policy.token_budget is not None and ctx.budget is not None:
+            sampling_grant = await reserve_budget(
+                ctx.budget,
+                ctx.execution_id,
+                ctx.policy.token_budget,
+                SAMPLING_RESERVE_TOKENS,
+                generation=ctx.fencing_token,
+            )
+            if sampling_grant < 0:
+                raise BudgetExhaustedError(
+                    f"token budget {ctx.policy.token_budget} exhausted before node '{ctx.node_key}'"
+                )
         await ctx.emit_side_effect(
             EventType.SIDE_EFFECT_INTENDED,
             {
@@ -184,8 +210,17 @@ class McpExecutor:
                 trace_id=ctx.trace_id,
                 space_id=ctx.space_id,
                 mcp_method=method,
+                capability=capability.value,
             )
         except TransientNodeError as exc:
+            await settle_budget_quietly(
+                ctx.budget,
+                ctx.execution_id,
+                sampling_grant,
+                0,
+                node_key=ctx.node_key,
+                generation=ctx.fencing_token,
+            )
             await ctx.emit_side_effect(
                 EventType.SIDE_EFFECT_UNKNOWN,
                 {
@@ -198,8 +233,26 @@ class McpExecutor:
             )
             await ctx.emit(EventType.COMMAND_FAILED, {"callId": call_id, "errorCode": exc.code})
             raise
+        except BaseException:
+            await settle_budget_quietly(
+                ctx.budget,
+                ctx.execution_id,
+                sampling_grant,
+                0,
+                node_key=ctx.node_key,
+                generation=ctx.fencing_token,
+            )
+            raise
 
         if not result.ok:
+            await settle_budget_quietly(
+                ctx.budget,
+                ctx.execution_id,
+                sampling_grant,
+                0,
+                node_key=ctx.node_key,
+                generation=ctx.fencing_token,
+            )
             error_code = result.error_code or "MCP-UNKNOWN"
             await ctx.emit_side_effect(
                 EventType.SIDE_EFFECT_UNKNOWN if result.transient else EventType.COMMAND_FAILED,
@@ -242,6 +295,18 @@ class McpExecutor:
             EventType.COMMAND_COMPLETED,
             completed_payload,
         )
+        # 结算必须在 COMMAND_COMPLETED 之后（与 llm 节点同序）：COMMAND_COMPLETED 的
+        # emit 可能触发 checkpoint 的 reconcile，而 reconcile 在「无在途预占」时会用
+        # state.token_used 覆盖 Redis 键。若先 settle 再 emit，inflight 已归零而
+        # state.token_used 尚未累加 NODE_COMPLETED 的 token，键会被错误清零。
+        await settle_budget_quietly(
+            ctx.budget,
+            ctx.execution_id,
+            sampling_grant,
+            tokens,
+            node_key=ctx.node_key,
+            generation=ctx.fencing_token,
+        )
         output: dict[str, Any] = {
             "result": result.data,
             "callId": call_id,
@@ -261,6 +326,6 @@ class McpExecutor:
                 "params": params,
             },
             token_used=tokens,
-            unreserved_tokens=tokens > 0,
+            unreserved_tokens=False,
             sampling_token_used=tokens,
         )

@@ -198,10 +198,12 @@ def test_non_approver_cannot_resolve(client, admin_token, editor_token, viewer_t
                           json={"decision": "APPROVED"}, headers=headers(beta, SPACE_B))
     assert foreign.status_code in (403, 404), foreign.text
 
-    # 清理：让挂起的执行被驳回，避免留下永久待办
-    client.post(f"/api/v1/executions/{execution_id}/gates/gate/resolve",
-                json={"decision": "REJECTED", "comment": "cleanup"},
-                headers=headers(admin_token, SPACE_A))
+    # 清理：让挂起的执行被驳回，避免留下永久待办；等它到终态，月度预算预占才会释放
+    cleanup = client.post(f"/api/v1/executions/{execution_id}/gates/gate/resolve",
+                          json={"decision": "REJECTED", "comment": "cleanup"},
+                          headers=headers(admin_token, SPACE_A))
+    assert cleanup.status_code == 200, cleanup.text
+    wait_terminal(client, admin_token, SPACE_A, execution_id)
 
 
 def test_resolve_after_resolution_is_idempotent(client, admin_token, editor_token):

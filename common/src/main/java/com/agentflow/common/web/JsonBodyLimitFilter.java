@@ -17,7 +17,7 @@ import java.nio.charset.StandardCharsets;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * JSON 请求体大小上限（AF3-53 / AF3-60）。
+ * JSON 请求体大小上限（ / ）。
  *
  * <p>Spring Boot 的 multipart 上限只约束文件上传；普通 {@code application/json} 请求体
  * 原先没有上限，一个超大 JSON 就能占满堆/连接线程。这里在进入控制器前按字节读取并计数：

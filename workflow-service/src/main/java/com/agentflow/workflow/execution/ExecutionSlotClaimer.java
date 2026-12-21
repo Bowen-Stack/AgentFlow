@@ -14,7 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
  * 后到者拿到锁时前一事务已经提交，countActive 数到的是包含前一条 PENDING 的最新值，
  * 据此决定是否超限。这样 count 与 insert 之间不再有 check-then-act 窗口。
  *
- * <p>AF3-07 起，月度预算也在同一事务里 {@link BudgetService#reserveExecution 原子预占}
+ * <p> 起，月度预算也在同一事务里 {@link BudgetService#reserveExecution 原子预占}
  * （租户及其所有祖先空间各预占一次）：额度不足直接抛 {@code WF-BUDGET-001}，
  * 事务整体回滚，不会留下「检查通过但没额度」的执行行。派发引擎的网络调用仍留在事务外，
  * 避免长事务。
@@ -49,21 +49,22 @@ public class ExecutionSlotClaimer {
         INSERTED, REPLAY, CONFLICT, LIMIT_REACHED
     }
 
-    public record ClaimResult(Outcome outcome, WorkflowExecutionMapper.ExecutionRow row) {
-        static ClaimResult inserted() {
-            return new ClaimResult(Outcome.INSERTED, null);
+    public record ClaimResult(Outcome outcome, WorkflowExecutionMapper.ExecutionRow row,
+                              Integer effectiveTokenBudget) {
+        static ClaimResult inserted(int tokenBudget) {
+            return new ClaimResult(Outcome.INSERTED, null, tokenBudget);
         }
 
         static ClaimResult replay(WorkflowExecutionMapper.ExecutionRow row) {
-            return new ClaimResult(Outcome.REPLAY, row);
+            return new ClaimResult(Outcome.REPLAY, row, null);
         }
 
         static ClaimResult limitReached() {
-            return new ClaimResult(Outcome.LIMIT_REACHED, null);
+            return new ClaimResult(Outcome.LIMIT_REACHED, null, null);
         }
 
         static ClaimResult conflict() {
-            return new ClaimResult(Outcome.CONFLICT, null);
+            return new ClaimResult(Outcome.CONFLICT, null, null);
         }
     }
 
@@ -95,14 +96,21 @@ public class ExecutionSlotClaimer {
         }
 
         // 4. 原子预占月度预算（租户 + 全部祖先空间）。额度不足抛出并回滚整个事务。
+        //    按本次执行的最大 token 预算整额预占，并钳制到链上最小剩余额度；
+        //    effectiveBudget 同时用于执行行与下发给引擎的 policy.tokenBudget，口径一致。
+        int requestedBudget = candidate.tokenBudget() == null ? 0 : candidate.tokenBudget();
+        int effectiveBudget = requestedBudget;
+        var row = candidate;
         if (budgets != null) {
-            budgets.reserveExecution(candidate.tenantId(), candidate.id(),
-                    BudgetLedgerMapper.currentPeriod());
+            var reservation = budgets.reserveExecution(candidate.tenantId(), candidate.id(),
+                    BudgetLedgerMapper.currentPeriod(), requestedBudget);
+            effectiveBudget = (int) Math.min(Integer.MAX_VALUE, reservation.tokens());
+            row = withTokenBudget(candidate, effectiveBudget);
         }
 
         // 5. 插入；唯一键 uq_we_tenant_def_idem（租户+工作流+幂等键）是并发同键的最后兜底。
         try {
-            executions.insert(candidate);
+            executions.insert(row);
         } catch (DuplicateKeyException e) {
             // 极少数绕过定义行锁的同键插入：释放刚才的预占并走幂等回放。
             if (budgets != null) {
@@ -116,7 +124,16 @@ public class ExecutionSlotClaimer {
             return digestConflict(candidate, existing)
                     ? ClaimResult.conflict() : ClaimResult.replay(existing);
         }
-        return ClaimResult.inserted();
+        return ClaimResult.inserted(effectiveBudget);
+    }
+
+    private static WorkflowExecutionMapper.ExecutionRow withTokenBudget(
+            WorkflowExecutionMapper.ExecutionRow r, int tokenBudget) {
+        return new WorkflowExecutionMapper.ExecutionRow(r.seq(), r.id(), r.definitionId(),
+                r.versionId(), r.tenantId(), r.triggeredBy(), r.status(), r.idempotencyKey(),
+                r.traceId(), tokenBudget, r.maxSteps(), r.deadlineAt(), r.tokenUsed(),
+                r.stepsUsed(), r.errorCode(), r.startedAt(), r.finishedAt(), r.createdAt(),
+                r.requestDigest());
     }
 
     /**

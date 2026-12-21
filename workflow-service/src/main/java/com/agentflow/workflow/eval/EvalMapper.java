@@ -86,7 +86,7 @@ public interface EvalMapper {
     List<RunRow> runningRuns(@Param("limit") int limit);
 
     /**
-     * 终态条件更新（AF3-22）：只允许把仍为 RUNNING 的运行收口，多副本/重复轮询不会把
+     * 终态条件更新：只允许把仍为 RUNNING 的运行收口，多副本/重复轮询不会把
      * 已失败或已取消的运行覆盖成 SUCCEEDED。
      */
     @Update("UPDATE eval_run SET status = #{status}, total = #{total}, passed = #{passed},"

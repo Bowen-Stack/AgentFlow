@@ -611,6 +611,19 @@ class AgentExecutor:
                     ctx.execution_id,
                     f"{ctx.node_key}:agent:{spec.name}:s{step}:t{index}:fp:{fingerprint[:16]}",
                 )
+        # NONE / QUERYABLE 工具结果 UNKNOWN 后，模型换 step/index 槽位重放
+        # 同一参数会生成新槽位 key，绕过 NONE→HALT 保护再次出网。这里按参数指纹
+        # 反查同参的 UNKNOWN 记录，命中即硬停转人工对账（不重复副作用）。
+        if ledger is not None and capability in (
+            IdempotencyCapability.NONE,
+            IdempotencyCapability.QUERYABLE,
+        ):
+            prior_unknown = ledger.unknown_key_for_fingerprint(fingerprint)
+            if prior_unknown is not None:
+                raise NeedsReconciliationError(
+                    operation_id,
+                    f"capability={capability.value}; prior unknown for same arguments",
+                )
         # stableKey 必须与 operationId 同粒度：同一步里同参的两次独立调用
         # 仍是两个逻辑操作，不能退化成「节点+参数」级去重。
         stable_key = idempotency_key_from_op(operation_id, fingerprint)
@@ -690,6 +703,7 @@ class AgentExecutor:
                 timeout_ms=timeout_ms,
                 trace_id=ctx.trace_id,
                 space_id=ctx.space_id,
+                capability=capability.value,
             )
         except TransientNodeError as exc:
             await ctx.emit_side_effect(

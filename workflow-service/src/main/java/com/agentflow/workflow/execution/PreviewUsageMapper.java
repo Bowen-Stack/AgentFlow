@@ -51,7 +51,7 @@ public interface PreviewUsageMapper {
 
     /**
      * 本月试跑计进账本的部分：用来把额度条切成「执行 / 试跑」两段。
-     * 账期边界由 Java 按统一计费时区算好后传入（AF3-41），SQL 不再用 DATE_FORMAT 取本地月。
+     * 账期边界由 Java 按统一计费时区算好后传入，SQL 不再用 DATE_FORMAT 取本地月。
      */
     @Select("SELECT COALESCE(SUM(node_count),0) AS calls, COALESCE(SUM(token_used),0) AS tokens"
             + " FROM preview_usage WHERE tenant_id = #{tenantId}"

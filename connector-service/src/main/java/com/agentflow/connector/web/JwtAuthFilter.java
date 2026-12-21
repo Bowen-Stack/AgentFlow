@@ -5,6 +5,7 @@ import com.agentflow.common.security.AuthenticatedUser;
 import com.agentflow.common.security.JwtService;
 import com.agentflow.common.web.FilterExceptionWriter;
 import com.agentflow.common.web.PublicPaths;
+import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -25,9 +26,11 @@ public class JwtAuthFilter extends OncePerRequestFilter {
     public static final String ATTR_USER = "af.user";
 
     private final JwtService jwtService;
+    private final AccountStateProbe accountStates;
 
-    public JwtAuthFilter(JwtService jwtService) {
+    public JwtAuthFilter(JwtService jwtService, AccountStateProbe accountStates) {
         this.jwtService = jwtService;
+        this.accountStates = accountStates;
     }
 
     @Override
@@ -48,7 +51,16 @@ public class JwtAuthFilter extends OncePerRequestFilter {
         }
         AuthenticatedUser user;
         try {
-            user = jwtService.verify(header.substring(7));
+            Claims claims = jwtService.verifyClaims(header.substring(7));
+            var state = accountStates.find(claims.getSubject());
+            // 账号被注销/封禁或令牌 epoch 过期立即拒绝
+            if (state == null || !"ACTIVE".equals(state.status())
+                    || state.tokenEpoch() != JwtService.tokenEpochOf(claims)) {
+                FilterExceptionWriter.write(response, ErrorCode.USR_TOKEN_001,
+                        "token revoked");
+                return;
+            }
+            user = jwtService.authenticatedUser(claims);
         } catch (JwtException | IllegalArgumentException e) {
             FilterExceptionWriter.write(response, ErrorCode.USR_TOKEN_001,
                     "token invalid or expired");

@@ -1,5 +1,5 @@
 -- V031__audit_occurred_at.sql
--- AF3-28：审计事件实际发生时间。
+-- 审计事件实际发生时间。
 --
 -- audit_event.created_at 记录的是审计服务「落库时间」：MQ 积压、outbox 降级重投会让它
 -- 比事件真正发生晚几分钟到几小时，事故时间线因此失真。消息体里早已带 occurredAt，

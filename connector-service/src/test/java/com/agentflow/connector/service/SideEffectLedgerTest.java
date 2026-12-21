@@ -35,7 +35,7 @@ class SideEffectLedgerTest {
 
     @Test
     void expiredInProgressLeaseIsMarkedUnknownInsteadOfBlockingForever() {
-        // AF3-19：进程崩溃后 IN_PROGRESS 租约过期，原子回收为 UNKNOWN，不再永久 CONN-INFLIGHT
+        // 进程崩溃后 IN_PROGRESS 租约过期，原子回收为 UNKNOWN，不再永久 CONN-INFLIGHT
         when(repo.findSideEffect(KEY)).thenReturn(Optional.of(new SideEffectRow(
                 KEY, "tenant", "conn", "charge", "IN_PROGRESS", null, null)));
         when(repo.expireStaleInProgress(KEY)).thenReturn(1);

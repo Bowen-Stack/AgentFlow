@@ -29,7 +29,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
-/** AF3-22：评测轮询选主、先占位后派发、超时运行落为失败。 */
+/** 评测轮询选主、先占位后派发、超时运行落为失败。 */
 class EvalServiceTest {
 
     private final EvalMapper evals = mock(EvalMapper.class);

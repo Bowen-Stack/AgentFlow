@@ -152,7 +152,7 @@ public class KnowledgeService {
         enqueueCleanup(tenant.tenantId(), row.kbId(), id, "DOCUMENT_DELETE");
     }
 
-    /** 与删除同一事务写清理 outbox（AF3-16）：引擎侧向量由 relay 异步清理，失败自动重试。 */
+    /** 与删除同一事务写清理 outbox：引擎侧向量由 relay 异步清理，失败自动重试。 */
     private void enqueueCleanup(String tenantId, String kbId, String documentId, String reason) {
         if (cleanup != null) {
             cleanup.insert(UUID.randomUUID().toString(), tenantId, kbId, documentId, reason);
@@ -260,7 +260,7 @@ public class KnowledgeService {
         if (requested.isEmpty()) {
             return List.of();
         }
-        // AF3-47：一次 IN 查询复核全部 kbId 归属，不再对每个知识库单独 findBase。
+        // 一次 IN 查询复核全部 kbId 归属，不再对每个知识库单独 findBase。
         List<String> owned = mapper.listOwnedBaseIds(tenantId, requested);
         if (owned == null || owned.isEmpty()) {
             return List.of();

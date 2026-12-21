@@ -18,7 +18,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 月度额度预占与结算（AF3-07）。
+ * 月度额度预占与结算。
  *
  * <p>口径：
  * <ul>
@@ -69,7 +69,7 @@ public class BudgetService {
         this(budgets, reservations, tenantTree, callLimit, tokenLimit, 1_000);
     }
 
-    /** 一次预占的句柄。 */
+    /** 一次预占的句柄。{@code tokens} 是本次执行实际拿到的 token 预算上限（已按剩余额度钳制）。 */
     public record Reservation(String id, String tenantId, String period, int calls, long tokens) {
     }
 
@@ -81,23 +81,72 @@ public class BudgetService {
      */
     @Transactional
     public Reservation reserveExecution(String tenantId, String executionId, String period) {
-        return reserve(tenantId, "exec:" + executionId, "EXECUTION", executionId, period);
+        return reserve(tenantId, "exec:" + executionId, "EXECUTION", executionId, period,
+                reserveTokensPerCall, false);
+    }
+
+    /**
+     * 为正式执行按「本次执行的最大 token 预算」预占额度。
+     *
+     * <p>与旧口径的区别：旧实现无论执行预算多大都只预占固定 {@code reserveTokensPerCall}
+     * （默认 1000），导致「预占 + 已用」远小于实际可发生的消耗，并发或临界的单次执行都能
+     * 突破月度上限。新口径把 {@code requestedTokenBudget} 钳制到租户链上最小剩余额度后
+     * 整额预占；引擎下发的 {@code policy.tokenBudget} 也使用同一数值，因此任何时刻
+     * 「已结算 + 在途预占」都不会超过限额。
+     *
+     * @return 预占句柄；{@code tokens} 即本次执行生效的 token 预算上限（可能小于请求值）
+     * @throws BusinessException {@code WF-BUDGET-001} 当任一作用域额度不足或剩余额度为 0
+     */
+    @Transactional
+    public Reservation reserveExecution(String tenantId, String executionId, String period,
+                                        long requestedTokenBudget) {
+        return reserve(tenantId, "exec:" + executionId, "EXECUTION", executionId, period,
+                requestedTokenBudget, true);
     }
 
     /** 为单节点试跑预占额度（试跑没有执行行，用独立预占 id）。 */
     @Transactional
     public Reservation reservePreview(String tenantId, String reservationId, String period) {
-        return reserve(tenantId, "preview:" + reservationId, "PREVIEW", null, period);
+        return reserve(tenantId, "preview:" + reservationId, "PREVIEW", null, period,
+                reserveTokensPerCall, false);
+    }
+
+    /** 为单节点试跑按 agent 授权使用的 token 预算整额预占（与正式执行同口径）。 */
+    @Transactional
+    public Reservation reservePreview(String tenantId, String reservationId, String period,
+                                      long requestedTokenBudget) {
+        return reserve(tenantId, "preview:" + reservationId, "PREVIEW", null, period,
+                requestedTokenBudget, true);
     }
 
     private Reservation reserve(String tenantId, String id, String kind, String executionId,
-                                String period) {
-        long tokens = reserveTokensPerCall;
+                                String period, long requestedTokens, boolean clampToRemaining) {
+        long tokens = Math.max(0L, requestedTokens);
         List<String> chain = scopeChain(tenantId);
+        if (clampToRemaining) {
+            if (chain.isEmpty()) {
+                throw new BusinessException(ErrorCode.WF_BUDGET_001, "monthly budget exhausted");
+            }
+            long remainingCap = Long.MAX_VALUE;
+            for (String scope : chain) {
+                budgets.ensureRow(scope, period, defaultCallLimit, defaultTokenLimit);
+                var row = budgets.find(scope, period).orElse(null);
+                if (row != null && row.limitTokens() >= 0) {
+                    long remaining = row.limitTokens() - row.tokensUsed() - row.reservedTokens();
+                    remainingCap = Math.min(remainingCap, remaining);
+                }
+            }
+            tokens = Math.min(tokens, remainingCap);
+            if (tokens <= 0) {
+                throw new BusinessException(ErrorCode.WF_BUDGET_001, "monthly token budget exhausted");
+            }
+        }
         List<String> reserved = new ArrayList<>();
         for (String scope : chain) {
             // 行不存在时按「租户独立限额 → 全局默认」初始化；并发首占只有一个插入成功。
-            budgets.ensureRow(scope, period, defaultCallLimit, defaultTokenLimit);
+            if (!clampToRemaining) {
+                budgets.ensureRow(scope, period, defaultCallLimit, defaultTokenLimit);
+            }
             int updated = budgets.reserve(scope, period, RESERVED_CALLS, tokens);
             if (updated == 0) {
                 // 显式补偿已预占的其它作用域，再抛出运行时异常让外层 @Transactional 回滚
@@ -210,9 +259,9 @@ public class BudgetService {
     @Transactional
     public void updateLimit(String tenantId, int callLimit, long tokenLimit, String actorId,
                             String period) {
-        if (callLimit < 0 || tokenLimit < 0) {
+        if (callLimit < -1 || tokenLimit < -1) {
             throw new BusinessException(ErrorCode.COM_VALIDATION_001,
-                    "callLimit and tokenLimit must be >= 0");
+                    "callLimit and tokenLimit must be >= -1 (-1 = unlimited, 0 = blocked)");
         }
         budgets.upsertTenantLimit(tenantId, callLimit, tokenLimit, actorId);
         budgets.ensureRow(tenantId, period, defaultCallLimit, defaultTokenLimit);

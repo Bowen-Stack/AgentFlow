@@ -72,6 +72,7 @@ async def charge_budget_quietly(
     *,
     node_key: str = "",
     generation: int | None = None,
+    limit: int | None = None,
 ) -> None:
     """把已在外部发生、未预先预占的用量（如 MCP sampling）记入执行预算账本。
 
@@ -84,10 +85,12 @@ async def charge_budget_quietly(
     if not callable(charge):
         return
     try:
+        kwargs: dict[str, Any] = {}
         if generation is not None and _accepts_kwarg(charge, "generation"):
-            await charge(execution_id, tokens, generation=generation)
-        else:
-            await charge(execution_id, tokens)
+            kwargs["generation"] = generation
+        if limit is not None and _accepts_kwarg(charge, "limit"):
+            kwargs["limit"] = limit
+        await charge(execution_id, tokens, **kwargs)
     except Exception as exc:
         logger.error(
             "budget charge failed execution=%s node=%s tokens=%s error=%s: %s",

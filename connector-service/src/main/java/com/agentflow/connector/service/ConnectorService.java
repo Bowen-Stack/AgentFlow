@@ -102,7 +102,7 @@ public class ConnectorService {
     public List<ConnectorView> list(TenantInfo tenant) {
         List<String> chain = chainOf(tenant.tenantId());
         List<ConnectorRow> rows = repo.listByTenants(chain);
-        // AF3-47：凭据存在性一次批量查询，避免列表页按行 N+1 查 tool_credential
+        // 凭据存在性一次批量查询，避免列表页按行 N+1 查 tool_credential
         Set<String> withCredential = repo.connectorIdsWithCredential(
                 rows.stream().map(ConnectorRow::id).toList());
         if (withCredential == null) {

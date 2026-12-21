@@ -110,6 +110,7 @@ beforeEach(() => {
     auditDeleted: 0,
   })
   vi.spyOn(window, 'confirm').mockReturnValue(true)
+  vi.spyOn(window, 'prompt').mockReturnValue('人工核查')
 })
 
 describe('管理端：外部调用记录', () => {
@@ -128,7 +129,7 @@ describe('管理端：外部调用记录', () => {
     expect(mark).toBeTruthy()
     await mark!.trigger('click')
     await flushPromises()
-    expect(mocks.markSideEffectUnknown).toHaveBeenCalledWith('ex-1/tool_1#abc')
+    expect(mocks.markSideEffectUnknown).toHaveBeenCalledWith('ex-1/tool_1#abc', '人工核查')
     expect(mocks.sideEffects).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).toContain('已标记为结果未知')
   })
@@ -145,7 +146,7 @@ describe('管理端：外部调用记录', () => {
     vi.mocked(window.confirm).mockReturnValueOnce(true)
     await del!.trigger('click')
     await flushPromises()
-    expect(mocks.deleteSideEffect).toHaveBeenCalledWith('ex-2/tool_1#def')
+    expect(mocks.deleteSideEffect).toHaveBeenCalledWith('ex-2/tool_1#def', '人工核查')
     expect(wrapper.text()).toContain('已删除外部调用记录')
   })
 

@@ -15,7 +15,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
-/** AF3-05：审计投递与事件投影必须跑在彼此独立的调度线程上。 */
+/** 审计投递与事件投影必须跑在彼此独立的调度线程上。 */
 class SchedulingConfigurationTest {
 
     @Test

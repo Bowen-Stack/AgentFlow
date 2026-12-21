@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
-/** AF3-60：JSON 请求体大小上限，超限返回 413 COM-PAYLOAD-001。 */
+/** JSON 请求体大小上限，超限返回 413 COM-PAYLOAD-001。 */
 class JsonBodyLimitFilterTest {
 
     @Test

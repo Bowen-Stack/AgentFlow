@@ -261,7 +261,7 @@ class ProjectorWriterTest {
 
     @Test
     void nodeCompletedAccruesTokenUsedMinusSamplingTokenUsed() {
-        // AF3-23 去重：MCP sampling 已由 SamplingBudgetRecorder 记账，投影器只累加非 sampling 部分
+        //  去重：MCP sampling 已由 SamplingBudgetRecorder 记账，投影器只累加非 sampling 部分
         writer.writeBatch(List.of(event(1, "NodeCompleted",
                 Map.of("tokenUsed", 120, "samplingTokenUsed", 20, "attempt", 1))));
 

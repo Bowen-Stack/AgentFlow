@@ -7,7 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
-/** Redis 短熔断（AF3-05 遗留）：故障后冷却窗口内不再重复等待超时，窗口结束后单探测恢复。 */
+/** Redis 短熔断（ 遗留）：故障后冷却窗口内不再重复等待超时，窗口结束后单探测恢复。 */
 class RedisCircuitGuardTest {
 
     @AfterEach

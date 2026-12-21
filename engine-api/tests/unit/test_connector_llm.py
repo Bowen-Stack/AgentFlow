@@ -107,6 +107,7 @@ def test_request_never_carries_endpoint_or_key() -> None:
     asyncio.run(_complete(_provider(handler)))
 
     # 请求体只该有信封字段 + OpenAI 的 chat 参数；URL / key / header 一律不出现
+    # （ 起信封多带 capability 幂等能力声明，仍不携带任何端点/凭据）。
     assert set(captured) == {
         "tenantId",
         "callId",
@@ -114,6 +115,7 @@ def test_request_never_carries_endpoint_or_key() -> None:
         "params",
         "timeoutMs",
         "traceId",
+        "capability",
     }
     assert set(captured["params"]) == {
         "model",

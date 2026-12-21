@@ -202,6 +202,7 @@ class _BenchConnector:
         trace_id: str,
         space_id: str = "",
         mcp_method: str | None = None,
+        capability: str | None = None,
     ) -> CommandResult:
         started = time.monotonic()
         try:

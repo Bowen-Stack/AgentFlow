@@ -125,7 +125,7 @@ public class ProjectorWriter implements ProjectionSideEffects {
     /**
      * 投影一批事件。
      *
-     * <p>AF3-24：每条事件在独立事务里「投影 + 推进游标」；任意一条失败只回滚它自己的
+     * <p>每条事件在独立事务里「投影 + 推进游标」；任意一条失败只回滚它自己的
      * 写入并落入 {@code projector_dead_letter}（保留原始载荷与错误原因、告警计数），
      * 游标照常越过它继续处理后面的行——一条脏事件不再卡住所有租户的状态写回。
      * 事务模板在单元测试里可以缺席（直接同步执行），运行时由 Spring 注入。

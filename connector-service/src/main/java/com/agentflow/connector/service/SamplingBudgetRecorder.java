@@ -13,7 +13,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 /**
- * MCP sampling 反向调用模型的预算记账（AF3-23）。
+ * MCP sampling 反向调用模型的预算记账。
  *
  * <p>采样用的是租户自己的 LLM 连接器，真实消耗 token；旧实现只回传计量元数据、
  * 不写 budget_ledger，因此既不受月度限额约束也不出现在成本中心。这里按与 workflow-service

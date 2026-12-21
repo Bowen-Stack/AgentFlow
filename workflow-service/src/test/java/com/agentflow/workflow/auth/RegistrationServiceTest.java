@@ -138,7 +138,7 @@ class RegistrationServiceTest {
         when(invites.findByHash(INVITE_HASH)).thenReturn(usableInvite());
         when(users.findByEmail("existing@example.com")).thenReturn(
                 new UserMapper.UserRow("u-old", "existing@example.com", "hash", "Old", "USER",
-                        "ACTIVE"));
+                        "ACTIVE", 0));
 
         BusinessException error = org.junit.jupiter.api.Assertions.assertThrows(
                 BusinessException.class, () -> service.register("existing@example.com",

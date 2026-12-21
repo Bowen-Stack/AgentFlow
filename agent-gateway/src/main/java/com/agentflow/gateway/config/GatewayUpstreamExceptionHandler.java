@@ -15,7 +15,7 @@ import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClientException;
 
 /**
- * 网关路由到下游服务失败时的统一错误（AF3-31）。
+ * 网关路由到下游服务失败时的统一错误。
  *
  * <p>下游不可达/超时由 Spring Cloud Gateway MVC 抛出 {@link RestClientException} /
  * {@link ResourceAccessException} / {@link UncheckedIOException}，旧实现落到通用 500

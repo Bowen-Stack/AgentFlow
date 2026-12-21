@@ -32,19 +32,21 @@ public class MetricsAccessFilter extends OncePerRequestFilter {
 
     private final boolean exposePublic;
     private final List<Cidr> allowed;
+    private final List<Cidr> trusted;
     private final JwtDecoder jwtDecoder;
 
     public MetricsAccessFilter(boolean exposePublic, String allowedCidrs,
-                               JwtDecoder jwtDecoder) {
+                               String trustedProxies, JwtDecoder jwtDecoder) {
         this.exposePublic = exposePublic;
         this.allowed = parseCidrs(allowedCidrs);
+        this.trusted = parseCidrs(trustedProxies);
         this.jwtDecoder = jwtDecoder;
     }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain chain) throws ServletException, IOException {
-        if (exposePublic || isInternal(request.getRemoteAddr()) || isPlatformAdmin(request)) {
+        if (exposePublic || isInternal(clientAddr(request)) || isPlatformAdmin(request)) {
             chain.doFilter(request, response);
             return;
         }
@@ -56,6 +58,30 @@ public class MetricsAccessFilter extends OncePerRequestFilter {
         }
         FilterExceptionWriter.write(response, ErrorCode.WF_FORBIDDEN_001,
                 "platform admin required for metrics endpoint");
+    }
+
+    /**
+     * 内网判断的客户端地址：remoteAddr 命中可信代理 CIDR 时，取
+     * X-Forwarded-For 的最右一跳（可信代理追加的真实客户端）——否则反代部署下
+     * remoteAddr 恒为代理内网地址，会被 RFC1918 误判为内网而对所有公网流量放行。
+     * 未配置可信代理时回退 remoteAddr（直连部署）。
+     */
+    private String clientAddr(HttpServletRequest request) {
+        String remoteAddr = request.getRemoteAddr();
+        if (trusted.isEmpty() || !isInternal(remoteAddr)) {
+            return remoteAddr;
+        }
+        String xff = request.getHeader("X-Forwarded-For");
+        if (xff != null && !xff.isBlank()) {
+            String[] parts = xff.split(",");
+            for (int i = parts.length - 1; i >= 0; i--) {
+                String candidate = parts[i].trim();
+                if (!candidate.isEmpty()) {
+                    return candidate;
+                }
+            }
+        }
+        return remoteAddr;
     }
 
     private boolean isInternal(String remoteAddr) {

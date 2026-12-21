@@ -12,7 +12,7 @@ import org.apache.ibatis.annotations.Update;
 /**
  * 成本中心账本（budget_ledger）：按租户 + 账期累加调用数与 token 消耗。
  *
- * <p>AF3-07 起账本分两组数字：
+ * <p> 起账本分两组数字：
  * <ul>
  *   <li>{@code calls_used / tokens_used}：已经结算的真实消耗（投影器按 NodeCompleted 累加）；</li>
  *   <li>{@code reserved_calls / reserved_tokens}：创建执行/试跑时在同一事务里原子预占的额度，
@@ -26,7 +26,7 @@ public interface BudgetLedgerMapper {
 
     /**
      * 账期唯一来源（/ 不变量 I5）：默认 Asia/Shanghai 的 yyyy-MM，时区由
-     * {@code agentflow.billing.timezone} 统一配置（AF3-41）。
+     * {@code agentflow.billing.timezone} 统一配置。
      *
      * <p>SQL 里的 {@code DATE_FORMAT(NOW(3),'%Y-%m')} 按数据库时区算，与 Java 侧
      * 在跨月边界会分裂成两个月账本：月度额度硬约束查空账本失效、用量少算。因此
@@ -90,14 +90,15 @@ public interface BudgetLedgerMapper {
     /**
      * 原子预占：一条 UPDATE 同时完成「检查限额 + 扣减可用额度」。
      * 返回 0 说明行不存在或已到顶；调用方先 ensureRow 再重试（行不存在与额度不足分开判断）。
-     * limit &lt;= 0 表示该维度不限额。
+     * 限额语义：{@code -1} 表示该维度不限额；{@code 0} 表示额度为零（禁止）。
+     * 旧口径把 0 当不限，管理员“清零止血”反而放开额度，故改为只有负数是不限。
      */
     @Update("UPDATE budget_ledger"
             + " SET reserved_calls = reserved_calls + #{calls},"
             + " reserved_tokens = reserved_tokens + #{tokens}"
             + " WHERE tenant_id = #{tenantId} AND period = #{period}"
-            + " AND (limit_calls <= 0 OR calls_used + reserved_calls + #{calls} <= limit_calls)"
-            + " AND (limit_tokens <= 0 OR tokens_used + reserved_tokens + #{tokens} <= limit_tokens)")
+            + " AND (limit_calls < 0 OR calls_used + reserved_calls + #{calls} <= limit_calls)"
+            + " AND (limit_tokens < 0 OR tokens_used + reserved_tokens + #{tokens} <= limit_tokens)")
     int reserve(@Param("tenantId") String tenantId, @Param("period") String period,
                 @Param("calls") int calls, @Param("tokens") long tokens);
 
@@ -109,7 +110,7 @@ public interface BudgetLedgerMapper {
     int release(@Param("tenantId") String tenantId, @Param("period") String period,
                 @Param("calls") int calls, @Param("tokens") long tokens);
 
-    /** 管理员设置/修改租户独立限额（0 表示不限）；下一次建账本行与当月已有行都使用它。 */
+    /** 管理员设置/修改租户独立限额（-1 表示不限，0 表示禁止）；下一次建账本行与当月已有行都使用它。 */
     @Insert("INSERT INTO tenant_limit (tenant_id, call_limit, token_limit, updated_by)"
             + " VALUES (#{tenantId}, #{callLimit}, #{tokenLimit}, #{updatedBy})"
             + " ON DUPLICATE KEY UPDATE call_limit = VALUES(call_limit),"
@@ -127,18 +128,26 @@ public interface BudgetLedgerMapper {
 
     @Select("SELECT tenant_id AS tenantId, period, calls_used AS callsUsed,"
             + " tokens_used AS tokensUsed, limit_calls AS limitCalls,"
-            + " limit_tokens AS limitTokens FROM budget_ledger WHERE period = #{period}"
+            + " limit_tokens AS limitTokens, reserved_calls AS reservedCalls,"
+            + " reserved_tokens AS reservedTokens FROM budget_ledger WHERE period = #{period}"
             + " ORDER BY tenant_id")
     List<BudgetLedgerRow> listByPeriod(@Param("period") String period);
 
     @Select("SELECT tenant_id AS tenantId, period, calls_used AS callsUsed,"
             + " tokens_used AS tokensUsed, limit_calls AS limitCalls,"
-            + " limit_tokens AS limitTokens FROM budget_ledger"
+            + " limit_tokens AS limitTokens, reserved_calls AS reservedCalls,"
+            + " reserved_tokens AS reservedTokens FROM budget_ledger"
             + " WHERE tenant_id = #{tenantId} AND period = #{period}")
     Optional<BudgetLedgerRow> find(@Param("tenantId") String tenantId,
                                    @Param("period") String period);
 
     record BudgetLedgerRow(String tenantId, String period, int callsUsed, long tokensUsed,
-                           int limitCalls, long limitTokens) {
+                           int limitCalls, long limitTokens, int reservedCalls,
+                           long reservedTokens) {
+        /** 兼容旧构造（测试/历史调用）：reserved 视为 0。 */
+        public BudgetLedgerRow(String tenantId, String period, int callsUsed, long tokensUsed,
+                               int limitCalls, long limitTokens) {
+            this(tenantId, period, callsUsed, tokensUsed, limitCalls, limitTokens, 0, 0L);
+        }
     }
 }

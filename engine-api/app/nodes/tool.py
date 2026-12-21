@@ -46,6 +46,7 @@ class ToolConnector(Protocol):
         trace_id: str,
         space_id: str = "",
         mcp_method: str | None = None,
+        capability: str | None = None,
     ) -> CommandResult: ...
 
 
@@ -200,6 +201,7 @@ class ToolExecutor:
                 timeout_ms=timeout_ms,
                 trace_id=ctx.trace_id,
                 space_id=ctx.space_id,
+                capability=capability.value,
             )
         except TransientNodeError as exc:
             await ctx.emit_side_effect(

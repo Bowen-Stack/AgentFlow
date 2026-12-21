@@ -62,8 +62,10 @@ async function markUnknown(row: SideEffectRecord): Promise<void> {
   error.value = null
   errorDetail.value = null
   notice.value = null
+  const reason = window.prompt('标记为结果未知的原因（将写入审计）', '人工核查：结果未知')
+  if (reason === null) return
   try {
-    await adminApi.markSideEffectUnknown(row.idempotencyKey)
+    await adminApi.markSideEffectUnknown(row.idempotencyKey, reason)
     notice.value = `已标记为结果未知：${row.idempotencyKey}（后续不会自动重放该外部调用）`
     await load()
   } catch (e) {
@@ -81,12 +83,18 @@ async function removeRecord(row: SideEffectRecord): Promise<void> {
       + '外部副作用（如支付、发消息）可能重复执行。确认删除？',
   )
   if (!ok) return
+  const reason = window.prompt('删除原因（将写入审计，必填）', '')
+  if (reason === null) return
+  if (!reason.trim()) {
+    error.value = '请填写删除原因（该操作会允许同一幂等键重复执行外部副作用）'
+    return
+  }
   busyKey.value = row.idempotencyKey
   error.value = null
   errorDetail.value = null
   notice.value = null
   try {
-    await adminApi.deleteSideEffect(row.idempotencyKey)
+    await adminApi.deleteSideEffect(row.idempotencyKey, reason)
     notice.value = `已删除外部调用记录：${row.idempotencyKey}`
     await load()
   } catch (e) {

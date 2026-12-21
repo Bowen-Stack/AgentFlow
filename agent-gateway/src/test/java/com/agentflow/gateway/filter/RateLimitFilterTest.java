@@ -167,18 +167,20 @@ class RateLimitFilterTest {
     }
 
     @Test
-    void trustedProxyUsesFirstXffHopAsLoginSubject() throws Exception {
+    void trustedProxyUsesRightmostXffHopAsLoginSubject() throws Exception {
         var counters = stubPerKeyCounters();
         var filter = new RateLimitFilter(redis, 20, 1);
         org.springframework.test.util.ReflectionTestUtils
                 .setField(filter, "trustForwardedFor", true);
 
+        // 可信代理后取 XFF 最右一跳（可信代理追加的真实客户端），最左跳是
+        // 客户端可伪造的原始值。这里 remoteAddr=10.0.0.7，最右一跳=10.0.0.7。
         assertEquals(200, runWithXff(filter, "203.0.113.9, 10.0.0.7").getStatus());
-        // 首跳用尽额度后，同首跳拒绝；另一客户端（另一首跳）不受牵连。
+        // 真实客户端（最右跳）用尽额度后拒绝；伪造首跳不同不影响、另一客户端不受牵连。
         assertEquals(429, runWithXff(filter, "203.0.113.9, 10.0.0.7").getStatus());
-        assertEquals(200, runWithXff(filter, "203.0.113.10, 10.0.0.7").getStatus());
-        assertTrue(counters.keySet().stream().anyMatch(k -> k.contains("ip:203.0.113.9")));
-        assertTrue(counters.keySet().stream().noneMatch(k -> k.contains("ip:10.0.0.7")));
+        assertEquals(200, runWithXff(filter, "203.0.113.10, 10.0.0.8").getStatus());
+        assertTrue(counters.keySet().stream().anyMatch(k -> k.contains("ip:10.0.0.7")));
+        assertTrue(counters.keySet().stream().noneMatch(k -> k.contains("ip:203.0.113.9")));
     }
 
     @Test

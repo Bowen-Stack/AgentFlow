@@ -8,7 +8,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * 知识库向量清理 outbox relay（AF3-16）。
+ * 知识库向量清理 outbox relay。
  *
  * <p>删除文档/知识库时在同一事务里写一条 outbox；本任务按退避调用引擎清理接口
  * （POST /engine/internal/knowledge/vectors/delete），失败重试直到成功或达到上限（默认 10 次，

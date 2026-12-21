@@ -12,11 +12,11 @@ import java.util.Map;
 import org.springframework.stereotype.Service;
 
 /**
- * 管理端租户限额修改（AF3-07）。
+ * 管理端租户限额修改。
  *
  * <p>限额写入 tenant_limit（下个月新账本行也生效），同时同步当前账期已存在的
  * budget_ledger 行；没有当月行时以 0 用量建一行，避免「改了限额但页面还是旧数字」。
- * 0 表示该维度不限额（与 TenantLimitResolver / UsageService.ratio 口径一致）。
+ * 限额语义：{@code -1} = 不限额，{@code 0} = 禁止（额度为零），{@code >0} = 上限。
  */
 @Service
 public class AdminLimitService {
@@ -40,9 +40,9 @@ public class AdminLimitService {
                 || tenants.findActiveTenantId(tenantId) == null) {
             throw new BusinessException(ErrorCode.WF_NOT_FOUND_001, "resource not found");
         }
-        if (callLimit == null || tokenLimit == null || callLimit < 0 || tokenLimit < 0) {
+        if (callLimit == null || tokenLimit == null || callLimit < -1 || tokenLimit < -1) {
             throw new BusinessException(ErrorCode.COM_VALIDATION_001,
-                    "callLimit and tokenLimit are required and must be >= 0");
+                    "callLimit and tokenLimit are required; -1 = unlimited, >= 0 = cap");
         }
         String period = BudgetLedgerMapper.currentPeriod();
         budgetService.updateLimit(tenantId, callLimit, tokenLimit, actorId, period);

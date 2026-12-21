@@ -9,29 +9,33 @@ defineOptions({ name: 'TenantLimitsDialog' })
 const props = defineProps<{ tenant: AdminTenantUsage }>()
 const emit = defineEmits<{ close: []; saved: [tenantId: string] }>()
 
-const callLimit = ref(String(props.tenant.ownCallLimit ?? 0))
-const tokenLimit = ref(String(props.tenant.ownTokenLimit ?? 0))
+const callLimit = ref(String(props.tenant.ownCallLimit ?? -1))
+const tokenLimit = ref(String(props.tenant.ownTokenLimit ?? -1))
 const busy = ref(false)
 const error = ref<string | null>(null)
 const errorDetail = ref<string | null>(null)
 
 function effectiveText(value: number | null | undefined): string {
-  if (value == null) return '无上限'
-  if (value === 0) return '不限'
+  if (value == null || value < 0) return '不限'
+  if (value === 0) return '禁止'
   return value.toLocaleString('en-US')
 }
 
 function parseLimit(raw: string | number, label: string): number | null {
   const text = String(raw ?? '').trim()
   if (!text) {
-    error.value = `请填写${label}（0 表示不限）`
+    error.value = `请填写${label}（-1 表示不限，0 表示禁止）`
     return null
   }
-  if (!/^\d+$/.test(text)) {
-    error.value = `${label}必须是非负整数（0 表示不限）`
+  if (!/^-?\d+$/.test(text)) {
+    error.value = `${label}必须是整数（-1 表示不限，0 表示禁止）`
     return null
   }
   const n = Number(text)
+  if (n < -1) {
+    error.value = `${label}不能小于 -1（-1 表示不限，0 表示禁止）`
+    return null
+  }
   if (!Number.isSafeInteger(n)) {
     error.value = `${label}数值过大`
     return null
@@ -100,7 +104,7 @@ async function save(): Promise<void> {
         class="af-faint"
         style="font-size: 11px; line-height: 1.7; margin: 0 0 10px"
       >
-        这里设置该租户<strong>自己的</strong>月度限额：0 表示该维度不限；修改会同步当前账期与后续账期。
+        这里设置该租户<strong>自己的</strong>月度限额：<code>-1</code> 表示该维度不限，<code>0</code> 表示禁止（额度为零），正整数为上限；修改会同步当前账期与后续账期。
         子空间取继承链上的最小值，当前有效限额为
         <span class="mono">{{ effectiveText(tenant.effectiveCallLimit) }} calls / {{ effectiveText(tenant.effectiveTokenLimit) }} tokens</span>
         <template v-if="tenant.inherited">
@@ -124,21 +128,21 @@ async function save(): Promise<void> {
         </div>
       </div>
 
-      <label class="af-label">月度调用次数上限（calls，0 = 不限）</label>
+      <label class="af-label">月度调用次数上限（calls，-1 = 不限，0 = 禁止）</label>
       <input
         v-model="callLimit"
         class="af-input mono"
         type="number"
-        min="0"
+        min="-1"
         step="1"
         @keyup.enter="save"
       >
-      <label class="af-label">月度 token 上限（tokens，0 = 不限）</label>
+      <label class="af-label">月度 token 上限（tokens，-1 = 不限，0 = 禁止）</label>
       <input
         v-model="tokenLimit"
         class="af-input mono"
         type="number"
-        min="0"
+        min="-1"
         step="1"
         @keyup.enter="save"
       >

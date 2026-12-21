@@ -39,8 +39,8 @@ public interface WorkflowDefinitionMapper {
     @Select("<script>"
             + "SELECT seq, id, tenant_id AS tenantId, name, description, status,"
             + " current_version_id AS currentVersionId, max_concurrent AS maxConcurrent,"
-            + " draft_dsl AS draftDsl,"
-            + " draft_checksum AS draftChecksum, created_by AS createdBy,"
+            + " draft_dsl AS draftDsl, draft_checksum AS draftChecksum,"
+            + " created_by AS createdBy,"
             + " created_at AS createdAt, updated_at AS updatedAt"
             + " FROM workflow_definition"
             + " WHERE tenant_id = #{tenantId} AND deleted_at IS NULL AND seq &gt; #{afterSeq}"
@@ -76,7 +76,7 @@ public interface WorkflowDefinitionMapper {
     int softDelete(@Param("id") String id, @Param("tenantId") String tenantId);
 
     /**
-     * 删除工作流时同步停用其外部触发器（AF3-20）。
+     * 删除工作流时同步停用其外部触发器。
      * 放在本 mapper 而非注入 trigger 包的 mapper，避免 workflow ↔ trigger 包依赖成环；
      * 调用方与 softDelete 处于同一事务。
      */

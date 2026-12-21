@@ -53,6 +53,8 @@ class IdempotencyLedger:
         self._records: dict[str, SideEffectRecord] = {}
         # operationId -> fingerprint：检测同键异参
         self._operation_fingerprints: dict[str, str] = {}
+        # fingerprint -> keys：跨槽位/跨 operationId 查找同参数记录
+        self._fp_index: dict[str, set[str]] = {}
 
     @classmethod
     def from_events(cls, execution_id: uuid.UUID | str, events: list[Event]) -> IdempotencyLedger:
@@ -85,6 +87,7 @@ class IdempotencyLedger:
                     existing.needs_reconciliation = True
                 return
             key = idempotency_key_from_op(op, fp)
+            self._fp_index.setdefault(fp, set()).add(key)
             self._records.setdefault(
                 key,
                 SideEffectRecord(
@@ -136,6 +139,19 @@ class IdempotencyLedger:
     def has_completed_result(self, key: str) -> bool:
         rec = self._records.get(key)
         return rec is not None and rec.status == "COMPLETED" and rec.result is not None
+
+    def unknown_key_for_fingerprint(self, fingerprint: str) -> str | None:
+        """返回同 fingerprint 的任一 UNKNOWN 记录 key（跨槽位）。
+
+        模型在结果 UNKNOWN 后换 step/index 槽位重放同一参数会生成新槽位 key，
+        绕过 NONE→HALT 保护再次出网。这里按参数指纹反查，命中同参的 UNKNOWN
+        记录即返回其 key，调用方据此硬停转人工对账。
+        """
+        for key in self._fp_index.get(fingerprint, ()):
+            rec = self._records.get(key)
+            if rec is not None and rec.status == "UNKNOWN":
+                return key
+        return None
 
     def check_no_conflict(self, operation_id: str, fingerprint: str) -> None:
         """同键异参校验：调用外部副作用前必须执行。"""

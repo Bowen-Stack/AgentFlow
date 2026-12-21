@@ -70,7 +70,8 @@ public class AuthService {
     public LoginResult issueFor(UserMapper.UserRow user) {
         List<String> roles = "ADMIN".equals(user.platformRole())
                 ? List.of("USER", "ADMIN") : List.of("USER");
-        return new LoginResult(user.id(), jwtService.issue(user.id(), roles), ttlSeconds);
+        return new LoginResult(user.id(),
+                jwtService.issue(user.id(), roles, user.tokenEpoch()), ttlSeconds);
     }
 
     public LoginResult login(String email, String password, String remoteKey) {

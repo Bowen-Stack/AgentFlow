@@ -101,6 +101,7 @@ class _PayConnector:
         timeout_ms: int,
         trace_id: str,
         space_id: str = "",
+        capability: str | None = None,
     ) -> CommandResult:
         cached = await self._r.get(f"af:pay:result:{call_id}")
         if cached is not None:

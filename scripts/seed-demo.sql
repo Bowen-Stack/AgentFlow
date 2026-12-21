@@ -18,11 +18,11 @@ UPDATE tenant SET parent_id = 't-team-core'
 
 -- bcrypt(AF_DEMO_PASSWORD 或 agentflow123, cost 12)
 INSERT INTO app_user (id, email, password_hash, display_name, platform_role) VALUES
-  ('u-admin', 'admin@agentflow.dev', '$2b$12$vQAHEqZSUQhKJUTBtkyoQeTW2yzZ9/Nos8qYt9/GyKeXLPyllZTAC', 'Demo Admin', 'ADMIN'),
-  ('u-editor', 'editor@agentflow.dev', '$2b$12$vQAHEqZSUQhKJUTBtkyoQeTW2yzZ9/Nos8qYt9/GyKeXLPyllZTAC', 'Demo Editor', 'USER'),
-  ('u-viewer', 'viewer@agentflow.dev', '$2b$12$vQAHEqZSUQhKJUTBtkyoQeTW2yzZ9/Nos8qYt9/GyKeXLPyllZTAC', 'Demo Viewer', 'USER'),
-  ('u-beta', 'beta@agentflow.dev', '$2b$12$vQAHEqZSUQhKJUTBtkyoQeTW2yzZ9/Nos8qYt9/GyKeXLPyllZTAC', 'Beta Editor', 'USER'),
-  ('u-orgadm', 'orgadmin@agentflow.dev', '$2b$12$vQAHEqZSUQhKJUTBtkyoQeTW2yzZ9/Nos8qYt9/GyKeXLPyllZTAC', 'Org Admin', 'USER')
+  ('u-admin', 'admin@agentflow.dev', '$2b$12$JROAluQ98MjgPVZuE2WyguRUcGBqvNVhIwfZ8V1E4Tblqo.Lrp5hm', 'Demo Admin', 'ADMIN'),
+  ('u-editor', 'editor@agentflow.dev', '$2b$12$JROAluQ98MjgPVZuE2WyguRUcGBqvNVhIwfZ8V1E4Tblqo.Lrp5hm', 'Demo Editor', 'USER'),
+  ('u-viewer', 'viewer@agentflow.dev', '$2b$12$JROAluQ98MjgPVZuE2WyguRUcGBqvNVhIwfZ8V1E4Tblqo.Lrp5hm', 'Demo Viewer', 'USER'),
+  ('u-beta', 'beta@agentflow.dev', '$2b$12$JROAluQ98MjgPVZuE2WyguRUcGBqvNVhIwfZ8V1E4Tblqo.Lrp5hm', 'Beta Editor', 'USER'),
+  ('u-orgadm', 'orgadmin@agentflow.dev', '$2b$12$JROAluQ98MjgPVZuE2WyguRUcGBqvNVhIwfZ8V1E4Tblqo.Lrp5hm', 'Org Admin', 'USER')
 ON DUPLICATE KEY UPDATE password_hash = VALUES(password_hash);
 
 -- 三级继承验证：u-orgadm 只在 ORG 上是 ADMIN，可继承进入 Core Team 与 Space Alpha/Beta

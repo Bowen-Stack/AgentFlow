@@ -13,7 +13,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 用户数据导出与账号注销（AF3-38）。
+ * 用户数据导出与账号注销。
  *
  * <p>注销规则：
  * <ul>
@@ -185,9 +185,12 @@ public class AccountService {
         for (String tenantId : tenants) {
             String role = directRole.get(tenantId);
             int owned = ownedCounts.getOrDefault(tenantId, 0);
+            // 资源接收人优先 OWNER 再按创建时间，避免普通 ADMIN 抢在 OWNER
+            // 之前接收原属主资源（旧实现 ORDER BY created_at 不区分角色）。
             List<String> otherAdmins = jdbc.queryForList(
                     "SELECT user_id FROM tenant_member WHERE tenant_id = ? AND user_id <> ?"
-                            + " AND role IN ('OWNER','ADMIN') ORDER BY created_at",
+                            + " AND role IN ('OWNER','ADMIN')"
+                            + " ORDER BY (role = 'OWNER') DESC, created_at",
                     String.class, tenantId, userId);
             if (otherAdmins.isEmpty()) {
                 boolean isAdmin = "OWNER".equals(role) || "ADMIN".equals(role);
@@ -230,8 +233,9 @@ public class AccountService {
         // 成员关系、刷新令牌与账号本身
         jdbc.update("DELETE FROM tenant_member WHERE user_id = ?", userId);
         refreshTokens.revokeAllForUser(userId);
-        jdbc.update("UPDATE app_user SET status = 'DISABLED', deleted_at = NOW(3)"
-                + " WHERE id = ? AND deleted_at IS NULL", userId);
+        // 同时自增 token_epoch，其他终端已签发的 access token 下一次请求即 401
+        jdbc.update("UPDATE app_user SET status = 'DISABLED', deleted_at = NOW(3),"
+                + " token_epoch = token_epoch + 1 WHERE id = ? AND deleted_at IS NULL", userId);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("deleted", true);
         result.put("transferredTo", targetByTenant);

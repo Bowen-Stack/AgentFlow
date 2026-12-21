@@ -16,7 +16,7 @@ import java.util.Map;
  * 最小值，还记下**是哪个租户卡住了这一维**（{@code limitedByToken} / {@code limitedByCall}），
  * 两个维度分开记：调用与 token 的重量级可以不同，卡住它们的不一定是同一个祖先。
  *
- * <p>「无上限」用 {@code null} 表达（没有账本行，或限额字段 &lt;= 0）。不要用
+ * <p>「无上限」用 {@code null} 表达（没有账本行，或限额字段为负数 {@code -1}；0 表示额度为零，是有效约束）。不要用
  * {@code Long.MAX_VALUE} 冒充：它会一路冒到 JSON 与进度条上，前端还得反推这个魔数是什么意思。
  * {@link UsageService#ratio} 的口径一致——那里同样把「没有有效限额」折算成 0 利用率。
  */
@@ -47,7 +47,7 @@ final class TenantLimitResolver {
      */
     static List<ResolvedTenant> resolve(List<TenantMapper.TenantRow> tenants,
                                         Map<String, BudgetLedgerRow> ledger) {
-        // 整棵租户树只建一次索引（AF3-47）：旧实现在每个租户的 resolveOne 里重建 byId，
+        // 整棵租户树只建一次索引：旧实现在每个租户的 resolveOne 里重建 byId，
         // 租户多时是 O(n^2)；层级解析只需要按 id 查父节点。
         Map<String, TenantMapper.TenantRow> byId = new LinkedHashMap<>();
         for (TenantMapper.TenantRow row : tenants) {
@@ -110,8 +110,8 @@ final class TenantLimitResolver {
                 callLimit, tokenLimit,
                 callBy, nameOf(byId, callBy), tokenBy, nameOf(byId, tokenBy),
                 inherited, state(callLimit, tokenLimit, callsUsed, tokensUsed),
-                UsageService.ratio(callsUsed, callLimit == null ? 0 : callLimit),
-                UsageService.ratio(tokensUsed, tokenLimit == null ? 0 : tokenLimit));
+                UsageService.ratio(callsUsed, callLimit == null ? -1 : callLimit),
+                UsageService.ratio(tokensUsed, tokenLimit == null ? -1L : tokenLimit));
     }
 
     /**
@@ -135,13 +135,13 @@ final class TenantLimitResolver {
         return near ? "near" : "ok";
     }
 
-    /** 限额字段为 0 或负数代表「没设限额」，与 ratio 的口径一致。 */
+    /** 限额字段为负数（-1）代表「没设限额」；0 表示额度为零（禁止），是有效约束。 */
     private static Integer limitOrNull(int limit) {
-        return limit <= 0 ? null : limit;
+        return limit < 0 ? null : limit;
     }
 
     private static Long limitOrNull(long limit) {
-        return limit <= 0 ? null : limit;
+        return limit < 0 ? null : limit;
     }
 
     private static boolean differs(String id, String selfId) {

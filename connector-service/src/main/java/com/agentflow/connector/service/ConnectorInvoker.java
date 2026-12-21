@@ -109,12 +109,20 @@ public class ConnectorInvoker {
 
     public record InvokeCommand(String tenantId, String connectorId, String callId,
                                 String operation, Map<String, Object> params, int timeoutMs,
-                                String traceId, String mcpMethod) {
+                                String traceId, String mcpMethod, String capability) {
         /** 非 MCP 调用与既有测试沿用 7 参形态；mcpMethod 缺省 null 即 tools/call。 */
         public InvokeCommand(String tenantId, String connectorId, String callId,
                              String operation, Map<String, Object> params, int timeoutMs,
                              String traceId) {
-            this(tenantId, connectorId, callId, operation, params, timeoutMs, traceId, null);
+            this(tenantId, connectorId, callId, operation, params, timeoutMs, traceId, null, null);
+        }
+
+        /** 兼容携带 mcpMethod、未声明幂等能力的调用。 */
+        public InvokeCommand(String tenantId, String connectorId, String callId,
+                             String operation, Map<String, Object> params, int timeoutMs,
+                             String traceId, String mcpMethod) {
+            this(tenantId, connectorId, callId, operation, params, timeoutMs, traceId,
+                    mcpMethod, null);
         }
     }
 
@@ -299,8 +307,11 @@ public class ConnectorInvoker {
             try {
                 // Redis 缓存未命中时，DB 持久化账本是最终去重闸门。
                 // 稳定 callId = operationId#fingerprint（引擎下发），跨崩溃恢复 attempt 不变。
+                // 把工具声明的幂等能力传给账本——UNKNOWN 记录的「能否安全重放」
+                // 由能力决定（KEY_BASED/IDEMPOTENT 可用稳定键重放；NONE/QUERYABLE 转人工）。
                 SideEffectLedger.LedgerResult decision = ledger.acquire(
-                        cmd.callId(), cmd.tenantId(), cmd.connectorId(), cmd.operation());
+                        cmd.callId(), cmd.tenantId(), cmd.connectorId(), cmd.operation(),
+                        cmd.capability());
                 switch (decision.decision()) {
                     case REUSE_RESULT -> {
                         Map<String, Object> data = decision.result();

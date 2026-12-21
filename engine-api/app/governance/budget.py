@@ -246,11 +246,15 @@ class BudgetLedger:
         tokens: int,
         *,
         generation: int | None = None,
+        limit: int | None = None,
     ) -> None:
         """记入一笔已发生但未预占的实际用量（如 MCP sampling），不触碰 inflight。
 
         带 generation 时同样丢弃旧代次写入；乐观冲突重试耗尽后退化为原子 INCRBY，
         失败向上抛出（由调用方记录 ERROR 或重试，不静默丢失）。
+
+        传入 {@code limit} 时写入值被钳在 [0, limit]，补记不会再让执行预算
+        键超过上限（此前是 current + amount 无条件累加，可突破 tokenBudget）。
         """
         amount = int(tokens)
         if amount <= 0:
@@ -273,11 +277,14 @@ class BudgetLedger:
                             )
                             return
                     current = int(await pipe.get(key) or 0)
+                    target = current + amount
+                    if limit is not None and limit >= 0:
+                        target = min(target, limit)
                     pipe.multi()
                     if generation is not None:
                         pipe.set(epoch_key, generation)
                         pipe.expire(epoch_key, BUDGET_KEY_TTL_SECONDS)
-                    pipe.set(key, current + amount)
+                    pipe.set(key, max(current, target))
                     pipe.expire(key, BUDGET_KEY_TTL_SECONDS)
                     await pipe.execute()
                     return
@@ -292,13 +299,18 @@ class BudgetLedger:
             if current_epoch > generation:
                 logger.info("stale budget charge discarded in fallback")
                 return
-        async with self._r.pipeline() as pipe:
-            if generation is not None:
-                pipe.set(epoch_key, generation)
-                pipe.expire(epoch_key, BUDGET_KEY_TTL_SECONDS)
-            pipe.incrby(key, amount)
-            pipe.expire(key, BUDGET_KEY_TTL_SECONDS)
-            await pipe.execute()
+        if limit is not None and limit >= 0:
+            current = int(await self._r.get(key) or 0)
+            target = min(current + amount, limit)
+            await self._r.set(key, max(current, target), ex=BUDGET_KEY_TTL_SECONDS)
+        else:
+            async with self._r.pipeline() as pipe:
+                if generation is not None:
+                    pipe.set(epoch_key, generation)
+                    pipe.expire(epoch_key, BUDGET_KEY_TTL_SECONDS)
+                pipe.incrby(key, amount)
+                pipe.expire(key, BUDGET_KEY_TTL_SECONDS)
+                await pipe.execute()
         logger.warning("budget charge degraded to non-atomic execution_key=%s", key)
 
     async def used(self, execution_id: uuid.UUID | str) -> int:

@@ -56,7 +56,7 @@ public class EngineProxyController {
             @Value("${agentflow.engine.circuit-breaker.cooldown-ms:30000}") long cooldownMs,
             @Value("${agentflow.engine.proxy.read-timeout-ms:5000}") int readTimeoutMs,
             @Value("${agentflow.engine.proxy.preview-read-timeout-ms:130000}") int previewReadTimeoutMs) {
-        // 普通代理调用（事件尾读、取消、状态查询等）应快速失败（AF3-31）：短读超时 + 熔断，
+        // 普通代理调用（事件尾读、取消、状态查询等）应快速失败：短读超时 + 熔断，
         // 依赖不可用时不再挂 30 秒。试跑节点有独立的 120s 执行时限，单独走长超时客户端（AF-09）。
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(2_000);

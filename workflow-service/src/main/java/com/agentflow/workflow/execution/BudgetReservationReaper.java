@@ -7,7 +7,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * 预占泄漏回收（AF3-07）：进程在预占与结算之间崩溃（尤其试跑没有执行行可被看护收口）时，
+ * 预占泄漏回收：进程在预占与结算之间崩溃（尤其试跑没有执行行可被看护收口）时，
  * 超时未结算的 budget_reservation 会被释放，避免额度被永久占用。
  */
 @Component

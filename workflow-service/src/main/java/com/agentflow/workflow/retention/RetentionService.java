@@ -7,13 +7,14 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 /**
- * 数据保留期与归档清理（AF3-38）。
+ * 数据保留期与归档清理。
  *
  * <p>执行索引（workflow_execution）与节点索引（node_execution）超过保留期后，先把终态
  * 执行与节点写入归档表（*_archive，字段完整保留），再从在线表删除；默认保留 90 天，
@@ -37,9 +38,11 @@ public class RetentionService {
     private final int auditDays;
     private final int eventDays;
     private final int nodeIoDays;
+    private final int archiveDays;
     private final int batchSize;
     private volatile boolean auditCleanupWarned;
 
+    @Autowired
     public RetentionService(
             JdbcTemplate jdbc,
             @Value("${agentflow.retention.enabled:true}") boolean enabled,
@@ -47,6 +50,7 @@ public class RetentionService {
             @Value("${agentflow.retention.audit-days:0}") int auditDays,
             @Value("${agentflow.retention.event-days:90}") int eventDays,
             @Value("${agentflow.retention.node-io-days:90}") int nodeIoDays,
+            @Value("${agentflow.retention.archive-days:180}") int archiveDays,
             @Value("${agentflow.retention.batch-size:500}") int batchSize) {
         this.jdbc = jdbc;
         this.enabled = enabled;
@@ -54,7 +58,14 @@ public class RetentionService {
         this.auditDays = Math.max(0, auditDays);
         this.eventDays = Math.max(0, eventDays);
         this.nodeIoDays = Math.max(0, nodeIoDays);
+        this.archiveDays = Math.max(0, archiveDays);
         this.batchSize = Math.max(10, batchSize);
+    }
+
+    /** 兼容旧单测/手工构造：归档保留期取默认 180 天。 */
+    public RetentionService(JdbcTemplate jdbc, boolean enabled, int executionDays, int auditDays,
+                            int eventDays, int nodeIoDays, int batchSize) {
+        this(jdbc, enabled, executionDays, auditDays, eventDays, nodeIoDays, 180, batchSize);
     }
 
     @Scheduled(cron = "${agentflow.retention.cron:0 15 3 * * *}")
@@ -76,6 +87,7 @@ public class RetentionService {
         report.put("enabled", enabled);
         report.put("executionDays", executionDays);
         report.put("auditDays", auditDays);
+        report.put("archiveDays", archiveDays);
         report.put("eventDays", eventDays);
         report.put("nodeIoDays", nodeIoDays);
         report.put("eventsHandledByEngine", true);
@@ -85,11 +97,15 @@ public class RetentionService {
             report.put("executionsArchived", archiveExecutions(cutoff));
             report.put("nodesDeleted", deleteArchivedNodes());
             report.put("executionsDeleted", deleteArchivedExecutions());
+            report.put("archiveNodesDeleted", purgeArchive("node_execution_archive"));
+            report.put("archiveExecutionsDeleted", purgeArchive("workflow_execution_archive"));
         } else {
             report.put("nodesArchived", 0);
             report.put("executionsArchived", 0);
             report.put("nodesDeleted", 0);
             report.put("executionsDeleted", 0);
+            report.put("archiveNodesDeleted", 0);
+            report.put("archiveExecutionsDeleted", 0);
         }
         report.put("auditDeleted", auditDays > 0 ? purgeAudit(auditDays) : 0);
         return report;
@@ -145,12 +161,27 @@ public class RetentionService {
     }
 
     private int deleteArchivedNodes() {
+        return deleteOnlineRowsPresentInArchive("node_execution", "node_execution_archive");
+    }
+
+    private int deleteArchivedExecutions() {
+        return deleteOnlineRowsPresentInArchive("workflow_execution", "workflow_execution_archive");
+    }
+
+    /**
+     * 删除在线表中仍在归档表里的行，每轮最多 {@code batchSize} 行。
+     *
+     * <p>子查询先 JOIN 在线表，保证取到的 id 每轮都能真正删掉一批（旧写法从归档表
+     * 取前 N 个 id，第一轮之后永远取到同一批已不在线的 id，删除数恒为 0）。
+     * 表名只来自本类内部的固定常量，不存在拼接注入。
+     */
+    private int deleteOnlineRowsPresentInArchive(String onlineTable, String archiveTable) {
         int removed = 0;
         for (int round = 0; round < 200; round++) {
-            // MySQL 不支持 LIMIT 出现在 IN 子查询里：再包一层派生表限定批次
-            int n = jdbc.update("DELETE FROM node_execution WHERE id IN"
-                    + " (SELECT id FROM (SELECT id FROM node_execution_archive LIMIT ?)"
-                    + " AS doomed)", batchSize);
+            int n = jdbc.update("DELETE FROM " + onlineTable + " WHERE id IN"
+                    + " (SELECT id FROM (SELECT a.id FROM " + archiveTable + " a"
+                    + " JOIN " + onlineTable + " o ON o.id = a.id LIMIT ?) AS doomed)",
+                    batchSize);
             removed += n;
             if (n < batchSize) {
                 break;
@@ -159,12 +190,24 @@ public class RetentionService {
         return removed;
     }
 
-    private int deleteArchivedExecutions() {
+    /**
+     * 清理超过归档保留期的归档行。归档保留期必须大于在线保留期（否则会先删归档导致
+     * 在线行永远对不上账），不满足时跳过并告警。
+     */
+    private int purgeArchive(String archiveTable) {
+        if (archiveDays <= 0) {
+            return 0;
+        }
+        if (archiveDays <= executionDays) {
+            log.warn("archive-days({}) must be greater than execution-days({}); skip archive purge",
+                    archiveDays, executionDays);
+            return 0;
+        }
+        Timestamp cutoff = Timestamp.from(Instant.now().minus(archiveDays, ChronoUnit.DAYS));
         int removed = 0;
         for (int round = 0; round < 200; round++) {
-            int n = jdbc.update("DELETE FROM workflow_execution WHERE id IN"
-                    + " (SELECT id FROM (SELECT id FROM workflow_execution_archive LIMIT ?)"
-                    + " AS doomed)", batchSize);
+            int n = jdbc.update("DELETE FROM " + archiveTable
+                    + " WHERE archived_at < ? ORDER BY archived_at LIMIT ?", cutoff, batchSize);
             removed += n;
             if (n < batchSize) {
                 break;

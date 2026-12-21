@@ -263,6 +263,17 @@ public class ExecutionService {
                     "workflow already has " + def.maxConcurrent() + " running executions");
         }
 
+        // 预占时按月度剩余额度钳制过的 token 预算才是本次执行真正可用的上限
+        int effectiveTokenBudget = claim.effectiveTokenBudget() != null
+                ? claim.effectiveTokenBudget() : tokenBudget;
+        if (effectiveTokenBudget < tokenBudget) {
+            audit.publish(AuditMessage.of(tenantId, executionId, userId,
+                    "WF_POLICY_CLAMPED", Map.of("definitionId", definitionId,
+                            "reason", "MONTHLY_TOKEN_BUDGET_REMAINING",
+                            "requested", "tokenBudget=" + tokenBudget,
+                            "effective", "tokenBudget=" + effectiveTokenBudget)));
+        }
+
         Map<String, Object> engineRequest = new LinkedHashMap<>();
         engineRequest.put("executionId", executionId);
         engineRequest.put("definitionId", definitionId);
@@ -274,7 +285,7 @@ public class ExecutionService {
         engineRequest.put("versionSnapshot", readJson(version.dslJson()));
         engineRequest.put("authorizedConnectorIds", authorizedFor(tenantId));
         engineRequest.put("initialVariables", maskedVars);
-        engineRequest.put("policy", Map.of("tokenBudget", tokenBudget,
+        engineRequest.put("policy", Map.of("tokenBudget", effectiveTokenBudget,
                 "maxSteps", maxSteps, "deadlineMs", deadlineMs));
         engineRequest.put("traceId", traceId);
         Map<String, Object> dispatch;
@@ -464,12 +475,14 @@ public class ExecutionService {
         }
         // 试跑同样会消耗真实模型额度：与正式执行走同一套原子预占，再叠加按用户的频率限制。
         String previewReservationId = null;
+        int previewTokenBudget = defaultTokenBudget;
         if (budgetService != null) {
             String reservationId = UUID.randomUUID().toString();
             try {
-                budgetService.reservePreview(tenant.tenantId(), reservationId,
-                        BudgetLedgerMapper.currentPeriod());
+                var previewReservation = budgetService.reservePreview(tenant.tenantId(),
+                        reservationId, BudgetLedgerMapper.currentPeriod(), defaultTokenBudget);
                 previewReservationId = "preview:" + reservationId;
+                previewTokenBudget = (int) Math.min(Integer.MAX_VALUE, previewReservation.tokens());
             } catch (BusinessException e) {
                 if (e.errorCode() == ErrorCode.WF_BUDGET_001) {
                     audit.publish(AuditMessage.of(tenant.tenantId(), null, tenant.userId(),
@@ -506,7 +519,7 @@ public class ExecutionService {
         request.put("spaceId", tenant.tenantId());
         request.put("requestedBy", tenant.userId());
         request.put("authorizedConnectorIds", authorizedFor(tenant.tenantId()));
-        request.put("tokenBudget", defaultTokenBudget);
+        request.put("tokenBudget", previewTokenBudget);
         request.put("timeoutMs", PREVIEW_TIMEOUT_MS);
 
         Map<String, Object> result;

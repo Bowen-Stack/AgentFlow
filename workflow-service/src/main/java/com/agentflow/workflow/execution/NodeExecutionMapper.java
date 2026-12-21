@@ -20,7 +20,7 @@ public interface NodeExecutionMapper {
             + " #{model}, #{retryCount}, #{errorCode}, #{errorMessage}, #{startedAt},"
             + " #{finishedAt})"
             + " ON DUPLICATE KEY UPDATE"
-            // AF3-24 单调性保护：节点进入终态（SUCCEEDED/FAILED/SKIPPED/CANCELLED）后，
+            //  单调性保护：节点进入终态（SUCCEEDED/FAILED/SKIPPED/CANCELLED）后，
             // 乱序或重放的 SCHEDULED/RUNNING/SUSPENDED 事件不得把它覆盖回运行中。
             // finished_at 必须在 status 赋值之前求值（MySQL 按赋值顺序生效），否则会读到新状态。
             + " finished_at = IF(status IN ('SUCCEEDED','FAILED','SKIPPED','CANCELLED'),"

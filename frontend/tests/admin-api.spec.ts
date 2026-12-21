@@ -34,15 +34,15 @@ describe('管理端接口封装', () => {
 
   it('标记结果未知与删除改为 POST 请求体携带 idempotencyKey（不再放进路径）', async () => {
     const key = 'exec-1/tool_1#abc123'
-    await adminApi.markSideEffectUnknown(key)
+    await adminApi.markSideEffectUnknown(key, '人工核查')
     expect(httpMocks.post).toHaveBeenCalledWith(
       '/admin/connectors/side-effects/mark-unknown',
-      { idempotencyKey: key },
+      { idempotencyKey: key, reason: '人工核查' },
     )
-    await adminApi.deleteSideEffect(key)
+    await adminApi.deleteSideEffect(key, '误操作需重放')
     expect(httpMocks.post).toHaveBeenLastCalledWith(
       '/admin/connectors/side-effects/delete',
-      { idempotencyKey: key },
+      { idempotencyKey: key, reason: '误操作需重放', confirmText: 'DELETE' },
     )
     expect(httpMocks.del).not.toHaveBeenCalled()
   })

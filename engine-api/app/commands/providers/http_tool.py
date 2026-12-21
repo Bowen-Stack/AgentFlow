@@ -40,6 +40,7 @@ class HttpToolConnector:
         trace_id: str,
         space_id: str = "",
         mcp_method: str | None = None,
+        capability: str | None = None,
     ) -> CommandResult:
         started = time.monotonic()
         body = {
@@ -52,6 +53,10 @@ class HttpToolConnector:
         }
         if mcp_method is not None:
             body["mcpMethod"] = mcp_method
+        if capability is not None:
+            # 把工具声明的幂等能力透传给 connector-service，账本据此决定
+            # UNKNOWN 记录能否用同一稳定键安全重放。
+            body["capability"] = capability
         # W3C traceparent 必须随调用一起过来：connector-service 的 TraceIdFilter 优先读它，
         # 只传 body.traceId 时 Java 侧会新起一个 traceId，Python span 与 Java 日志断链，
         # 「工具失败发生在哪一跳」就查不出来了。

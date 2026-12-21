@@ -6,7 +6,7 @@ import java.lang.reflect.Method;
 import org.apache.ibatis.annotations.Select;
 import org.junit.jupiter.api.Test;
 
-/** AF3-20：调度扫描必须排除已删除工作流名下的触发器。 */
+/** 调度扫描必须排除已删除工作流名下的触发器。 */
 class WorkflowTriggerMapperSqlTest {
 
     @Test

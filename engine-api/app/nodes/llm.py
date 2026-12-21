@@ -132,6 +132,14 @@ class LlmExecutor:
             raise PiiBlockedError()
 
         provider = self._provider_for(cfg, ctx.authorized_connector_ids)
+        # 开启语义缓存时每次文本补全会先做一次 query embedding（未命中还会
+        # 再写一次缓存），这部分外部计费此前既未预占也不计入用量。这里按 prompt
+        # 估算 2 倍 token 并入预占与结算（缓存关闭时为 0）。
+        cache_overhead = (
+            2 * estimate_tokens(prompt)
+            if cfg.output_mode == "text" and bool(getattr(provider, "cache_enabled", False))
+            else 0
+        )
 
         # 推理型模型的思维链与正文共用 max_tokens：DSL 默认的 1024 常被思考吃光，
         # 上游回一个空 content，节点以 LLM-RESPONSE-001 失败。下发前抬到下限，
@@ -155,7 +163,7 @@ class LlmExecutor:
 
         # 预算预占：预留 = promptTokens + maxTokens，生成上限钳到剩余额度
         grant: int | None = None
-        prompt_tokens = estimate_tokens(prompt + (system or ""))
+        prompt_tokens = estimate_tokens(prompt + (system or "")) + cache_overhead
         if ctx.policy.token_budget is not None and ctx.budget is not None:
             grant = await reserve_budget(
                 ctx.budget,
@@ -382,7 +390,11 @@ class LlmExecutor:
                 generation=ctx.fencing_token,
             )
             error_cls = TransientNodeError if result.transient else PermanentNodeError
-            raise error_cls(error_code, "llm command failed")
+            detail = (result.extra or {}).get("detail") or ""
+            message = f"llm command failed ({error_code})"
+            if detail:
+                message += f": {detail}"
+            raise error_cls(error_code, message)
 
         # provider 可能把占位模型名回落到服务端默认模型；审计需记录真实下发的模型名
         resolved_model = str(result.extra.get("model") or cfg.model)
@@ -418,11 +430,12 @@ class LlmExecutor:
                 **({"requestedModel": cfg.model} if resolved_model != cfg.model else {}),
             },
         )
+        actual_tokens = result.token_usage + cache_overhead
         await settle_budget_quietly(
             ctx.budget,
             ctx.execution_id,
             grant,
-            result.token_usage,
+            actual_tokens,
             node_key=ctx.node_key,
             generation=ctx.fencing_token,
         )
@@ -475,7 +488,7 @@ class LlmExecutor:
                     else {}
                 ),
             },
-            token_used=result.token_usage,
+            token_used=actual_tokens,
         )
 
     @staticmethod

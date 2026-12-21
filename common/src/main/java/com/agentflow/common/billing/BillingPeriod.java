@@ -5,7 +5,7 @@ import java.time.YearMonth;
 import java.time.ZoneId;
 
 /**
- * 计费/用量账期的唯一时间口径（AF3-41）。
+ * 计费/用量账期的唯一时间口径。
  *
  * <p>历史实现里账期在 Java 侧固定按 Asia/Shanghai 计算，而管理端账期校验与用量日统计
  * 又各自调用 {@code YearMonth.now()} / {@code LocalDate.now()}（跟随 JVM 默认时区）。

@@ -49,7 +49,7 @@ public class InternalConnectorController {
         }
         InvokeResult result = invoker.invoke(new InvokeCommand(body.tenantId(), id,
                 body.callId(), body.operation(), body.params(), timeoutMs, body.traceId(),
-                body.mcpMethod()));
+                body.mcpMethod(), body.capability()));
         return new InvokeResponse(result.ok(), result.data(), result.errorCode(),
                 result.transientError(), result.latencyMs());
     }

@@ -4,7 +4,9 @@ import com.agentflow.connector.domain.ConnectorRepository;
 import com.agentflow.connector.domain.ConnectorRepository.SideEffectRow;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -14,12 +16,23 @@ import org.springframework.stereotype.Service;
  *
  * <p>Redis 故障时本类仍可独立工作（fail-open 保守化：宁可返回瞬时错误让调用方退避，
  * 也绝不静默放行一次结果未知的重复出网）。
+ *
+ * <p>结果未知（UNKNOWN）的记录不再对所有调用永久拒绝重放，而是按引擎声明的
+ * 幂等能力分流——{@code KEY_BASED} / {@code IDEMPOTENT} 的工具可用同一稳定键原子地
+ * 把 UNKNOWN 抢回 IN_PROGRESS 后重放（外部效果只发生一次）；{@code NONE} /
+ * {@code QUERYABLE} / 未声明能力仍返回 UNKNOWN_NEEDS_RECONCILIATION 转人工对账。
+ * 此前 ConnectorInvoker 对任何瞬时失败都置 UNKNOWN 并永久拒绝重放，导致工具自动重试、
+ * 崩溃恢复 SAFE_REPLAY 与模型 fallback 全部失效。
  */
 @Service
 public class DbSideEffectLedger implements SideEffectLedger {
 
     private static final Logger log = LoggerFactory.getLogger(DbSideEffectLedger.class);
     private static final ObjectMapper JSON = new ObjectMapper();
+    /** 与 claimSideEffect 的在途租约一致：120 秒。 */
+    private static final int LEASE_SECONDS = 120;
+    /** 允许用同一稳定键安全重放 UNKNOWN 记录的幂等能力。 */
+    private static final Set<String> REPLAYABLE = Set.of("KEY_BASED", "IDEMPOTENT");
 
     private final ConnectorRepository repo;
 
@@ -29,6 +42,12 @@ public class DbSideEffectLedger implements SideEffectLedger {
 
     @Override
     public LedgerResult acquire(String key, String tenantId, String connectorId, String operation) {
+        return acquire(key, tenantId, connectorId, operation, null);
+    }
+
+    @Override
+    public LedgerResult acquire(String key, String tenantId, String connectorId, String operation,
+                                String capability) {
         SideEffectRow existing;
         try {
             existing = repo.findSideEffect(key).orElse(null);
@@ -38,15 +57,7 @@ public class DbSideEffectLedger implements SideEffectLedger {
             return LedgerResult.of(Decision.IN_FLIGHT);
         }
         if (existing != null) {
-            if ("IN_PROGRESS".equals(existing.status())) {
-                // AF3-19：租约过期的在途记录原子转为 UNKNOWN（结果未知），不再永久 IN_FLIGHT
-                int expired = repo.expireStaleInProgress(key);
-                if (expired == 1) {
-                    log.warn("side-effect in-flight lease expired, marked UNKNOWN: {}", key);
-                    return LedgerResult.of(Decision.UNKNOWN_NEEDS_RECONCILIATION);
-                }
-            }
-            return decide(existing);
+            return handleExisting(existing, key, capability);
         }
         // 原子占位：插入成功说明拿到执行权；并发下另一个执行者先插入时返回 false，
         // 重新读一条（此时必然已存在）并按其状态决策。
@@ -69,24 +80,54 @@ public class DbSideEffectLedger implements SideEffectLedger {
         if (existing == null) {
             return LedgerResult.of(Decision.IN_FLIGHT);
         }
-        if ("IN_PROGRESS".equals(existing.status())
-                && repo.expireStaleInProgress(key) == 1) {
-            return LedgerResult.of(Decision.UNKNOWN_NEEDS_RECONCILIATION);
-        }
-        return decide(existing);
+        return handleExisting(existing, key, capability);
     }
 
-    private static LedgerResult decide(SideEffectRow row) {
-        return switch (row.status()) {
+    private LedgerResult handleExisting(SideEffectRow existing, String key, String capability) {
+        if ("IN_PROGRESS".equals(existing.status())) {
+            // 租约过期的在途记录原子转为 UNKNOWN（结果未知），不再永久 IN_FLIGHT。
+            int expired = repo.expireStaleInProgress(key);
+            if (expired == 1) {
+                log.warn("side-effect in-flight lease expired, marked UNKNOWN: {}", key);
+                return decideOnUnknown(key, capability);
+            }
+            return LedgerResult.of(Decision.IN_FLIGHT);
+        }
+        return switch (existing.status()) {
             case "COMPLETED" -> {
-                Map<String, Object> result = parseResult(row.resultJson());
+                Map<String, Object> result = parseResult(existing.resultJson());
                 yield result == null
                         ? LedgerResult.of(Decision.UNKNOWN_NEEDS_RECONCILIATION)
                         : LedgerResult.reuse(result);
             }
-            case "UNKNOWN" -> LedgerResult.of(Decision.UNKNOWN_NEEDS_RECONCILIATION);
+            case "UNKNOWN" -> decideOnUnknown(key, capability);
             default -> LedgerResult.of(Decision.IN_FLIGHT); // IN_PROGRESS
         };
+    }
+
+    /**
+     * UNKNOWN 记录的处置：幂等能力为 KEY_BASED/IDEMPOTENT 时原子抢回执行权重放；
+     * 其他能力保守转人工对账。抢回失败（并发重放/状态已变）时按在途让上游退避。
+     */
+    private LedgerResult decideOnUnknown(String key, String capability) {
+        if (!replayable(capability)) {
+            return LedgerResult.of(Decision.UNKNOWN_NEEDS_RECONCILIATION);
+        }
+        try {
+            if (repo.reclaimUnknownSideEffect(key, LEASE_SECONDS) == 1) {
+                log.info("replaying UNKNOWN side-effect with idempotency capability {}: {}",
+                        capability, key);
+                return LedgerResult.proceed();
+            }
+            return LedgerResult.of(Decision.IN_FLIGHT);
+        } catch (Exception e) {
+            log.warn("side-effect ledger reclaim failed for {}; refusing to replay: {}", key, e);
+            return LedgerResult.of(Decision.IN_FLIGHT);
+        }
+    }
+
+    static boolean replayable(String capability) {
+        return capability != null && REPLAYABLE.contains(capability.trim().toUpperCase(Locale.ROOT));
     }
 
     @SuppressWarnings("unchecked")

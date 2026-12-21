@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 管理端：知识库向量清理任务（AF3-16），可查询失败项并手动重试。 */
+/** 管理端：知识库向量清理任务，可查询失败项并手动重试。 */
 @RestController
 @RequestMapping("/api/v1/admin/knowledge/cleanup")
 public class AdminKnowledgeCleanupController {

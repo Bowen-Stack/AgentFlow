@@ -17,7 +17,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 
-/** AF3-19：管理员查询与处置外部调用记录（幂等键走 JSON 请求体）。 */
+/** 管理员查询与处置外部调用记录（幂等键走 JSON 请求体）。 */
 class AdminSideEffectControllerTest {
 
     private final SideEffectAdminService service = mock(SideEffectAdminService.class);
@@ -43,12 +43,14 @@ class AdminSideEffectControllerTest {
         String key = "exec-1/node-1#fingerprint-abc";
 
         assertEquals(List.of(), controller.list(request("ADMIN"), "space", "IN_PROGRESS", 50).data());
-        assertTrue(controller.markUnknown(request("ADMIN"), new SideEffectActionRequest(key))
+        assertTrue(controller.markUnknown(request("ADMIN"),
+                new SideEffectActionRequest(key, "investigating", null))
                 .data().containsKey("status"));
-        assertTrue((Boolean) controller.delete(request("ADMIN"), new SideEffectActionRequest(key))
+        assertTrue((Boolean) controller.delete(request("ADMIN"),
+                new SideEffectActionRequest(key, "duplicate confirmed", "DELETE"))
                 .data().get("deleted"));
-        verify(service).markUnknown(key);
-        verify(service).delete(key);
+        verify(service).markUnknown(key, "u-1", "investigating");
+        verify(service).delete(key, "u-1", "duplicate confirmed");
     }
 
     @Test
@@ -63,9 +65,16 @@ class AdminSideEffectControllerTest {
     }
 
     @Test
+    void deleteRequiresExplicitConfirmationText() {
+        var error = assertThrows(BusinessException.class,
+                () -> controller.delete(request("ADMIN"), new SideEffectActionRequest("k")));
+        assertEquals(ErrorCode.COM_VALIDATION_001, error.errorCode());
+    }
+
+    @Test
     void missingRecordIs404() {
         doThrow(new BusinessException(ErrorCode.WF_NOT_FOUND_001, "resource not found"))
-                .when(service).markUnknown("ghost");
+                .when(service).markUnknown("ghost", "u-1", null);
         var error = assertThrows(BusinessException.class,
                 () -> controller.markUnknown(request("ADMIN"), new SideEffectActionRequest("ghost")));
         assertEquals(ErrorCode.WF_NOT_FOUND_001, error.errorCode());

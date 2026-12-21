@@ -48,7 +48,7 @@ public class AdminUsageController {
     public record LimitRequest(Integer callLimit, Long tokenLimit) {
     }
 
-    /** 修改租户月度限额：写 tenant_limit 并同步当月账本行（AF3-07）。0 表示该维度不限。 */
+    /** 修改租户月度限额：写 tenant_limit 并同步当月账本行。-1 = 不限，0 = 禁止。 */
     @PutMapping("/tenants/{tenantId}/limits")
     public ApiResponse<Map<String, Object>> updateLimits(
             HttpServletRequest request, @PathVariable String tenantId,
