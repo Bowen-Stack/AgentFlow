@@ -3174,6 +3174,33 @@ onBeforeUnmount(() => {
   margin-top: 16px;
 }
 
+/* 顶栏操作很多：保持单行、子项不收缩、文字不换行；1440/1600 等较窄桌面宽度下
+   改为横向滚动，避免 flex 把中文按钮挤成竖排。≤900px 的窄屏模式仍换行排列。 */
+.af-canvas-topbar {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: thin;
+  scrollbar-color: var(--af-border-strong) transparent;
+}
+
+.af-canvas-topbar > :not(.af-spacer) {
+  flex-shrink: 0;
+}
+
+.af-canvas-topbar .af-spacer {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.af-canvas-topbar .af-btn,
+.af-canvas-topbar button,
+.af-canvas-topbar a {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 @media (max-width: 900px) {
   .af-canvas-topbar {
     height: auto;
@@ -3181,6 +3208,8 @@ onBeforeUnmount(() => {
     flex-wrap: wrap;
     gap: 8px;
     padding: 8px 12px;
+    overflow-x: visible;
+    white-space: normal;
   }
 
   .af-selection {
