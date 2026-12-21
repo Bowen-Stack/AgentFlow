@@ -2613,49 +2613,11 @@
         "tags": [
           "admin-user-controller"
         ]
-      },
-      "patch": {
-        "operationId": "updateUserStatus",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdateStatusRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "*/*": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponseMapStringObject"
-                }
-              }
-            },
-            "description": "OK"
-          }
-        },
-        "tags": [
-          "admin-user-controller"
-        ]
       }
     },
     "/api/v1/admin/users/{id}": {
       "patch": {
-        "operationId": "updateUserStatus",
+        "operationId": "updateStatus",
         "parameters": [
           {
             "in": "path",
