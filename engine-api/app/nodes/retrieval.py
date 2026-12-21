@@ -127,8 +127,7 @@ class _BudgetMeter:
         )
         if grant < 0:
             raise BudgetExhaustedError(
-                f"token budget {token_budget} exhausted before "
-                f"node '{ctx.node_key}'"
+                f"token budget {token_budget} exhausted before node '{ctx.node_key}'"
             )
         return grant
 
@@ -324,9 +323,7 @@ class RetrievalExecutor:
         except asyncio.CancelledError:
             raise
         except BudgetExhaustedError:
-            logger.info(
-                "background index warm stopped: budget exhausted tenant=%s", tenant_id
-            )
+            logger.info("background index warm stopped: budget exhausted tenant=%s", tenant_id)
             return
         except Exception as exc:
             logger.warning(

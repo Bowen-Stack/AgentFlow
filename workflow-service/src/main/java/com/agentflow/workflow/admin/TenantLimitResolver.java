@@ -110,8 +110,8 @@ final class TenantLimitResolver {
                 callLimit, tokenLimit,
                 callBy, nameOf(byId, callBy), tokenBy, nameOf(byId, tokenBy),
                 inherited, state(callLimit, tokenLimit, callsUsed, tokensUsed),
-                UsageService.ratio(callsUsed, callLimit == null ? 0 : callLimit),
-                UsageService.ratio(tokensUsed, tokenLimit == null ? 0 : tokenLimit));
+                UsageService.ratio(callsUsed, callLimit == null ? -1 : callLimit),
+                UsageService.ratio(tokensUsed, tokenLimit == null ? -1L : tokenLimit));
     }
 
     /**

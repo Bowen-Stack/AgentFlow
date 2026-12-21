@@ -48,9 +48,7 @@ def _validate_template(template: str) -> None:
                 f"template literal too large: integer {node.value} exceeds {MAX_INT_LITERAL}"
             )
         if isinstance(node.value, str) and len(node.value) > MAX_STR_LITERAL:
-            raise ExpressionError(
-                f"template literal too large: string of {len(node.value)} chars"
-            )
+            raise ExpressionError(f"template literal too large: string of {len(node.value)} chars")
 
 
 def render_template(template: str, context: dict[str, Any]) -> str:

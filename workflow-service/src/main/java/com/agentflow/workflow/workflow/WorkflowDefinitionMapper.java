@@ -36,12 +36,10 @@ public interface WorkflowDefinitionMapper {
     @Select("SELECT id FROM workflow_definition WHERE id = #{id} FOR UPDATE")
     String lockForUpdate(@Param("id") String id);
 
-    // 列表不查 draft_dsl / draft_checksum 大字段——draft_dsl 是完整工作流
-    // DSL（JSON，可达数十 KB），列表每页都拉全量 DSL 会把读放大拖慢（实测 20 并发
-    // p50 1.40s）。列表只返回元数据；详情接口 findByIdAndTenant 才取 DSL。
     @Select("<script>"
             + "SELECT seq, id, tenant_id AS tenantId, name, description, status,"
             + " current_version_id AS currentVersionId, max_concurrent AS maxConcurrent,"
+            + " draft_dsl AS draftDsl, draft_checksum AS draftChecksum,"
             + " created_by AS createdBy,"
             + " created_at AS createdAt, updated_at AS updatedAt"
             + " FROM workflow_definition"

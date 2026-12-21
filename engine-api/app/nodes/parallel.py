@@ -64,9 +64,7 @@ class ParallelExecutor:
             name, err = first_error
             if isinstance(err, EngineError):
                 raise err
-            raise PermanentNodeError(
-                "PARALLEL-BRANCH-FAILED", f"branch '{name}' failed: {err}"
-            )
+            raise PermanentNodeError("PARALLEL-BRANCH-FAILED", f"branch '{name}' failed: {err}")
         return NodeResult(
             output={"merged": merged, "result": merged},
             input_snapshot={"join": "all", "branches": list(cfg.branches)},

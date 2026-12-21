@@ -167,8 +167,7 @@ class McpExecutor:
             )
             if sampling_grant < 0:
                 raise BudgetExhaustedError(
-                    f"token budget {ctx.policy.token_budget} exhausted before "
-                    f"node '{ctx.node_key}'"
+                    f"token budget {ctx.policy.token_budget} exhausted before node '{ctx.node_key}'"
                 )
         await ctx.emit_side_effect(
             EventType.SIDE_EFFECT_INTENDED,

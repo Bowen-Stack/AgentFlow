@@ -2,7 +2,6 @@ package com.agentflow.connector.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -15,7 +14,7 @@ import com.agentflow.connector.domain.ConnectorRepository;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
-/**  / 管理端服务层映射、404 语义与管理动作审计。 */
+/** 管理端服务层映射、404 语义与管理动作审计。 */
 class SideEffectAdminServiceTest {
 
     private final ConnectorRepository repo = mock(ConnectorRepository.class);
