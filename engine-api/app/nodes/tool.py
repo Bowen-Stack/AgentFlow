@@ -46,6 +46,7 @@ class ToolConnector(Protocol):
         trace_id: str,
         space_id: str = "",
         mcp_method: str | None = None,
+        capability: str | None = None,
     ) -> CommandResult: ...
 
 
