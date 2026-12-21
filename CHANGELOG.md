@@ -6,6 +6,17 @@
 > [docs/00-infra/CHANGELOG-detailed.md](docs/00-infra/CHANGELOG-detailed.md)。
 > 设计取舍见 [架构设计](docs/architecture.md)，能力边界见 [已知限制](docs/known-limitations.md)。
 
+## [0.7.1] - 2026-12-21
+
+### Fixed
+
+- **预算与限额**：预算按剩余额度钳制；`0` 表示禁止、`-1` 表示不限，默认单次预算下调到月度额度以下；无额度租户按"不限"传递，避免误判为零额度。
+- **幂等重放**：连接器瞬时失败后，UNKNOWN 结果按幂等能力安全重放，不再锁死幂等键。
+- **认证与限流**：`token_epoch` 即时失效；登录限流保留账号维度；指标端点按 CIDR 收窄；管理员接口请求体补齐 `reason` / `confirmText`。
+- **列表接口**：`GET /workflows`、`GET /executions` 不再读取 `draft_dsl` 大字段，修复 500 并降低负载。
+- **示例与基线**：种子工作流模型解耦（不再硬编码已下线的模型别名）；Java OpenAPI 基线与 springdoc 实际 operationId / 内联 schema 对齐；前端 API 类型重新生成。
+- **测试契约**：`ToolConnector.invoke` 协议补齐 `capability` 参数；前端限额语义与幂等键测试同步。
+
 ## [0.7.0] - 2026-12-21
 
 本版包含三轮审计后的修复，并按当前代码重新核对了 README 与截图。
