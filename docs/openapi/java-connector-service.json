@@ -312,6 +312,9 @@
           "callId": {
             "type": "string"
           },
+          "capability": {
+            "type": "string"
+          },
           "mcpMethod": {
             "type": "string"
           },
@@ -523,7 +526,13 @@
       },
       "SideEffectActionRequest": {
         "properties": {
+          "confirmText": {
+            "type": "string"
+          },
           "idempotencyKey": {
+            "type": "string"
+          },
+          "reason": {
             "type": "string"
           }
         },
