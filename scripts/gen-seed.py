@@ -3,7 +3,8 @@
 演示 DSL 的 canonical 串与 checksum 必须与服务端落库时一致（sha256 of 排序紧凑 JSON），
 否则发布校验与重放会判“版本被篡改”。JSON 里的反斜杠、单引号在这里统一转义，避免手写 SQL 出错。
 
-演示口令：读 AF_DEMO_PASSWORD（start-dev 未显式设置时生成随机口令并打印）。
+演示口令：读 AF_DEMO_PASSWORD（start-dev.sh 未显式设置时生成随机口令并打印；
+start-dev.ps1 默认固定为 agentflow123）。
 未设置时回退 agentflow123，仅用于直接注入静态 seed-demo.sql 的本地演示场景。
 """
 from __future__ import annotations

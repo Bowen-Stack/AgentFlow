@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import json
 import re
 import sys
 from pathlib import Path
@@ -157,6 +158,72 @@ def collect_python_env(root: Path) -> dict[str, set[str]]:
     return found
 
 
+def default_supported_node_types(root: Path) -> set[str]:
+    """从 engine-api/app/config.py 的 Settings.supported_node_types 读取默认集合。"""
+    config = root / "engine-api" / "app" / "config.py"
+    if not config.is_file():
+        return set()
+    tree = ast.parse(config.read_text(encoding="utf-8"), filename=str(config))
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.ClassDef) and node.name == "Settings"):
+            continue
+        for stmt in node.body:
+            if not (
+                isinstance(stmt, ast.AnnAssign)
+                and isinstance(stmt.target, ast.Name)
+                and stmt.target.id == "supported_node_types"
+            ):
+                continue
+            value = stmt.value
+            if isinstance(value, ast.Call) and value.args:
+                value = value.args[0]
+            if isinstance(value, ast.Set):
+                return {
+                    elt.value
+                    for elt in value.elts
+                    if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+                }
+    return set()
+
+
+def validate_supported_node_types(path: Path, root: Path) -> list[str]:
+    """AF_SUPPORTED_NODE_TYPES 的示例值必须与 config.py 默认集合一致，防止照抄后被拒。"""
+    default = default_supported_node_types(root)
+    if not default:
+        return []
+    errors: list[str] = []
+    for lineno, line in enumerate(
+        path.read_text(encoding="utf-8", errors="replace").splitlines(), 1
+    ):
+        match = re.match(r"^\s*(?:export\s+)?AF_SUPPORTED_NODE_TYPES\s*=\s*(.*)$", line)
+        if not match:
+            continue
+        raw = match.group(1).strip()
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            errors.append(
+                f"{path}:{lineno}: AF_SUPPORTED_NODE_TYPES 不是合法 JSON 数组: {raw}"
+            )
+            continue
+        if not isinstance(parsed, list) or not all(
+            isinstance(item, str) for item in parsed
+        ):
+            errors.append(
+                f"{path}:{lineno}: AF_SUPPORTED_NODE_TYPES 必须是字符串数组: {raw}"
+            )
+            continue
+        configured = set(parsed)
+        missing = sorted(default - configured)
+        extra = sorted(configured - default)
+        if missing or extra:
+            errors.append(
+                f"{path}:{lineno}: AF_SUPPORTED_NODE_TYPES 与 engine-api/app/config.py "
+                f"默认值不一致（缺少 {missing}，多出 {extra}）"
+            )
+    return errors
+
+
 def validate_env_semantics(path: Path) -> list[str]:
     """Reject template values whose Spring semantics contradict the documentation."""
     errors: list[str] = []
@@ -240,7 +307,9 @@ def main() -> int:
         f"[check_env_contract] env.example 中额外模板键（信息项，不判失败）: {len(extras)}"
     )
 
-    semantic_errors = validate_env_semantics(env_path)
+    semantic_errors = validate_env_semantics(env_path) + validate_supported_node_types(
+        env_path, root
+    )
     if semantic_errors:
         for error in semantic_errors:
             print(f"::error:: {error}", file=sys.stderr)
