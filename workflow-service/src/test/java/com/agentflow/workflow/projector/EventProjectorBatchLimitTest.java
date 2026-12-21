@@ -21,7 +21,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 
-/** AF3-05：投影单轮必须有页数/耗时上限，积压时分多轮继续追，不能独占调度线程。 */
+/** 投影单轮必须有页数/耗时上限，积压时分多轮继续追，不能独占调度线程。 */
 class EventProjectorBatchLimitTest {
 
     private final EngineGatewayClient engine = mock(EngineGatewayClient.class);

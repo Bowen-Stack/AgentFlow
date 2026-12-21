@@ -105,7 +105,7 @@ public interface WorkflowExecutionMapper {
     ExecutionBrief findBrief(@Param("id") String id);
 
     /**
-     * 派发失败/结果未知只允许从 PENDING / DISPATCH_UNKNOWN 收口（AF3-12）：
+     * 派发失败/结果未知只允许从 PENDING / DISPATCH_UNKNOWN 收口：
      * 引擎可能已经推进到 RUNNING 或终态，无条件覆盖会抹掉真实结果。
      */
     @Update("UPDATE workflow_execution SET status = #{status}, error_code = #{errorCode}"

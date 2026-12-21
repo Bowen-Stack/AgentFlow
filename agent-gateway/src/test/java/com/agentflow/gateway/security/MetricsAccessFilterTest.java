@@ -21,7 +21,7 @@ class MetricsAccessFilterTest {
 
     @Test
     void privateNetworkAddressIsAllowed() throws Exception {
-        var filter = new MetricsAccessFilter(false, CIDRS, mock(JwtDecoder.class));
+        var filter = new MetricsAccessFilter(false, CIDRS, "", mock(JwtDecoder.class));
         var request = new MockHttpServletRequest("GET", "/actuator/prometheus");
         request.setRemoteAddr("10.1.2.3");
         var response = new MockHttpServletResponse();
@@ -35,7 +35,7 @@ class MetricsAccessFilterTest {
 
     @Test
     void publicAddressWithoutTokenIsRejectedWith401() throws Exception {
-        var filter = new MetricsAccessFilter(false, CIDRS, mock(JwtDecoder.class));
+        var filter = new MetricsAccessFilter(false, CIDRS, "", mock(JwtDecoder.class));
         var request = new MockHttpServletRequest("GET", "/actuator/prometheus");
         request.setRemoteAddr("203.0.113.9");
         var response = new MockHttpServletResponse();
@@ -55,7 +55,7 @@ class MetricsAccessFilterTest {
         Jwt admin = Jwt.withTokenValue("t").header("alg", "HS256").subject("u-admin")
                 .claim("roles", java.util.List.of("USER", "ADMIN")).build();
         when(decoder.decode(anyString())).thenReturn(admin);
-        var filter = new MetricsAccessFilter(false, CIDRS, decoder);
+        var filter = new MetricsAccessFilter(false, CIDRS, "", decoder);
         var request = new MockHttpServletRequest("GET", "/actuator/prometheus");
         request.setRemoteAddr("203.0.113.9");
         request.addHeader("Authorization", "Bearer token");
@@ -74,7 +74,7 @@ class MetricsAccessFilterTest {
         Jwt user = Jwt.withTokenValue("t").header("alg", "HS256").subject("u-1")
                 .claim("roles", java.util.List.of("USER")).build();
         when(decoder.decode(anyString())).thenReturn(user);
-        var filter = new MetricsAccessFilter(false, CIDRS, decoder);
+        var filter = new MetricsAccessFilter(false, CIDRS, "", decoder);
         var request = new MockHttpServletRequest("GET", "/actuator/prometheus");
         request.setRemoteAddr("203.0.113.9");
         request.addHeader("Authorization", "Bearer token");
@@ -90,7 +90,7 @@ class MetricsAccessFilterTest {
 
     @Test
     void exposePublicAllowsAnyAddress() throws Exception {
-        var filter = new MetricsAccessFilter(true, CIDRS, mock(JwtDecoder.class));
+        var filter = new MetricsAccessFilter(true, CIDRS, "", mock(JwtDecoder.class));
         var request = new MockHttpServletRequest("GET", "/actuator/prometheus");
         request.setRemoteAddr("203.0.113.9");
         var response = new MockHttpServletResponse();

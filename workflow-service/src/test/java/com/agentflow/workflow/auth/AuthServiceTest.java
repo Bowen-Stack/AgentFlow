@@ -45,7 +45,7 @@ class AuthServiceTest {
         when(valueOps.get(anyString())).thenAnswer(inv -> String.valueOf(counter.get()));
         when(redis.execute(any(), anyList(), any())).thenAnswer(inv -> counter.incrementAndGet());
         when(users.findByEmail("a@b.c")).thenReturn(new UserMapper.UserRow(
-                "u-1", "a@b.c", encoder.encode("correct-password"), "Demo", "USER", "ACTIVE"));
+                "u-1", "a@b.c", encoder.encode("correct-password"), "Demo", "USER", "ACTIVE", 0));
         service = new AuthService(users, encoder, new JwtService(SECRET, 900_000), redis, 900);
     }
 

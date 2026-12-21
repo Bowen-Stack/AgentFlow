@@ -84,7 +84,7 @@ public interface WorkflowTriggerMapper {
     @Delete("DELETE FROM workflow_trigger WHERE id = #{id} AND tenant_id = #{tenantId}")
     int delete(@Param("id") String id, @Param("tenantId") String tenantId);
 
-    /** 调度扫描只返回所属工作流未删除的启用触发器（AF3-20）。 */
+    /** 调度扫描只返回所属工作流未删除的启用触发器。 */
     @Select(COLUMNS + " JOIN workflow_definition d"
             + " ON d.id = t.definition_id AND d.tenant_id = t.tenant_id"
             + " AND d.deleted_at IS NULL"

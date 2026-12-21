@@ -178,7 +178,7 @@ public class EvalService {
                 version.id(), "RUNNING", cases.size(), 0, 0, experimentId, variant, null,
                 tenant.userId(), null, null, null));
 
-        // AF3-22：先为每个用例落一行结果占位（PENDING），再逐条派发并回填 executionId。
+        // 先为每个用例落一行结果占位（PENDING），再逐条派发并回填 executionId。
         // 旧实现「先派发、后写结果」期间如果轮询/崩溃介入，会看到 0 条结果并把运行误判完成；
         // 占位先落库后，轮询始终知道该运行共有多少用例、哪些还没拿到终态。
         List<ResultRow> placeholders = new ArrayList<>(cases.size());

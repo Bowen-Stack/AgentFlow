@@ -59,7 +59,7 @@ agentflow:
     # 单轮投影最多读取的页数与最长耗时：积压时分多轮消化，不独占调度线程。
     projector-max-batches: ${AF_PROJECTOR_MAX_BATCHES:10}
     projector-max-duration-ms: ${AF_PROJECTOR_MAX_DURATION_MS:5000}
-    # 普通下游调用短超时与熔断（AF3-31）；试跑单独用长超时
+    # 普通下游调用短超时与熔断；试跑单独用长超时
     call-timeout-ms: ${AF_ENGINE_CALL_TIMEOUT_MS:5000}
     preview-timeout-ms: ${AF_ENGINE_PREVIEW_TIMEOUT_MS:150000}
     call-circuit:
@@ -87,13 +87,13 @@ agentflow:
     # 每次执行/试跑预占的估计 token（结束后释放预占、按实际用量结算）
     reserve-tokens-per-execution: ${AF_RESERVE_TOKENS_PER_EXECUTION:1000}
   billing:
-    # 账期/用量统计统一时区（AF3-41），默认与既有行为一致
+    # 账期/用量统计统一时区，默认与既有行为一致
     timezone: ${AF_BILLING_TIMEZONE:Asia/Shanghai}
   redis-circuit:
-    # Redis 不可用后的短熔断窗口（AF3-05 遗留）：窗口内直接走各调用点的降级/放行策略
+    # Redis 不可用后的短熔断窗口（ 遗留）：窗口内直接走各调用点的降级/放行策略
     cooldown-ms: ${AF_REDIS_CIRCUIT_COOLDOWN_MS:5000}
   http:
-    # JSON 请求体大小上限（AF3-60）
+    # JSON 请求体大小上限
     max-json-body-bytes: ${AF_MAX_JSON_BODY_BYTES:1048576}
   sse:
     # 每用户最多同时持有的实时连接数（AF-13）
@@ -108,6 +108,8 @@ agentflow:
     enabled: ${AF_RETENTION_ENABLED:true}
     # 执行/节点索引保留天数，0 = 不清理；超过后归档到 *_archive 再删除在线行
     execution-days: ${AF_RETENTION_EXECUTION_DAYS:90}
+    # 归档表（*_archive）保留天数：默认 180，须大于 execution-days；0 = 永久保留
+    archive-days: ${AF_RETENTION_ARCHIVE_DAYS:180}
     # 审计保留期：默认 0（永久保留，保守）；开启前需 DBA 移除 append-only 触发器
     audit-days: ${AF_RETENTION_AUDIT_DAYS:0}
     # 以下两项由 engine-api 执行（Java 只暴露配置，不跨库删除）

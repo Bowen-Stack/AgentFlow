@@ -369,23 +369,23 @@ export const adminApi = {
     get<AdminStaleExecution[]>('/admin/executions/stale', limit ? { limit } : undefined),
   /** 立刻跑一轮看护（幂等，可重复点）。 */
   sweepExecutions: () => post<AdminSweepReport>('/admin/executions/sweep'),
-  /** 修改租户月度限额（calls / tokens；0 表示该维度不限，同时同步当月账本行）。 */
+  /** 修改租户月度限额（calls / tokens；-1 = 不限，0 = 禁止，同时同步当月账本行）。 */
   updateTenantLimits: (tenantId: string, body: AdminLimitRequest) =>
     put<TenantLimitUpdateResult>(`/admin/tenants/${encodeURIComponent(tenantId)}/limits`, body),
   /** 外部调用（连接器副作用）记录：可过滤租户与状态。 */
   sideEffects: (params: { tenantId?: string; status?: string; limit?: number } = {}) =>
     get<SideEffectRecord[]>('/admin/connectors/side-effects', params),
   /** 管理员把在途 / 未知记录标为 UNKNOWN（幂等键含 / 与 #，放在 JSON 请求体里传递）。 */
-  markSideEffectUnknown: (key: string) =>
+  markSideEffectUnknown: (key: string, reason?: string) =>
     post<{ idempotencyKey: string; status: string }>(
       '/admin/connectors/side-effects/mark-unknown',
-      { idempotencyKey: key },
+      { idempotencyKey: key, reason: reason ?? '' },
     ),
-  /** 管理员删除外部调用记录以允许重新调用（副作用可能重复执行，需人工确认）。 */
-  deleteSideEffect: (key: string) =>
+  /** 管理员删除外部调用记录以允许重新调用（副作用可能重复执行，需人工确认并写审计）。 */
+  deleteSideEffect: (key: string, reason?: string) =>
     post<{ idempotencyKey: string; deleted: boolean }>(
       '/admin/connectors/side-effects/delete',
-      { idempotencyKey: key },
+      { idempotencyKey: key, reason: reason ?? '', confirmText: 'DELETE' },
     ),
   /** 知识库向量清理任务列表（outbox）。 */
   knowledgeCleanup: (params: { tenantId?: string; status?: string; limit?: number } = {}) =>

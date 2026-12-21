@@ -15,7 +15,7 @@ import org.apache.rocketmq.client.producer.DefaultMQProducer;
 import org.apache.rocketmq.common.message.Message;
 import org.junit.jupiter.api.Test;
 
-/** AF3-05：生产者失败后复用并退避重试，不在投递循环里反复重建。 */
+/** 生产者失败后复用并退避重试，不在投递循环里反复重建。 */
 class RocketMqProducerTest {
 
     @Test

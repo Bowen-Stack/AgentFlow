@@ -1,5 +1,5 @@
 -- V032__connector_side_effect_lease.sql
--- AF3-19：外部调用状态记录可能永久停在「进行中」。
+-- 外部调用状态记录可能永久停在「进行中」。
 --
 -- IN_PROGRESS 行原本没有时间戳/租约：进程在出网过程中崩溃后，同一 callId 的重试
 -- 永远看到 IN_PROGRESS（CONN-INFLIGHT），该外部调用此后一直被拒绝。

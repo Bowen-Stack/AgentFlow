@@ -115,7 +115,9 @@ async def test_parallel_join_cancels_remaining_branches_on_first_failure(setting
     failed = next(
         e for e in events if e.event_type == EventType.NODE_FAILED and e.node_key == "fan"
     )
-    assert failed.payload["errorCode"] == "PARALLEL-BRANCH-FAILED"
+    # parallel 不再把分支异常抹平成 PARALLEL-BRANCH-FAILED，而是保留原始错误码
+    # 与瞬时性（test.flaky 抛 TOOL-FLAKY/transient），使 parallel 节点的自动重试能生效。
+    assert failed.payload["errorCode"] == "TOOL-FLAKY"
     # 慢分支被取消后不应留下成功完成事件
     assert not any(
         e.event_type == EventType.NODE_COMPLETED and e.node_key and "#slow#" in e.node_key

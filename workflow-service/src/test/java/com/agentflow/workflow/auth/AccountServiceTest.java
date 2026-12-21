@@ -20,7 +20,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-/** AF3-38：数据导出与账号注销（唯一管理员拒绝、资源转移）。 */
+/** 数据导出与账号注销（唯一管理员拒绝、资源转移）。 */
 class AccountServiceTest {
 
     private final JdbcTemplate jdbc = mock(JdbcTemplate.class);

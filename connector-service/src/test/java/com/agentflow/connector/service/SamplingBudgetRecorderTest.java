@@ -14,7 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
- * AF3-23：MCP sampling 反向调用模型只把 token 计入调用方及祖先空间的预算账本；
+ * MCP sampling 反向调用模型只把 token 计入调用方及祖先空间的预算账本；
  * 调用次数统一按完成节点计，sampling 不再额外累加 calls。
  */
 class SamplingBudgetRecorderTest {

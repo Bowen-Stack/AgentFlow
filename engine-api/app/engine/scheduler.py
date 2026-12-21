@@ -262,8 +262,12 @@ class Scheduler:
                     )
 
                 sem = asyncio.Semaphore(dsl.defaults.max_parallelism)
-                results = await asyncio.gather(
-                    *[
+                # 首个节点失败即取消同层仍在跑的兄弟节点。此前用
+                # gather(return_exceptions=True) 会等所有兄弟自然结束，一个节点已永久
+                # 失败时其余节点仍在消耗模型额度 / 执行外部副作用。改用
+                # wait(FIRST_EXCEPTION) 尽早止损，并保留全部已捕获异常的诊断。
+                tasks = {
+                    asyncio.create_task(
                         self._run_one(
                             key=k,
                             sem=sem,
@@ -278,14 +282,35 @@ class Scheduler:
                             authorized_connector_ids=authorized_connector_ids,
                             space_id=space_id,
                         )
-                        for k in ready
-                    ],
-                    return_exceptions=True,
-                )
-                failures = [r for r in results if isinstance(r, BaseException)]
+                    ): k
+                    for k in ready
+                }
+                pending = set(tasks)
+                failures: list[BaseException] = []
+                try:
+                    while pending:
+                        done, pending = await asyncio.wait(
+                            pending, return_when=asyncio.FIRST_EXCEPTION
+                        )
+                        for task in done:
+                            exc = task.exception()
+                            if exc is not None:
+                                failures.append(exc)
+                except asyncio.CancelledError:
+                    # 外层被取消（如租约丢失）：asyncio.wait 不会自动取消 pending 子任务，
+                    # 必须显式取消，让子任务（如 llm 节点）走其 BaseException 分支完成
+                    # 预算 settle，否则清理会被推迟到事件循环 teardown。
+                    for task in pending:
+                        task.cancel()
+                    if pending:
+                        await asyncio.gather(*pending, return_exceptions=True)
+                    raise
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
                 if failures:
-                    # gather(return_exceptions=True) 只抛第一个会丢掉其它分支的诊断，
-                    # 先把全部异常记进日志再抛首个。
+                    # 先记全部分支异常再抛首个，保留并发失败时的完整诊断。
                     for exc in failures:
                         logger.error(
                             "parallel branch failed execution=%s code=%s error=%s",

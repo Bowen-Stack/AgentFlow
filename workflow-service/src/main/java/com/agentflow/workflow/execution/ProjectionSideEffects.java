@@ -3,7 +3,7 @@ package com.agentflow.workflow.execution;
 import java.util.Map;
 
 /**
- * 执行状态投影的幂等副作用端口（AF3-25）。
+ * 执行状态投影的幂等副作用端口。
  *
  * <p>放在 execution 包由 {@code ProjectorWriter}（projector 包）实现，让看护任务
  * （ExecutionReaper）复用投影器的「创建审批待办 + 撤回待办 + 结算额度」逻辑，

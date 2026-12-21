@@ -65,7 +65,7 @@ public class ConnectorRepository {
      * 利用主键唯一约束；并发第二次插入被忽略（返回 0 行），调用方据此转查回结果。
      */
     /**
-     * 占位并写入在途租约（AF3-19）：默认 120 秒到期。进程崩溃后租约到期，下一次调用
+     * 占位并写入在途租约：默认 120 秒到期。进程崩溃后租约到期，下一次调用
      * 或定时回收会把残留的 IN_PROGRESS 原子转为 UNKNOWN，不再永久拒绝同一 callId。
      */
     public boolean claimSideEffect(String key, String tenantId, String connectorId,
@@ -98,7 +98,19 @@ public class ConnectorRepository {
                 key);
     }
 
-    /** 定时任务批量回收超时在途（AF3-19），返回回收条数。 */
+    /**
+     * 按幂等能力重放 UNKNOWN 记录——原子地把 UNKNOWN 抢回 IN_PROGRESS 并续租。
+     * 返回 1 表示本次调用拿到执行权；0 表示记录不再是 UNKNOWN（被并发重放或已补全）。
+     */
+    public int reclaimUnknownSideEffect(String key, int seconds) {
+        return jdbc.update("UPDATE connector_side_effect SET status = 'IN_PROGRESS',"
+                        + " error_code = NULL,"
+                        + " lease_expires_at = DATE_ADD(NOW(3), INTERVAL ? SECOND)"
+                        + " WHERE idempotency_key = ? AND status = 'UNKNOWN'",
+                seconds, key);
+    }
+
+    /** 定时任务批量回收超时在途，返回回收条数。 */
     public int expireStaleInProgressBatch(int limit) {
         return jdbc.update("UPDATE connector_side_effect SET status = 'UNKNOWN',"
                 + " error_code = 'CONN-LEASE-EXPIRED', lease_expires_at = NULL"
@@ -107,7 +119,7 @@ public class ConnectorRepository {
                 + " ORDER BY updated_at LIMIT ?", Math.max(1, limit));
     }
 
-    /** 管理端查询外部调用记录（AF3-19）。 */
+    /** 管理端查询外部调用记录。 */
     public List<SideEffectView> listSideEffects(String tenantId, String status, int limit) {
         StringBuilder sql = new StringBuilder("SELECT idempotency_key, tenant_id, connector_id,"
                 + " operation, status, error_code, created_at, updated_at, lease_expires_at"
@@ -227,7 +239,7 @@ public class ConnectorRepository {
                 + " WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL", id, tenantId);
     }
 
-    /** 删除连接器的同时物理清除其托管凭据（AF3-17 / 删除资源清理关联数据）。 */
+    /** 删除连接器的同时物理清除其托管凭据（ / 删除资源清理关联数据）。 */
     public int deleteCredential(String connectorId, String tenantId) {
         return jdbc.update("DELETE FROM tool_credential WHERE connector_id = ? AND tenant_id = ?",
                 connectorId, tenantId);
@@ -248,7 +260,7 @@ public class ConnectorRepository {
                 id, connectorId, tenantId, secret, oauthToken, keyId, expiresAt, scope);
     }
 
-    /** 批量查询哪些连接器已配置凭据（AF3-47）：列表页不再逐行查 tool_credential。 */
+    /** 批量查询哪些连接器已配置凭据：列表页不再逐行查 tool_credential。 */
     public java.util.Set<String> connectorIdsWithCredential(Collection<String> connectorIds) {
         if (connectorIds == null || connectorIds.isEmpty()) {
             return java.util.Set.of();

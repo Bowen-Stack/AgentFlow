@@ -37,7 +37,7 @@ public interface KnowledgeMapper {
             + " AND b.deleted_at IS NULL")
     BaseRow findBase(@Param("id") String id, @Param("tenantId") String tenantId);
 
-    /** 批量复核 kbId 归属（AF3-47）：检索/切片清单不再逐个知识库查询。 */
+    /** 批量复核 kbId 归属：检索/切片清单不再逐个知识库查询。 */
     @Select("<script>SELECT id FROM knowledge_base WHERE tenant_id = #{tenantId}"
             + " AND deleted_at IS NULL AND id IN"
             + " <foreach item='kb' collection='kbIds' open='(' separator=',' close=')'>"

@@ -190,6 +190,7 @@ class NodeRunner:
                     charge_tokens,
                     node_key=node.key,
                     generation=state.fencing_token,
+                    limit=policy.token_budget if policy is not None else None,
                 )
             if state.events_since_checkpoint >= self._checkpoint_interval:
                 await self._event_log.append(

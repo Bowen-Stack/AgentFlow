@@ -8,7 +8,7 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
-/** 知识库向量清理 outbox（V034，AF3-16）：删除时写一条，relay 调引擎清理并失败重试。 */
+/** 知识库向量清理 outbox（V034）：删除时写一条，relay 调引擎清理并失败重试。 */
 @Mapper
 public interface KnowledgeCleanupMapper {
 

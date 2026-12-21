@@ -27,7 +27,13 @@ public final class ConnectorDtos {
 
     public record InvokeRequest(String tenantId, String callId, String operation,
                                 java.util.Map<String, Object> params, Integer timeoutMs,
-                                String traceId, String mcpMethod) {
+                                String traceId, String mcpMethod, String capability) {
+        /** 兼容旧调用/测试：不声明幂等能力（连接器按最保守口径处理）。 */
+        public InvokeRequest(String tenantId, String callId, String operation,
+                             java.util.Map<String, Object> params, Integer timeoutMs,
+                             String traceId, String mcpMethod) {
+            this(tenantId, callId, operation, params, timeoutMs, traceId, mcpMethod, null);
+        }
     }
 
     public record InvokeResponse(boolean ok, java.util.Map<String, Object> data,
@@ -38,10 +44,15 @@ public final class ConnectorDtos {
     }
 
     /** 管理端处置外部调用记录：幂等键可能含 / 与 #，放请求体而不是路径参数。 */
-    public record SideEffectActionRequest(String idempotencyKey) {
+    public record SideEffectActionRequest(String idempotencyKey, String reason,
+                                          String confirmText) {
+        /** 兼容旧调用（测试/旧客户端）：不携带原因与确认文本。 */
+        public SideEffectActionRequest(String idempotencyKey) {
+            this(idempotencyKey, null, null);
+        }
     }
 
-    /** 管理端外部调用记录视图（AF3-19）。 */
+    /** 管理端外部调用记录视图。 */
     public record SideEffectView(String idempotencyKey, String tenantId, String connectorId,
                                  String operation, String status, String errorCode,
                                  java.sql.Timestamp createdAt, java.sql.Timestamp updatedAt,

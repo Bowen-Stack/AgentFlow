@@ -81,6 +81,7 @@ class FakeToolConnector:
         timeout_ms: int,
         trace_id: str,
         space_id: str = "",
+        capability: str | None = None,
     ) -> CommandResult:
         started = time.monotonic()
         if operation == "sleep":
@@ -148,6 +149,7 @@ class FakeMcpConnector:
         trace_id: str,
         space_id: str = "",
         mcp_method: str | None = None,
+        capability: str | None = None,
     ) -> CommandResult:
         started = time.monotonic()
         cache_key = f"af:fakecall:{call_id}"

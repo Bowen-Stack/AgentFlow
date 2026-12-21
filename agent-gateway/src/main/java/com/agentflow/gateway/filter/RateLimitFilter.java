@@ -27,7 +27,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * <p>计数主体：登录按来源地址，触发按已认证用户。默认不信任转发头（直连部署时
  * XFF 可被客户端伪造，取首跳等于让攻击者自带无限额度）；只有显式开启
  * {@code agentflow.rate-limit.trust-forwarded-for}（部署在可信反向代理之后）
- * 才按 X-Forwarded-For 首跳计数，否则所有用户会共享代理地址的额度。
+ * 才按 X-Forwarded-For 最右一跳计数（可信代理追加的真实客户端），否则所有用户会共享代理地址的额度。
  */
 @Component
 @Order(20)
@@ -63,7 +63,11 @@ public class RateLimitFilter extends OncePerRequestFilter {
     public RateLimitFilter(
             StringRedisTemplate redis,
             @Value("${agentflow.rate-limit.trigger-max:20}") int triggerMax,
-            @Value("${agentflow.rate-limit.login-max:10}") int loginMax) {
+            // 登录/注册的 IP 维限流只作「高水位 DoS 防护」，默认 100 次/窗口，
+            // 不再承担暴力破解职责——真正的暴力破解防护在 workflow-service 的 AuthService
+            // （按账号+IP 计数、仅失败才累计）。此前默认 10 次/全站共享 IP，任何人在
+            // 反代后发 11 个匿名请求就能锁死所有人的登录。
+            @Value("${agentflow.rate-limit.login-max:100}") int loginMax) {
         this.redis = redis;
         this.triggerMax = triggerMax;
         this.loginMax = loginMax;
@@ -151,14 +155,22 @@ public class RateLimitFilter extends OncePerRequestFilter {
         return clientIp(request);
     }
 
-    /** 限流主体地址：可信代理后取 XFF 首跳（最初客户端），否则取 TCP 对端地址。 */
+    /**
+     * 限流主体地址。可信代理后取 X-Forwarded-For 的最右一跳：可信反向代理
+     * （nginx 的 {@code $proxy_add_x_forwarded_for}、Spring Cloud Gateway）会把真实
+     * 客户端地址「追加」到 XFF 末尾，最左跳是客户端可伪造的原始值。因此取最右、
+     * 非空的地址作为限流主体；未开启信任时回退 TCP 对端地址。
+     */
     private String clientIp(HttpServletRequest request) {
         if (trustForwardedFor) {
             String xff = request.getHeader("X-Forwarded-For");
             if (xff != null && !xff.isBlank()) {
-                String first = xff.split(",")[0].trim();
-                if (!first.isEmpty()) {
-                    return first;
+                String[] parts = xff.split(",");
+                for (int i = parts.length - 1; i >= 0; i--) {
+                    String candidate = parts[i].trim();
+                    if (!candidate.isEmpty()) {
+                        return candidate;
+                    }
                 }
             }
         }

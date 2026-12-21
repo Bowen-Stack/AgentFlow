@@ -86,7 +86,7 @@ public class RegistrationService {
         }
         String userId = UUID.randomUUID().toString();
         var user = new UserMapper.UserRow(userId, normalizedEmail, encoder.encode(password),
-                normalizedName, "USER", "ACTIVE");
+                normalizedName, "USER", "ACTIVE", 0);
         try {
             users.insert(user);
         } catch (DuplicateKeyException e) {

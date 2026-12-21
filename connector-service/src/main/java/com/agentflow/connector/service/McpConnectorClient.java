@@ -48,7 +48,7 @@ final class McpConnectorClient {
             samplingInvoke;
     /** 成功结果写幂等缓存（mcpInvoke 里原本调 outer.safeSet）。 */
     private final BiConsumer<String, String> cacheWriter;
-    /** sampling 反向调用模型的预算记账（AF3-23）；可空（单测）。 */
+    /** sampling 反向调用模型的预算记账；可空（单测）。 */
     private final SamplingUsageSink usageSink;
 
     McpConnectorClient(ConnectorRepository repo, SandboxPolicy sandbox,
@@ -342,7 +342,7 @@ final class McpConnectorClient {
             long completionTokens = upstream.path("usage").path("completion_tokens").asLong(0);
             samplingTokens[0] += promptTokens;
             samplingTokens[1] += completionTokens;
-            // AF3-23：反向调用模型也是真实费用，token 计入调用方租户（及祖先）的月度预算账本；
+            // 反向调用模型也是真实费用，token 计入调用方租户（及祖先）的月度预算账本；
             // 调用次数仍由节点完成时统一计 1，这里不额外计次
             if (usageSink != null) {
                 long total = promptTokens + completionTokens;

@@ -21,13 +21,14 @@ from typing import Any, Protocol
 
 from ..commands.base import CommandKind, digest_of, make_call_id
 from ..dsl.models import RetrievalNode
-from ..errors import PermanentNodeError, TransientNodeError
+from ..errors import BudgetExhaustedError, PermanentNodeError, TransientNodeError
 from ..events.types import EventType
 from ..expression.template import render_template
 from ..governance.redact import safe_exception_summary
+from ..governance.tokenmeter import estimate_tokens
 from ..governance.untrusted import escape_untrusted, wrap_untrusted
 from ..rag.fusion import rrf_fuse
-from .base import NodeContext, NodeResult
+from .base import NodeContext, NodeResult, reserve_budget, settle_budget_quietly
 
 MAX_CONTEXT_CHARS = 32 * 1024
 _EMBED_BATCH = 32
@@ -90,6 +91,60 @@ def build_context(results: list[dict[str, Any]]) -> str:
         parts.append(block)
         used += len(block)
     return "\n\n".join(parts)
+
+
+def _estimate_texts_tokens(texts: list[str]) -> int:
+    """嵌入/重排请求的 token 估算：按文本估算之和加每条消息的固定开销。"""
+    return max(1, sum(estimate_tokens(text) for text in texts) + len(texts))
+
+
+class _BudgetMeter:
+    """检索节点的预算计量器：embedding / rerank 外呼前预占、结束后按估算结算。
+
+    此前检索节点的 embedding（查询嵌入 + 懒索引同步嵌入）与 rerank 既不在
+    执行预算内预占，也不计入执行 token 用量，只做检索的工作流可以完全绕开预算。
+    """
+
+    def __init__(self, ctx: NodeContext) -> None:
+        self._ctx = ctx
+        self.used = 0
+
+    async def reserve(self, texts: list[str]) -> int | None:
+        ctx = self._ctx
+        # 容错：部分离线单测用精简 mock context，不提供 budget/policy 字段。
+        budget = getattr(ctx, "budget", None)
+        policy = getattr(ctx, "policy", None)
+        token_budget = getattr(policy, "token_budget", None) if policy is not None else None
+        if budget is None or token_budget is None:
+            return None
+        requested = _estimate_texts_tokens(texts)
+        grant = await reserve_budget(
+            budget,
+            ctx.execution_id,
+            token_budget,
+            requested,
+            generation=ctx.fencing_token,
+        )
+        if grant < 0:
+            raise BudgetExhaustedError(
+                f"token budget {token_budget} exhausted before "
+                f"node '{ctx.node_key}'"
+            )
+        return grant
+
+    async def settle(self, grant: int | None, actual: int) -> None:
+        if grant is None:
+            return
+        ctx = self._ctx
+        await settle_budget_quietly(
+            ctx.budget,
+            ctx.execution_id,
+            grant,
+            actual,
+            node_key=ctx.node_key,
+            generation=ctx.fencing_token,
+        )
+        self.used += max(actual, 0)
 
 
 def _content_hash(content: str) -> str:
@@ -174,6 +229,7 @@ class RetrievalExecutor:
         *,
         max_embed: int | None,
         trace_id: str = "",
+        meter: _BudgetMeter | None = None,
     ) -> dict[str, int]:
         """增量同步索引；max_embed 限定本次调用最多嵌入的切片数（None 表示全部）。"""
         # per-tenant 锁串行化——同一 tenant 的索引构建互斥，
@@ -202,12 +258,21 @@ class RetrievalExecutor:
             embedded = 0
             for start in range(0, len(todo), _EMBED_BATCH):
                 batch = todo[start : start + _EMBED_BATCH]
-                vectors = await _embed_with_trace(
-                    self._embedding,
-                    [str(c.get("content") or "") for c in batch],
-                    self._embedding_timeout_s,
-                    trace_id,
-                )
+                texts = [str(c.get("content") or "") for c in batch]
+                grant = await meter.reserve(texts) if meter is not None else None
+                try:
+                    vectors = await _embed_with_trace(
+                        self._embedding,
+                        texts,
+                        self._embedding_timeout_s,
+                        trace_id,
+                    )
+                except BaseException:
+                    if meter is not None:
+                        await meter.settle(grant, 0)
+                    raise
+                if meter is not None:
+                    await meter.settle(grant, _estimate_texts_tokens(texts))
                 rows = []
                 for chunk, vector in zip(batch, vectors, strict=True):
                     rows.append(
@@ -237,18 +302,30 @@ class RetrievalExecutor:
         kb_ids: list[str],
         chunks: list[dict[str, Any]],
         trace_id: str = "",
+        meter: _BudgetMeter | None = None,
     ) -> None:
-        """后台分批预热：每批单独拿锁、逐批让出事件循环，不长时间霸占租户锁。"""
+        """后台分批预热：每批单独拿锁、逐批让出事件循环，不长时间霸占租户锁。
+
+        预热同样走预算计量器：预算耗尽时停止预热而不是继续外呼。
+        """
         max_passes = -(-len(chunks) // _EMBED_BATCH) + 1
         try:
             for _ in range(max_passes):
                 stats = await self._sync_index(
-                    tenant_id, kb_ids, chunks, max_embed=_EMBED_BATCH, trace_id=trace_id
+                    tenant_id,
+                    kb_ids,
+                    chunks,
+                    max_embed=_EMBED_BATCH,
+                    trace_id=trace_id,
+                    meter=meter,
                 )
                 if stats["pending"] == 0:
                     return
         except asyncio.CancelledError:
             raise
+        except BudgetExhaustedError:
+            logger.info("background index warm stopped: token budget exhausted tenant=%s", tenant_id)
+            return
         except Exception as exc:
             logger.warning(
                 "background index warm failed tenant=%s error=%s",
@@ -262,11 +339,15 @@ class RetrievalExecutor:
         kb_ids: list[str],
         chunks: list[dict[str, Any]],
         trace_id: str = "",
+        ctx: NodeContext | None = None,
     ) -> None:
         running = self._warm_tasks.get(tenant_id)
         if running is not None and not running.done():
             return
-        task = asyncio.create_task(self._warm_index(tenant_id, kb_ids, chunks, trace_id))
+        meter = _BudgetMeter(ctx) if ctx is not None else None
+        task = asyncio.create_task(
+            self._warm_index(tenant_id, kb_ids, chunks, trace_id, meter=meter)
+        )
         self._warm_tasks[tenant_id] = task
 
         def _cleanup(done: asyncio.Task[None], key: str = tenant_id) -> None:
@@ -313,6 +394,7 @@ class RetrievalExecutor:
         )
         started = time.monotonic()
         index_stats: dict[str, int] = {}
+        meter = _BudgetMeter(ctx)
         try:
             if mode == "lexical":
                 data = await self._client.search(
@@ -342,21 +424,28 @@ class RetrievalExecutor:
                     chunks,
                     max_embed=self._inline_embed_limit,
                     trace_id=ctx.trace_id,
+                    meter=meter,
                 )
                 if index_stats["pending"] > 0:
                     # 查询路径只同步一个小批次，其余交给后台预热；未就绪时显式报可重试错误，
                     # 由执行器退避重试，不让单个请求承担全量 embedding。
-                    self._schedule_warm(ctx.space_id, kb_ids, chunks, ctx.trace_id)
+                    self._schedule_warm(ctx.space_id, kb_ids, chunks, ctx.trace_id, ctx=ctx)
                     raise TransientNodeError(
                         INDEX_WARMING_CODE,
                         f"vector index warming: {index_stats['pending']} chunks pending, "
                         "retry shortly",
                     )
-                query_vector = (
-                    await _embed_with_trace(
-                        self._embedding, [query], self._embedding_timeout_s, ctx.trace_id
-                    )
-                )[0]
+                query_grant = await meter.reserve([query])
+                try:
+                    query_vector = (
+                        await _embed_with_trace(
+                            self._embedding, [query], self._embedding_timeout_s, ctx.trace_id
+                        )
+                    )[0]
+                except BaseException:
+                    await meter.settle(query_grant, 0)
+                    raise
+                await meter.settle(query_grant, _estimate_texts_tokens([query]))
                 results = await self._vector_store.search(
                     ctx.space_id, kb_ids, self._embedding.model, query_vector, recall_top_k
                 )
@@ -380,9 +469,16 @@ class RetrievalExecutor:
                 # rerank 只决定名次、不改 score：先放大召回，精排后再统一应用阈值并截断到
                 # top_k，让 rerank 能从更大范围捞回被向量/词法排序误杀的块。
                 documents = [str(r.get("content") or "") for r in results]
-                ranked = await _rerank_with_trace(
-                    self._reranker, query, documents, self._rerank_timeout_s, ctx.trace_id
-                )
+                rerank_texts = [query, *documents]
+                rerank_grant = await meter.reserve(rerank_texts)
+                try:
+                    ranked = await _rerank_with_trace(
+                        self._reranker, query, documents, self._rerank_timeout_s, ctx.trace_id
+                    )
+                except BaseException:
+                    await meter.settle(rerank_grant, 0)
+                    raise
+                await meter.settle(rerank_grant, _estimate_texts_tokens(rerank_texts))
                 seen = {index for index, _ in ranked}
                 order = [index for index, _ in ranked] + [
                     index for index in range(len(documents)) if index not in seen
@@ -449,4 +545,5 @@ class RetrievalExecutor:
                 "minScore": cfg.min_score,
                 "retrievalMode": mode,
             },
+            token_used=meter.used,
         )

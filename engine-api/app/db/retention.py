@@ -1,4 +1,4 @@
-"""引擎侧数据保留期后台任务（AF3-38）。
+"""引擎侧数据保留期后台任务。
 
 配置与 Java workflow-service `agentflow.retention` 对齐（环境变量同名）：
 - AF_RETENTION_ENABLED（默认 true）

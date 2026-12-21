@@ -7,7 +7,7 @@ import static org.mockito.Mockito.when;
 import com.agentflow.connector.domain.ConnectorRepository;
 import org.junit.jupiter.api.Test;
 
-/** AF3-19：定时回收超时未完成的外部调用租约。 */
+/** 定时回收超时未完成的外部调用租约。 */
 class SideEffectLeaseReaperTest {
 
     private final ConnectorRepository repo = mock(ConnectorRepository.class);

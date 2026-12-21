@@ -265,6 +265,11 @@ class ResilientLlmProvider:
         return bool(getattr(self._provider, "configured", False))
 
     @property
+    def cache_enabled(self) -> bool:
+        """语义缓存是否启用：节点据此把缓存查询/写入的 embedding 估算计入预算。"""
+        return self._cache is not None
+
+    @property
     def inner(self) -> Any:
         return self._provider
 

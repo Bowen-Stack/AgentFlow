@@ -146,16 +146,17 @@ class TenantLimitResolverTest {
     }
 
     @Test
-    void zeroLimitsMeanNoLimitRatherThanInstantOverQuota() {
-        // 账本行可能是老数据或手工插的 0；按「没设限额」处理，与 ratio 的口径一致
+    void zeroLimitsMeanBlockedRatherThanUnlimited() {
+        // 0 表示额度为零（禁止），-1 才是「不限」。旧口径把 0 当不限，
+        // 管理员「清零止血」反而放开额度。
         var tenants = List.of(tenant("org", "Org", null, "ORG"));
         var rows = List.of(ledger("org", 5, 50, 0, 0));
 
         var org = TenantLimitResolver.resolve(tenants, TenantLimitResolver.index(rows)).get(0);
 
-        assertNull(org.effectiveCallLimit());
-        assertEquals("unbounded", org.state());
-        assertEquals(0.0, org.tokenUtilization());
+        assertEquals(0, org.effectiveCallLimit());
+        assertEquals("over", org.state());
+        assertEquals(1.0, org.tokenUtilization());
     }
 
     @Test

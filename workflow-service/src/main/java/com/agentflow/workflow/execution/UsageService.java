@@ -319,8 +319,11 @@ public class UsageService {
      * 真实超额情况看原始的使用量与限额字段。
      */
     public static double ratio(long used, long limit) {
-        if (limit <= 0 || limit == Long.MAX_VALUE || limit == Integer.MAX_VALUE) {
-            return 0.0;
+        if (limit < 0 || limit == Long.MAX_VALUE || limit == Integer.MAX_VALUE) {
+            return 0.0; // 负数 = 不限额
+        }
+        if (limit == 0) {
+            return used > 0 ? 1.0 : 0.0; // 0 = 额度为零（禁止），任何用量即 100%
         }
         return Math.min(1.0, Math.round(used * 10_000.0 / limit) / 10_000.0);
     }

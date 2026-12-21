@@ -219,6 +219,8 @@ class UsageServiceTest {
         assertNotNull(UsageService.ratio(1, 2));
         assertEquals(0.5, UsageService.ratio(1, 2));
         assertEquals(1.0, UsageService.ratio(9, 2));
-        assertEquals(0.0, UsageService.ratio(9, 0));
+        // 0 = 额度为零（禁止），用量>0 → 100%；-1 = 不限
+        assertEquals(1.0, UsageService.ratio(9, 0));
+        assertEquals(0.0, UsageService.ratio(9, -1));
     }
 }

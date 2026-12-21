@@ -8,7 +8,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * 外部调用在途租约回收（AF3-19）。
+ * 外部调用在途租约回收。
  *
  * <p>每 30 秒把 {@code connector_side_effect} 中租约已过期的 IN_PROGRESS 记录原子置为
  * UNKNOWN（结果未知，禁止自动重放），避免进程崩溃后同一 callId 永久被拒。

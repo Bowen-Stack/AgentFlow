@@ -331,8 +331,14 @@ class OpenAICompatibleProvider:
                 transient,
                 self._redact(detail),
             )
+        # 把已脱敏的 detail（如 status=400）放进 extra，让节点失败事件
+        # 透出上游状态码/原因，而不是只有一句笼统的 "llm command failed"。
         return CommandResult(
-            ok=False, error_code=code, transient=transient, latency_ms=self._ms(started)
+            ok=False,
+            error_code=code,
+            transient=transient,
+            latency_ms=self._ms(started),
+            extra={"detail": detail} if detail else {},
         )
 
     async def complete(

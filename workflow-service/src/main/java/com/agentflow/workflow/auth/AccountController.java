@@ -19,7 +19,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 用户数据导出与账号注销（AF3-38）。均需要登录（不在 PublicPaths）。
+ * 用户数据导出与账号注销。均需要登录（不在 PublicPaths）。
  *
  * <p>路径挂在 /api/v1/auth 下，复用现有认证链路与网关路由；导出包含当前用户创建的
  * 工作流、执行记录、触发器、知识库、评测与试跑明细；注销成功后立即吊销当前 access token

@@ -31,7 +31,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * AF3-07 预算预占：并发边界（正好卡在额度上只有 N 个成功）、父子空间汇总、
+ *  预算预占：并发边界（正好卡在额度上只有 N 个成功）、父子空间汇总、
  * 结算释放不重复扣减、修改限额同步当月账本。
  *
  * <p>用内存账本模拟 MySQL 条件 UPDATE 的原子性（synchronized reserve），验证服务层
@@ -343,7 +343,8 @@ class BudgetServiceTest {
         WorkflowExecutionMapper executions = mock(WorkflowExecutionMapper.class);
         BudgetService budget = mock(BudgetService.class);
         ExecutionSlotClaimer claimer = new ExecutionSlotClaimer(definitions, executions, budget);
-        when(budget.reserveExecution(anyString(), anyString(), anyString()))
+        // 预占改为按「本次执行 token 预算」整额预占（4 参数）
+        when(budget.reserveExecution(anyString(), anyString(), anyString(), anyLong()))
                 .thenThrow(new BusinessException(ErrorCode.WF_BUDGET_001, "exhausted"));
         var candidate = new WorkflowExecutionMapper.ExecutionRow(0L, "exec-x", "def-1", "v1",
                 "space", "user", "PENDING", "idem-12345678", "trace", 1000, 10, null,
@@ -355,6 +356,6 @@ class BudgetServiceTest {
         assertEquals(ErrorCode.WF_BUDGET_001, error.errorCode());
         verify(executions, never()).insert(any());
         assertFalse(reservations.containsKey("exec:exec-x"));
-        verify(budget).reserveExecution("space", "exec-x", PERIOD);
+        verify(budget).reserveExecution("space", "exec-x", PERIOD, 1000L);
     }
 }

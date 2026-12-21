@@ -6,6 +6,7 @@ import static org.mockito.Mockito.when;
 
 import com.agentflow.common.security.AccessTokenBlacklist;
 import com.agentflow.common.security.JwtService;
+import com.agentflow.workflow.auth.UserMapper;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -18,7 +19,14 @@ class JwtAuthFilterTest {
 
     private final JwtService jwt = new JwtService(SECRET, 900_000);
     private final AccessTokenBlacklist blacklist = mock(AccessTokenBlacklist.class);
-    private final JwtAuthFilter filter = new JwtAuthFilter(jwt, blacklist);
+    private final UserMapper users = mock(UserMapper.class);
+    private final JwtAuthFilter filter = new JwtAuthFilter(jwt, blacklist, users);
+
+    @org.junit.jupiter.api.BeforeEach
+    void activeAccount() {
+        when(users.findAuthState("user-1"))
+                .thenReturn(new UserMapper.AuthState("ACTIVE", 0));
+    }
 
     private MockHttpServletResponse run(String bearer) throws Exception {
         var request = new MockHttpServletRequest("GET", "/api/v1/workflows");
@@ -49,6 +57,26 @@ class JwtAuthFilterTest {
         assertThat(response.getStatus()).isEqualTo(401);
         assertThat(response.getContentAsString()).contains("USR-TOKEN-001");
         assertThat(response.getContentAsString()).contains("token revoked");
+    }
+
+    @Test
+    void tokenWithStaleEpochIsRejectedAfterLogoutOrBan() throws Exception {
+        String token = jwt.issue("user-1", List.of("USER"), 0);
+        when(blacklist.isRevoked(jwt.verifyClaims(token).getId())).thenReturn(false);
+        when(users.findAuthState("user-1"))
+                .thenReturn(new UserMapper.AuthState("ACTIVE", 1));
+        var response = run(token);
+        assertThat(response.getStatus()).isEqualTo(401);
+        assertThat(response.getContentAsString()).contains("USR-TOKEN-001");
+    }
+
+    @Test
+    void disabledAccountIsRejectedEvenWithFreshEpoch() throws Exception {
+        String token = jwt.issue("user-1", List.of("USER"), 2);
+        when(blacklist.isRevoked(jwt.verifyClaims(token).getId())).thenReturn(false);
+        when(users.findAuthState("user-1"))
+                .thenReturn(new UserMapper.AuthState("DISABLED", 2));
+        assertThat(run(token).getStatus()).isEqualTo(401);
     }
 
     @Test

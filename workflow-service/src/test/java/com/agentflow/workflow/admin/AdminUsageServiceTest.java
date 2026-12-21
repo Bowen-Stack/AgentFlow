@@ -217,6 +217,9 @@ class AdminUsageServiceTest {
         // 与租户自助用量页同一口径：超额夹到 1，无上限时为 0
         assertEquals(0.5, AdminUsageService.ratio(500, 1_000));
         assertEquals(1.0, AdminUsageService.ratio(1_500, 1_000));
-        assertEquals(0.0, AdminUsageService.ratio(900, 0));
+        // 0 表示额度为零（禁止），任何用量即 100%；-1 才是「不限」
+        assertEquals(1.0, AdminUsageService.ratio(900, 0));
+        assertEquals(0.0, AdminUsageService.ratio(0, 0));
+        assertEquals(0.0, AdminUsageService.ratio(900, -1));
     }
 }

@@ -371,7 +371,7 @@ class TriggerServiceTest {
 
     @Test
     void subMinuteCronDowntimeScansBackFromNowForLatestSlot() {
-        // AF3-21：秒级 cron 停机 3 小时（10800 档）远超过单轮扫描上限，
+        // 秒级 cron 停机 3 小时（10800 档）远超过单轮扫描上限，
         // 最近档位必须是从 now 反推的 01:00:20 而不是 base+1500 秒的旧档位
         var row = schedule("tr-1", "* * * * * *", MisfirePolicy.CATCH_UP_LATEST,
                 Timestamp.from(Instant.parse("2026-11-19T22:00:00Z")), null);

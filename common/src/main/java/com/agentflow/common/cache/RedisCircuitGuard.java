@@ -6,7 +6,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 /**
- * Redis 访问的短熔断（AF3-05 遗留：Redis 故障时同一请求里多处依次访问缓存，耗时 2–5 秒）。
+ * Redis 访问的短熔断（ 遗留：Redis 故障时同一请求里多处依次访问缓存，耗时 2–5 秒）。
  *
  * <p>每个服务都配置了较短的 Lettuce 命令超时（默认 1s），但一个请求里往往会连续访问
  * 多次 Redis（限流、kill switch、token 黑名单、登录失败计数、nonce……）。Redis 宕机时

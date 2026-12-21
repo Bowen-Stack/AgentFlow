@@ -19,7 +19,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 管理端：连接器外部调用记录查询与处置（AF3-19）。
+ * 管理端：连接器外部调用记录查询与处置。
  *
  * <p>网关对 {@code /api/v1/admin/**} 强制平台 ADMIN，这里再做一次防御性校验。
  * 处置动作：
@@ -57,9 +57,9 @@ public class AdminSideEffectController {
     @PostMapping("/mark-unknown")
     public ApiResponse<Map<String, Object>> markUnknown(
             HttpServletRequest request, @RequestBody(required = false) SideEffectActionRequest body) {
-        requireAdmin(request);
+        var admin = requireAdmin(request);
         String key = requireKey(body);
-        service.markUnknown(key);
+        service.markUnknown(key, admin.userId(), body.reason());
         return ApiResponse.ok(Map.of("idempotencyKey", key, "status", "UNKNOWN"));
     }
 
@@ -67,9 +67,13 @@ public class AdminSideEffectController {
     @PostMapping("/delete")
     public ApiResponse<Map<String, Object>> delete(
             HttpServletRequest request, @RequestBody(required = false) SideEffectActionRequest body) {
-        requireAdmin(request);
+        var admin = requireAdmin(request);
         String key = requireKey(body);
-        service.delete(key);
+        if (body == null || !"DELETE".equals(body.confirmText())) {
+            throw new BusinessException(ErrorCode.COM_VALIDATION_001,
+                    "confirmText must be DELETE to delete a side-effect record");
+        }
+        service.delete(key, admin.userId(), body.reason());
         return ApiResponse.ok(Map.of("idempotencyKey", key, "deleted", true));
     }
 
@@ -80,10 +84,11 @@ public class AdminSideEffectController {
         return body.idempotencyKey();
     }
 
-    private static void requireAdmin(HttpServletRequest request) {
+    private static AuthenticatedUser requireAdmin(HttpServletRequest request) {
         var user = (AuthenticatedUser) request.getAttribute(JwtAuthFilter.ATTR_USER);
         if (user == null || !user.isAdmin()) {
             throw new BusinessException(ErrorCode.WF_FORBIDDEN_001, "platform admin required");
         }
+        return user;
     }
 }

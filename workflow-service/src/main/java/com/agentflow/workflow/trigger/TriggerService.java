@@ -91,7 +91,7 @@ public class TriggerService {
     @Value("${agentflow.trigger.default-timezone:Asia/Shanghai}")
     private String defaultTimezone = "Asia/Shanghai";
 
-    /** Webhook 请求体上限（AF3-53）：默认 64KB，超过直接 413，避免超大 JSON 拖垮解析/审计。 */
+    /** Webhook 请求体上限：默认 64KB，超过直接 413，避免超大 JSON 拖垮解析/审计。 */
     @Value("${agentflow.trigger.max-body-bytes:65536}")
     private int maxWebhookBodyBytes = 65_536;
 
@@ -501,7 +501,7 @@ public class TriggerService {
             base = floor;
         }
         ZoneId zone = ZoneId.of(row.timezone());
-        // AF3-21：从当前时间反向推算最近的档位。旧实现从游标正向扫描到 MAX_SLOTS_PER_SCAN 就停，
+        // 从当前时间反向推算最近的档位。旧实现从游标正向扫描到 MAX_SLOTS_PER_SCAN 就停，
         // 秒级触发器停机较久时停在「很久以前」的那一档，把过期档位当成最近档位补跑。
         Instant latest = latestSlotAfter(cron, zone, base, now);
         if (latest == null) {

@@ -11,7 +11,7 @@ spring:
       enabled: false
   http:
     client:
-      # 下游服务连接超时（AF3-31）：端口不可达时快速失败；读超时不在全局写死，
+      # 下游服务连接超时：端口不可达时快速失败；读超时不在全局写死，
       # 避免截断 120s 的试跑请求（试跑经 EngineProxyController 单独控制超时）。
       connect-timeout: ${AF_HTTP_CLIENT_CONNECT_TIMEOUT:2s}
   # 路由列表整体定义在 application-dev/prod.yml：Spring Boot 对列表按源整体绑定，
@@ -37,7 +37,7 @@ agentflow:
       failure-threshold: ${AF_ENGINE_CB_FAILURE_THRESHOLD:5}
       cooldown-ms: ${AF_ENGINE_CB_COOLDOWN_MS:30000}
     proxy:
-      # 普通代理调用短读超时（AF3-31）；试跑有 120s 执行时限，单独用长超时（AF-09）
+      # 普通代理调用短读超时；试跑有 120s 执行时限，单独用长超时（AF-09）
       read-timeout-ms: ${AF_ENGINE_PROXY_READ_TIMEOUT_MS:5000}
       preview-read-timeout-ms: ${AF_ENGINE_PROXY_PREVIEW_READ_TIMEOUT_MS:130000}
   jwt:

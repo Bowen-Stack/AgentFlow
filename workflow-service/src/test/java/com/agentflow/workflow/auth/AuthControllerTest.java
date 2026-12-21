@@ -63,7 +63,7 @@ class AuthControllerTest {
     @Test
     void registerDelegatesToServiceAndEstablishesRefreshCookie() {
         var user = new UserMapper.UserRow("u-new", "new@example.com", "hash", "New", "USER",
-                "ACTIVE");
+                "ACTIVE", 0);
         when(registration.register("new@example.com", "password1", "New", "AF-INVITE",
                 "10.0.0.9")).thenReturn(user);
         when(authService.issueFor(user))

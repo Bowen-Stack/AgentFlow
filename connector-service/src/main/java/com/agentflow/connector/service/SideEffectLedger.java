@@ -38,6 +38,17 @@ public interface SideEffectLedger {
     /** 出网前检查并占位（原子）：一步完成「查记录 + 抢执行权」。 */
     LedgerResult acquire(String key, String tenantId, String connectorId, String operation);
 
+    /**
+     * 带幂等能力的出网前检查。
+     *
+     * @param capability 引擎声明的幂等能力：KEY_BASED / IDEMPOTENT 允许对 UNKNOWN 记录
+     *                   用同一稳定键安全重放；NONE / QUERYABLE / null 仍返回需人工对账
+     */
+    default LedgerResult acquire(String key, String tenantId, String connectorId,
+                                 String operation, String capability) {
+        return acquire(key, tenantId, connectorId, operation);
+    }
+
     /** 出网成功：落结果并置 COMPLETED。 */
     void complete(String key, String resultJson);
 

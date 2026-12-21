@@ -154,6 +154,10 @@ class ConnectorLlmProvider:
             "params": payload,
             "timeoutMs": int(self._timeout_s * 1000),
             "traceId": trace_id,
+            # 模型连接按确定性 callId 去重，天然 KEY_BASED；透传能力让
+            # connector-service 对 UNKNOWN 记录做 SAFE_REPLAY（此前永久拒绝重放，
+            # 一次上游抖动就卡死，fallback 也因此失效）。
+            "capability": "KEY_BASED",
         }
         try:
             resp = await self._client.post(

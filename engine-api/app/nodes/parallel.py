@@ -11,7 +11,7 @@ import asyncio
 from typing import Any
 
 from ..dsl.models import ParallelNode
-from ..errors import PermanentNodeError
+from ..errors import EngineError, PermanentNodeError
 from .base import NodeContext, NodeResult
 
 
@@ -57,8 +57,15 @@ class ParallelExecutor:
             if pending:
                 await asyncio.gather(*pending, return_exceptions=True)
         if first_error is not None:
+            # 保留分支原始异常的错误码与瞬时性。此前把所有失败统一改写为
+            # PARALLEL-BRANCH-FAILED（Permanent），导致超时/预算耗尽/对账错误失去
+            # transient 语义，parallel 节点的自动重试永远不生效。EngineError 原样
+            # 上抛；未知异常才包裹成 PARALLEL-BRANCH-FAILED。
+            name, err = first_error
+            if isinstance(err, EngineError):
+                raise err
             raise PermanentNodeError(
-                "PARALLEL-BRANCH-FAILED", f"branch '{first_error[0]}' failed: {first_error[1]}"
+                "PARALLEL-BRANCH-FAILED", f"branch '{name}' failed: {err}"
             )
         return NodeResult(
             output={"merged": merged, "result": merged},

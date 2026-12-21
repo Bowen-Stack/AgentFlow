@@ -12,7 +12,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 管理端：手动触发一轮保留期归档/清理（AF3-38），运维排查/演练用。 */
+/** 管理端：手动触发一轮保留期归档/清理，运维排查/演练用。 */
 @RestController
 @RequestMapping("/api/v1/admin/retention")
 public class AdminRetentionController {

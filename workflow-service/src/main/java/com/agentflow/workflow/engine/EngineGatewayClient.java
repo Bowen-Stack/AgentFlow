@@ -26,7 +26,7 @@ public class EngineGatewayClient {
     /** 试跑要等上游节点真实跑完，读超时必须比普通调度请求长。 */
     private final RestClient slow;
     private final String internalToken;
-    /** AF3-31：下游不可用时短超时 + 熔断，统一快速返回 AGT-UPSTREAM-001。 */
+    /** 下游不可用时短超时 + 熔断，统一快速返回 AGT-UPSTREAM-001。 */
     private final int failureThreshold;
     private final long cooldownMs;
     private int consecutiveFailures;
@@ -231,7 +231,7 @@ public class EngineGatewayClient {
     }
 
     /**
-     * 通知引擎清理知识库向量（AF3-16）。契约见与引擎分支约定的 api-contract：
+     * 通知引擎清理知识库向量。契约见与引擎分支约定的 api-contract：
      * POST /internal/knowledge/vectors/delete，头 X-Internal-Token + traceparent，
      * 体 {tenantId, knowledgeBaseId, documentId?}；省略 documentId 时删除整个知识库的向量，
      * 提供时按「租户+知识库+文档」精确删除；返回 {deleted: n}。幂等。

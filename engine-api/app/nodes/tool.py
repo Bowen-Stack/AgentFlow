@@ -200,6 +200,7 @@ class ToolExecutor:
                 timeout_ms=timeout_ms,
                 trace_id=ctx.trace_id,
                 space_id=ctx.space_id,
+                capability=capability.value,
             )
         except TransientNodeError as exc:
             await ctx.emit_side_effect(
