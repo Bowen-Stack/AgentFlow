@@ -19,9 +19,9 @@ from app.events.types import TERMINAL_EVENTS, Event, EventType
 class InMemoryEventStore:
     """EventStore 的内存替身（单元测试用；PG 行为由集成测试覆盖）。
 
-    max_bytes 非空时模拟真实 EventStore 的 256KB 溢出：完整 payload 转存
-    node_io(OUT)，事件只保留 {"_overflow": ...} 引用，用于覆盖「溢出 × 重放/恢复」
-    交叉路径。默认 None（不溢出），保证既有测试行为不变。
+    max_bytes 非空时模拟真实 EventStore 的 256KB 溢出：事件只保留 {"_overflow": ...}
+    引用、完整 payload 落 overflow，用于覆盖「溢出 × 重放/恢复」交叉路径。
+    NodeCompleted 无论是否溢出都把完整载荷写入 node_io(OUT)，与真实 EventStore 一致。
     """
 
     def __init__(self, *, max_bytes: int | None = None) -> None:
@@ -66,12 +66,10 @@ class InMemoryEventStore:
         )
         raw = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
         stored = json.loads(json.dumps(payload, default=str))
-        spill = node_io_spill
         overflow_payload: dict | None = None
         if self.max_bytes is not None and len(raw) > self.max_bytes and node_key is not None:
             # EventStore.append 一致：完整内容按事件序号落 event_overflow，事件只存引用+digest
             overflow_payload = payload
-            spill = payload
             stored = {
                 "_overflow": True,
                 "digest": hashlib.sha256(raw).hexdigest(),
@@ -96,9 +94,8 @@ class InMemoryEventStore:
         if overflow_payload is not None:
             self.overflow[(execution_id, ev.seq)] = overflow_payload
         if node_key is not None and etype == EventType.NODE_COMPLETED:
-            spill = node_io_spill if node_io_spill is not None else overflow_payload
-            if spill is not None:
-                await self.put_node_io(execution_id, node_key, "OUT", spill)
+            complete_payload = node_io_spill if node_io_spill is not None else payload
+            await self.put_node_io(execution_id, node_key, "OUT", complete_payload)
         return ev
 
     async def ping(self) -> None:

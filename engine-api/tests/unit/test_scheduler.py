@@ -63,7 +63,7 @@ async def test_happy_path_topological_order_and_tokens(settings, fake_redis, mem
     # 节点 I/O 可查
     io = await mem_store.get_node_io(req.execution_id, "draft")
     assert io["in"]["payload"]["prompt"].startswith("请根据问题起草答案要点")
-    assert io["out"] is None or io["out"]["payload"]  # OUT 经事件溢出才写；IN 必有
+    assert io["out"]["payload"]["output"]["text"].startswith("[fake-llm:")
 
 
 async def test_start_defaults_are_visible_to_downstream_nodes(settings, fake_redis, mem_store):

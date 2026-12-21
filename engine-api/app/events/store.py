@@ -3,8 +3,8 @@
 纪律：写事件 → 应用状态 → 对外可见；禁止先改状态再补事件。
 并发控制：aggregate_version 乐观并发，冲突重读重试 ≤3 次。
 溢出：payload 超 256KB 时完整内容按事件序号落 event_overflow，事件仅存引用+digest；
-NodeCompleted 的完整输出另写 node_io(OUT) 供节点 I/O 查询（其他事件不再写 node_io，
-避免同节点不同类事件互相覆盖）。
+NodeCompleted 的完整载荷（含 output）无论是否溢出都写 node_io(OUT) 供节点 I/O 查询
+（其他事件不写 node_io，避免同节点不同类事件互相覆盖）。
 """
 
 from __future__ import annotations
@@ -187,9 +187,14 @@ class EventStore:
                             overflow_digest or "",
                         )
                     if node_key is not None and etype == EventType.NODE_COMPLETED:
-                        spill = node_io_spill if node_io_spill is not None else overflow_payload
-                        if spill is not None:
-                            await self._upsert_node_io(conn, execution_id, node_key, "OUT", spill)
+                        # 每个完成节点都写 OUT（不只溢出事件）：详情页按 node_io 展示输出，
+                        # 溢出时这里保存的也是完整原始载荷，重放回填同样可用。
+                        complete_payload = (
+                            node_io_spill if node_io_spill is not None else original_payload
+                        )
+                        await self._upsert_node_io(
+                            conn, execution_id, node_key, "OUT", complete_payload
+                        )
                     await conn.execute(
                         "INSERT INTO execution_tracker (execution_id, status, last_seq)"
                         " VALUES ($1, $2, $3)"
