@@ -2597,13 +2597,14 @@
     },
     "/api/v1/admin/users": {
       "get": {
-        "operationId": "listUsers",
+        "operationId": "list_5",
         "responses": {
           "200": {
             "content": {
               "*/*": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiResponseMapStringObject"
+                  "additionalProperties": {},
+                  "type": "object"
                 }
               }
             },
@@ -2643,7 +2644,8 @@
             "content": {
               "*/*": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiResponseMapStringObject"
+                  "additionalProperties": {},
+                  "type": "object"
                 }
               }
             },

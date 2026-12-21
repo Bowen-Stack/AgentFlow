@@ -235,7 +235,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["listUsers"];
+        get: operations["list_5"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2242,7 +2242,7 @@ export interface operations {
             };
         };
     };
-    listUsers: {
+    list_5: {
         parameters: {
             query?: never;
             header?: never;
@@ -2257,7 +2257,9 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "*/*": components["schemas"]["ApiResponseMapStringObject"];
+                    "*/*": {
+                        [key: string]: unknown;
+                    };
                 };
             };
         };
@@ -2283,7 +2285,9 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "*/*": components["schemas"]["ApiResponseMapStringObject"];
+                    "*/*": {
+                        [key: string]: unknown;
+                    };
                 };
             };
         };
