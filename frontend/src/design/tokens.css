@@ -1,101 +1,104 @@
 /* ============================================================
-   AgentFlow · 模块即章节（Acetate Tab Manual）设计令牌
-   奶油底 + 模块全饱和色卡 + 奶白醋酸页 + 打孔 + 硬 1px 投影。
+   AgentFlow · 工程蓝图（Blueprint Assembly Drawing）设计令牌
+   深蓝图纸 + 细/粗双层网格 + 青色管线标注 + 琥珀图章 + 图框标题栏。
+   产品是一本摊开的装配图册：模块=图纸分区色标，内容=图纸上的装配区，
+   节点=带标号的部件，依赖=带箭头的流动管线，尺寸标注=用量与耗时。
    本文件是唯一允许写原始色值的地方，其余文件只引用变量。
-   模块色只做分区与强调；状态色：青（运行）/ 群青（待审批）/ 朱红（失败勘误）/ 墨（就绪）。
-   无绿。动效统一 90ms steps(2) 两帧铰接，全局无缓动曲线。
+   状态色：青绿（完成/流动）/ 琥珀（待办/运行中）/ 珊瑚红（失败）/ 灰蓝（就绪）。
    ============================================================ */
 
 :root {
-  /* 纸面阶：页面是奶油底，醋酸页是近白半透明，输入控件是纯白 */
-  --af-bg: #F7F3E8;
-  --af-panel: #FFFFFF;
-  --af-surface: #FFFFFF;
-  --af-raised: #EFEADC;
+  /* 图纸层：页面是深蓝底，装配区是略浅的图纸面，控件是更深的凹槽 */
+  --af-bg: #0C2947;
+  --af-panel: #123A63;
+  --af-surface: #0E314F;
+  --af-raised: #16406A;
 
-  /* 奶白醋酸页：内容浮于模块分隔卡之上；落地时解到固定亮度带保正文对比 */
-  --af-leaf: rgba(255, 255, 255, 0.93);
-  --af-leaf-opaque: #FDFCF8;
+  /* 装配区：图纸上的半透明作业面 */
+  --af-leaf: rgba(18, 58, 99, 0.92);
+  --af-leaf-opaque: #123A63;
 
-  /* 描边：墨色发丝线，强描边给框架与表头 */
-  --af-border: rgba(26, 26, 26, 0.16);
-  --af-border-strong: rgba(26, 26, 26, 0.42);
-  --af-ink: #1A1A1A;
+  /* 描边：青灰发丝线，强描边给图框与表头 */
+  --af-border: rgba(180, 215, 240, 0.18);
+  --af-border-strong: rgba(180, 215, 240, 0.42);
+  --af-ink: #E8F1FA;
 
-  /* 文字：墨色、次级墨、刻度 */
-  --af-text: #1A1A1A;
-  --af-text-dim: rgba(26, 26, 26, 0.68);
-  --af-text-faint: rgba(26, 26, 26, 0.65);
+  /* 文字：图纸白、青灰、淡青（均对图纸面 ≥4.5:1） */
+  --af-text: #E8F1FA;
+  --af-text-dim: #A9C9E4;
+  --af-text-faint: #9BBBD9;
 
-  /* 通用强调（链接 / 焦点 / 待审批）：群青 */
-  --af-accent: #2456C4;
-  --af-accent-hover: #1B439C;
-  --af-accent-dim: rgba(36, 86, 196, 0.08);
-  --af-accent-border: rgba(36, 86, 196, 0.32);
+  /* 通用强调：青（链接 / 焦点 / 选中 / 尺寸线） */
+  --af-accent: #7FD4E8;
+  --af-accent-hover: #A5E6F3;
+  --af-accent-dim: rgba(127, 212, 232, 0.12);
+  --af-accent-border: rgba(127, 212, 232, 0.48);
 
-  /* 主操作色：铬黄（全局主按钮，墨字） */
-  --af-primary: #F5C400;
-  --af-primary-hover: #E3B600;
+  /* 主操作色：琥珀图章色（全局主按钮，深蓝字） */
+  --af-primary: #F2C14E;
+  --af-primary-hover: #FFD36B;
 
-  /* 模块色卡：每个模块一张全饱和分隔卡 */
-  --af-mod-workflow: #F5C400;   /* 工作流 · 铬黄 */
-  --af-mod-execution: #E8622C;  /* 执行 · 氧化橙 */
-  --af-mod-governance: #2456C4; /* 治理审批 · 群青 */
-  --af-mod-connector: #0B7471;  /* 连接器 · 青 */
-  --af-mod-eval: #7A4FBF;       /* 评测 · 紫 */
-  --af-mod-usage: #9C5A3C;      /* 用量 · 赭 */
-  --af-mod-knowledge: #0B7471;  /* 知识库 · 青（与连接器同族） */
-  --af-mod-admin: #1A1A1A;      /* 管理 · 墨 */
+  /* 模块色标：图纸分区用的标注色，只做色条/角标/图例，不做整屏背景 */
+  --af-mod-workflow: #7FD4E8;   /* 工作流 · 青 */
+  --af-mod-execution: #F2A25E;  /* 执行 · 橙 */
+  --af-mod-governance: #9BB8FF; /* 审批 · 蓝 */
+  --af-mod-connector: #6FD8C4;  /* 连接器 · 青绿 */
+  --af-mod-eval: #B79BE8;       /* 评测 · 紫 */
+  --af-mod-usage: #E8B87F;      /* 用量 · 浅赭 */
+  --af-mod-knowledge: #6FD8C4;  /* 知识库 · 青绿 */
+  --af-mod-admin: #A9C9E4;      /* 管理 · 淡青 */
 
-  /* 当前模块色：由 App 壳按路由覆写，驱动分隔卡 / 标签 / 边栏标题 */
+  /* 当前模块色标：由 App 壳按路由覆写 */
   --af-module: var(--af-mod-workflow);
 
-  /* 失败 / 危险：朱红勘误 */
-  --af-danger: #D93A2B;
-  --af-danger-dim: rgba(217, 58, 43, 0.09);
+  /* 失败 / 危险：珊瑚红勘误标签 */
+  --af-danger: #F08A78;
+  --af-danger-dim: rgba(240, 138, 120, 0.14);
 
-  /* 运行 / 成功：青（非绿） */
-  --af-run: #0B7471;
-  --af-run-dim: rgba(14, 143, 139, 0.08);
+  /* 完成 / 运行：青绿（流动点与完成态） */
+  --af-run: #7FE0A8;
+  --af-run-dim: rgba(127, 224, 168, 0.13);
 
   /* 中性 / 就绪 */
-  --af-neutral: #6E6C63;
+  --af-neutral: #93A9C0;
 
-  /* 节点分类色：画布节点标题栏细条与端口圆点，不参与状态表达 */
-  --af-node-control: #9C5A3C;
+  /* 节点分类色：画布节点标号条与端口圆点，不参与状态表达 */
+  --af-node-control: #E8B87F;
 
-  /* 字体：浓缩标题 Roboto Condensed，衬线正文 Source Serif 4，数据 JetBrains Mono */
-  --af-font: 'Source Serif 4', 'Noto Serif SC', Georgia, 'Songti SC', serif;
-  --af-font-display: 'Roboto Condensed', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  /* 字体：图纸标题用浓缩无衬线，正文用无衬线，数据用等宽 */
+  --af-font: 'Inter', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --af-font-display: 'Roboto Condensed', 'Arial Narrow', 'PingFang SC', sans-serif;
   --af-font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
   --af-mono: var(--af-font-mono);
 
-  /* 几何：硬直角为主，标签页左侧圆角 */
+  /* 几何：图框为硬直角 */
   --af-radius: 2px;
   --af-radius-sm: 2px;
-  --af-radius-tab: 10px;
+  --af-radius-tab: 0px;
 
-  /* 遮罩（无制图网格，奶油底平涂） */
-  --af-grid-line: transparent;
-  --af-backdrop: rgba(26, 26, 26, 0.42);
+  /* 图纸网格：细网格 20px + 粗网格 100px */
+  --af-grid-s: rgba(180, 215, 240, 0.06);
+  --af-grid-line: rgba(180, 215, 240, 0.13);
+  --af-backdrop: rgba(6, 20, 36, 0.62);
 
   /* 反色面板里的可读前景与分隔线 */
-  --af-on-dark-dim: rgba(247, 243, 232, 0.62);
-  --af-on-dark-line: rgba(247, 243, 232, 0.18);
-  --af-accent-on-dark: #8FB0FF;
-  --af-danger-on-dark: #FF8A70;
+  --af-on-dark-dim: rgba(232, 241, 250, 0.66);
+  --af-on-dark-line: rgba(180, 215, 240, 0.22);
+  --af-accent-on-dark: #A5E6F3;
+  --af-danger-on-dark: #FFA899;
 
-  /* 硬投影：醋酸页叠在分隔卡上，不用柔光 */
-  --af-shadow: 2px 2px 0 rgba(26, 26, 26, 0.15);
-  --af-shadow-hard: 2px 2px 0 #1A1A1A;
-  --af-shadow-leaf: 1px 0 0 #1A1A1A, 8px 8px 0 rgba(26, 26, 26, 0.10);
-  --af-shadow-accent: 2px 2px 0 rgba(36, 86, 196, 0.18);
-  --af-shadow-board: 6px 6px 0 rgba(26, 26, 26, 0.18);
-  --af-tint-primary: rgba(245, 196, 0, 0.16);
-  --af-on-danger: rgba(255, 255, 255, 0.8);
-  --af-punch-ring: rgba(26, 26, 26, 0.5);
-  --af-punch-inner: rgba(26, 26, 26, 0.25);
+  /* 蓝图层级靠图框线与轻微抬升，不用糖果色硬投影 */
+  --af-shadow: 0 2px 6px rgba(4, 16, 30, 0.28);
+  --af-shadow-hard: 0 3px 10px rgba(4, 16, 30, 0.4);
+  --af-shadow-leaf: 0 3px 12px rgba(4, 16, 30, 0.32);
+  --af-shadow-accent: 0 2px 8px rgba(127, 212, 232, 0.16);
+  --af-shadow-board: 0 8px 24px rgba(4, 16, 30, 0.42);
+  --af-tint-primary: rgba(242, 193, 78, 0.13);
+  --af-primary-glow: rgba(242, 193, 78, 0.5);
+  --af-on-danger: #0C2947;
+  --af-punch-ring: rgba(180, 215, 240, 0.5);
+  --af-punch-inner: rgba(127, 212, 232, 0.28);
 
-  /* 动效：90ms 两帧铰接，无缓动 */
-  --af-motion: 90ms steps(2, end);
+  /* 动效：图纸管线流动与图章落印，统一 140ms */
+  --af-motion: 140ms ease-out;
 }

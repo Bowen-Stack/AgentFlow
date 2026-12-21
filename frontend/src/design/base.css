@@ -2,10 +2,10 @@
 @import './fonts.css';
 
 /* ============================================================
-   模块即章节 · 全局样式
-   奶油底平涂（无制图网格）；模块=全饱和分隔卡，内容=奶白醋酸页；
-   主按钮为铬黄实块墨字硬投影；层级靠墨色发丝线与硬投影表达。
-   动效统一 90ms steps(2) 两帧铰接，全局无缓动曲线。
+   AgentFlow · 工程蓝图 全局样式
+   深蓝图纸 + 细/粗双层网格；模块=图纸分区色标条，内容=图纸上的装配区，
+   节点=带标号部件，依赖=流动管线，尺寸标注=用量与耗时，图框标题栏收口。
+   层级靠图框线与青色标注表达，阴影为柔和抬升（非糖果色硬投影）。
    ============================================================ */
 
 * {
@@ -21,20 +21,26 @@ body,
 
 body {
   background-color: var(--af-bg);
+  background-image:
+    linear-gradient(var(--af-grid-s) 1px, transparent 1px),
+    linear-gradient(90deg, var(--af-grid-s) 1px, transparent 1px),
+    linear-gradient(var(--af-grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--af-grid-line) 1px, transparent 1px);
+  background-size: 20px 20px, 20px 20px, 100px 100px, 100px 100px;
   color: var(--af-text);
   font-family: var(--af-font);
   font-size: 14px;
-  line-height: 1.6;
+  line-height: 1.55;
   -webkit-font-smoothing: antialiased;
 }
 
 ::selection {
-  background: var(--af-primary);
-  color: var(--af-ink);
+  background: var(--af-accent);
+  color: var(--af-bg);
 }
 
 ::-webkit-scrollbar {
-  width: 10px;
+  width: 11px;
 }
 
 ::-webkit-scrollbar-track {
@@ -43,7 +49,13 @@ body {
 
 ::-webkit-scrollbar-thumb {
   background: var(--af-border-strong);
+  border: 3px solid var(--af-bg);
   border-radius: 0;
+}
+
+:focus-visible {
+  outline: 2px solid var(--af-accent);
+  outline-offset: 2px;
 }
 
 a {
@@ -52,7 +64,7 @@ a {
 }
 
 a:hover {
-  text-decoration: underline;
+  color: var(--af-accent-hover);
 }
 
 h1,
@@ -70,15 +82,15 @@ pre,
   font-size: 12px;
 }
 
-/* ---------- 通用标注体 ---------- */
+/* ---------- 通用标注体（图纸注记） ---------- */
 
 .af-kicker {
   display: inline-flex;
   align-items: center;
   gap: 9px;
-  font-family: var(--af-font-display);
-  font-size: 12px;
-  font-weight: 700;
+  font-family: var(--af-mono);
+  font-size: 11px;
+  font-weight: 600;
   letter-spacing: 0.16em;
   color: var(--af-text-dim);
   text-transform: uppercase;
@@ -86,11 +98,9 @@ pre,
 
 .af-kicker::before {
   content: '';
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
+  width: 14px;
+  height: 2px;
   background: var(--af-module);
-  box-shadow: inset 0 0 0 1px rgba(26, 26, 26, 0.5);
 }
 
 .af-mono-label {
@@ -123,9 +133,21 @@ pre,
   gap: 18px;
   height: 56px;
   padding: 0 24px;
-  background: var(--af-bg);
+  background: #09213B;
   border-bottom: 1px solid var(--af-border-strong);
   flex: none;
+  position: relative;
+}
+
+.af-topbar::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  background: linear-gradient(90deg, var(--af-accent) 0 120px, transparent 120px);
+  opacity: 0.7;
 }
 
 .af-brand {
@@ -135,20 +157,18 @@ pre,
   font-family: var(--af-font-display);
   font-size: 20px;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.06em;
   color: var(--af-text);
   white-space: nowrap;
 }
 
-/* 品牌标记：铬黄方块挖一枚打孔，代替图形素材 */
+/* 品牌标记：青色菱形图框 */
 .af-brand::before {
   content: '';
-  width: 22px;
-  height: 22px;
-  border: 1px solid var(--af-ink);
-  background:
-    radial-gradient(circle at 50% 50%, var(--af-bg) 0 3px, transparent 3px),
-    var(--af-primary);
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid var(--af-accent);
+  transform: rotate(45deg);
   flex: none;
 }
 
@@ -188,8 +208,8 @@ pre,
 }
 
 .af-nav a.router-link-active {
-  color: var(--af-ink);
-  background: var(--af-module);
+  color: var(--af-bg);
+  background: var(--af-accent);
 }
 
 .af-main {
@@ -222,7 +242,7 @@ pre,
   gap: 10px;
   margin: 0 0 20px;
   padding-bottom: 12px;
-  border-bottom: 2px solid var(--af-ink);
+  border-bottom: 1px solid var(--af-accent);
   font-family: var(--af-font-display);
   font-size: 24px;
   font-weight: 700;
@@ -232,11 +252,10 @@ pre,
 
 .af-page-title::before {
   content: '';
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--af-module);
-  box-shadow: inset 0 0 0 1px rgba(26, 26, 26, 0.5);
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid var(--af-accent);
+  transform: rotate(45deg);
   flex: none;
 }
 
@@ -248,14 +267,14 @@ pre,
 
 .af-table th {
   text-align: left;
-  font-family: var(--af-font-display);
-  font-size: 12px;
-  font-weight: 700;
+  font-family: var(--af-mono);
+  font-size: 11px;
+  font-weight: 600;
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--af-text-dim);
-  padding: 8px 10px;
-  border-bottom: 2px solid var(--af-ink);
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--af-accent-border);
   white-space: nowrap;
 }
 
@@ -267,7 +286,7 @@ pre,
 }
 
 .af-table tr:hover td {
-  background: rgba(245, 196, 0, 0.10);
+  background: rgba(127, 212, 232, 0.07);
 }
 
 /* ---------- 控件 ---------- */
@@ -279,42 +298,42 @@ pre,
   gap: 8px;
   padding: 8px 16px;
   border-radius: var(--af-radius-sm);
-  border: 1px solid var(--af-ink);
-  background: var(--af-panel);
+  border: 1px solid var(--af-border-strong);
+  background: var(--af-surface);
   color: var(--af-text);
   font-family: var(--af-font-display);
   font-size: 14px;
   font-weight: 700;
   letter-spacing: 0.03em;
   cursor: pointer;
-  box-shadow: var(--af-shadow);
+  transition: background var(--af-motion), border-color var(--af-motion);
 }
 
 .af-btn:hover {
+  border-color: var(--af-accent);
   background: var(--af-raised);
   text-decoration: none;
 }
 
 .af-btn:active {
-  box-shadow: 1px 1px 0 rgba(26, 26, 26, 0.15);
+  background: var(--af-panel);
 }
 
 .af-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
-  box-shadow: none;
 }
 
 .af-btn--primary {
   background: var(--af-primary);
-  border-color: var(--af-ink);
-  color: var(--af-ink);
-  box-shadow: var(--af-shadow-hard);
+  border-color: var(--af-primary);
+  color: var(--af-on-danger);
 }
 
 .af-btn--primary:hover {
   background: var(--af-primary-hover);
-  color: var(--af-ink);
+  border-color: var(--af-primary-hover);
+  color: var(--af-on-danger);
 }
 
 .af-btn--danger {
@@ -331,7 +350,7 @@ pre,
 .af-select,
 .af-textarea {
   width: 100%;
-  background: var(--af-surface);
+  background: var(--af-bg);
   border: 1px solid var(--af-border-strong);
   border-radius: var(--af-radius-sm);
   color: var(--af-text);
@@ -339,13 +358,18 @@ pre,
   font-size: 13px;
   font-family: var(--af-font);
   outline: none;
+  transition: border-color var(--af-motion);
+}
+
+.af-input::placeholder {
+  color: var(--af-text-faint);
 }
 
 .af-input:focus,
 .af-select:focus,
 .af-textarea:focus {
   border-color: var(--af-accent);
-  box-shadow: 2px 2px 0 var(--af-accent-dim);
+  box-shadow: 0 0 0 2px var(--af-accent-dim);
 }
 
 .af-textarea {
@@ -355,16 +379,16 @@ pre,
 
 .af-label {
   display: block;
-  font-family: var(--af-font-display);
-  font-size: 12px;
-  font-weight: 700;
+  font-family: var(--af-mono);
+  font-size: 11px;
+  font-weight: 600;
   color: var(--af-text-dim);
   margin: 10px 0 4px;
   text-transform: uppercase;
   letter-spacing: 0.12em;
 }
 
-/* ---------- 状态 chip ---------- */
+/* ---------- 状态 chip（带引线标记） ---------- */
 
 .af-status {
   display: inline-flex;
@@ -376,7 +400,7 @@ pre,
   letter-spacing: 0.04em;
   padding: 3px 9px;
   border: 1px solid var(--af-border-strong);
-  background: var(--af-panel);
+  background: var(--af-surface);
   color: var(--af-neutral);
 }
 
@@ -384,7 +408,6 @@ pre,
   content: '';
   width: 7px;
   height: 7px;
-  border-radius: 50%;
   border: 1.5px solid currentColor;
 }
 
@@ -402,9 +425,8 @@ pre,
 .af-status--timed_out {
   color: #fff;
   background: var(--af-danger);
-  border-color: var(--af-ink);
-  transform: rotate(-2deg);
-  box-shadow: 1px 1px 0 var(--af-ink);
+  border-color: var(--af-danger);
+  box-shadow: var(--af-shadow);
 }
 
 .af-status--failed::before,
@@ -414,10 +436,9 @@ pre,
 
 .af-status--pending,
 .af-status--scheduled {
-  color: var(--af-accent);
-  border-color: var(--af-accent);
-  background: var(--af-panel);
-  box-shadow: 2px -2px 0 var(--af-accent-dim);
+  color: var(--af-primary);
+  border-color: var(--af-primary);
+  background: var(--af-tint-primary);
 }
 
 .af-status--skipped {
@@ -445,14 +466,13 @@ pre,
 }
 
 .af-error-box {
-  border: 1px solid var(--af-ink);
-  background: var(--af-danger);
-  color: #fff;
+  border: 1px solid var(--af-danger);
+  background: var(--af-danger-dim);
+  color: var(--af-danger-on-dark);
   border-radius: var(--af-radius);
   padding: 10px 12px;
   font-size: 13px;
-  box-shadow: var(--af-shadow-hard);
-  transform: rotate(-0.6deg);
+  box-shadow: var(--af-shadow);
 }
 
 /* ---------- 计量条 ---------- */
@@ -462,7 +482,7 @@ pre,
   height: 5px;
   border-radius: 0;
   overflow: hidden;
-  background: var(--af-raised);
+  background: var(--af-bg);
   border: 1px solid var(--af-border);
 }
 
@@ -484,35 +504,34 @@ pre,
   background: var(--af-danger);
 }
 
-/* ---------- 模块即章节：分隔卡 / 醋酸页 / 标签轨 ---------- */
+/* ---------- 工程蓝图：分区色标 / 装配区 / 图框角标 ---------- */
 
-/* 模块分隔卡：当前模块的全饱和色板，醋酸页浮于其上 */
+/* 模块分区：图纸左侧一条色标轨，装配区在其上 */
 .af-board-mod {
-  background: var(--af-module);
   position: relative;
 }
 
-/* 奶白醋酸页 */
+/* 装配区：图纸上带内框的作业面 */
 .af-leaf {
   background: var(--af-leaf);
+  border: 1px solid var(--af-border);
   box-shadow: var(--af-shadow-leaf);
   position: relative;
 }
 
-/* 打孔：选中实孔 / 未选空孔 */
+/* 图框角标：选中实心青，未选空框 */
 .af-punch {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--af-module);
-  box-shadow: inset 0 0 0 1px rgba(26, 26, 26, 0.45), inset 1px 1px 0 rgba(26, 26, 26, 0.25);
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--af-accent);
+  background: transparent;
 }
 
 .af-punch--filled {
-  background: var(--af-ink);
+  background: var(--af-accent);
 }
 
-/* 右侧阶梯标签轨 */
+/* 右侧分区色标轨 */
 .af-rail {
   display: flex;
   flex-direction: column;
@@ -523,24 +542,22 @@ pre,
 }
 
 .af-tab {
-  border-radius: var(--af-radius-tab) 0 0 var(--af-radius-tab);
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   padding-top: 12px;
-  color: #fff;
+  color: var(--af-ink);
   cursor: pointer;
   border: none;
+  border-left: 1px solid var(--af-border);
   width: 100%;
 }
 
 .af-tab .af-tab__hole {
   width: 9px;
   height: 9px;
-  border-radius: 50%;
-  background: var(--af-bg);
-  border: 1px solid rgba(26, 26, 26, 0.55);
+  border: 1px solid var(--af-punch-ring);
   margin-bottom: 10px;
 }
 
@@ -553,52 +570,51 @@ pre,
 }
 
 .af-tab--active {
-  color: var(--af-ink);
-  box-shadow: -1px 0 0 var(--af-ink);
+  color: var(--af-accent-hover);
+  background: var(--af-raised);
+  box-shadow: inset 2px 0 0 var(--af-accent);
 }
 
-/* 浅色模块卡（铬黄 / 氧化橙）上的标签用墨字才够对比度；其余模块仍用白字。 */
+/* 浅色/深色模块色标统一用图纸白字，色标块自身承担识别 */
 .af-tab--ink {
   color: var(--af-ink);
 }
 
 .af-tab--active .af-tab__hole {
-  background: var(--af-ink);
-  border-color: var(--af-ink);
-  box-shadow: 0 0 0 2px var(--af-bg);
+  background: var(--af-accent);
+  border-color: var(--af-accent);
 }
 
-/* 第五列边栏：挂浓缩编号标题 */
+/* 图框侧栏：挂浓缩编号图注 */
 .af-margin {
-  border-left: 1px solid var(--af-border);
+  border-left: 1px solid var(--af-border-strong);
   padding-left: 22px;
 }
 
 .af-mhead {
-  font-family: var(--af-font-display);
-  font-weight: 700;
-  font-size: 14px;
+  font-family: var(--af-mono);
+  font-weight: 600;
+  font-size: 12px;
   letter-spacing: 0.14em;
   margin: 0 0 6px -34px;
-  background: var(--af-module);
-  border: 1px solid var(--af-ink);
+  background: var(--af-accent);
+  color: var(--af-bg);
   display: inline-block;
   padding: 2px 8px;
-  box-shadow: 1px 1px 0 var(--af-ink);
 }
 
 .af-mnote {
   font-size: 12.5px;
-  line-height: 1.55;
+  line-height: 1.6;
   color: var(--af-text-dim);
   margin-bottom: 26px;
 }
 
-/* 指标带 */
+/* 指标带：图纸规格栏 */
 .af-stat-strip {
   display: flex;
   border: 1px solid var(--af-border-strong);
-  background: rgba(255, 255, 255, 0.7);
+  background: var(--af-surface);
 }
 
 .af-stat-strip__cell {
@@ -612,11 +628,12 @@ pre,
 }
 
 .af-stat-strip__cell b {
-  font-family: var(--af-font-display);
+  font-family: var(--af-mono);
   font-size: 26px;
-  font-weight: 700;
+  font-weight: 600;
   display: block;
   line-height: 1;
+  color: var(--af-accent);
 }
 
 .af-stat-strip__cell span {
@@ -624,24 +641,22 @@ pre,
   color: var(--af-text-dim);
 }
 
-/* 半掀页（子图下钻 / 待审批） */
+/* 折叠页（子图下钻 / 待审批）：图纸掀角 */
 .af-ply {
-  background: rgba(255, 255, 255, 0.97);
-  border: 1px solid var(--af-ink);
-  box-shadow: 3px 3px 0 rgba(26, 26, 26, 0.22);
-  transform: rotate(-1.4deg);
+  background: var(--af-panel);
+  border: 1px solid var(--af-accent-border);
+  box-shadow: var(--af-shadow);
   padding: 10px 14px;
 }
 
-/* 朱红勘误 slip */
+/* 勘误标签：珊瑚红注记 */
 .af-errata {
   color: #fff;
   background: var(--af-danger);
-  border: 1px solid var(--af-ink);
-  transform: rotate(-2deg);
-  box-shadow: 1px 1px 0 var(--af-ink);
-  font-family: var(--af-font-display);
-  font-weight: 700;
+  border: 1px solid var(--af-danger);
+  box-shadow: var(--af-shadow);
+  font-family: var(--af-mono);
+  font-weight: 600;
   font-size: 12px;
   padding: 3px 9px;
   display: inline-block;
@@ -652,7 +667,7 @@ pre,
 .af-stats {
   display: flex;
   border: 1px solid var(--af-border-strong);
-  background: rgba(255, 255, 255, 0.7);
+  background: var(--af-surface);
 }
 
 .af-stat {
@@ -666,15 +681,16 @@ pre,
 
 .af-stat b {
   display: block;
-  font-family: var(--af-font-display);
+  font-family: var(--af-mono);
   font-size: 26px;
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1;
+  color: var(--af-accent);
 }
 
 .af-stat b em {
   font-style: normal;
-  color: var(--af-accent);
+  color: var(--af-primary);
   font-size: 13px;
 }
 
@@ -696,20 +712,20 @@ pre,
   position: absolute;
   top: 10px;
   left: 14px;
-  font-family: var(--af-font-display);
-  font-weight: 700;
+  font-family: var(--af-mono);
+  font-weight: 600;
   font-size: 10px;
   letter-spacing: 0.14em;
-  color: var(--af-ink);
+  color: var(--af-bg);
   background: var(--af-module);
-  border: 1px solid var(--af-ink);
+  border: 1px solid var(--af-module);
   padding: 1px 6px;
-  content: 'METRIC';
+  content: 'DWG';
 }
 
 .af-admin-card:hover,
 .af-usage-card:hover {
-  box-shadow: var(--af-shadow);
+  box-shadow: var(--af-shadow-accent);
 }
 
 .af-table tbody tr td:first-child {

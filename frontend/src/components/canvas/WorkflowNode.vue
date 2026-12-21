@@ -253,14 +253,20 @@ function write(fieldKey: string, kind: string, raw: string): void {
   padding: 6px 8px;
   background: var(--af-raised);
   border-bottom: 1px solid var(--af-border);
-  border-left: 3px solid var(--af-node-accent);
+  /* 部件标号已由 .af-node__kind 的琥珀块承担，头部不再叠厚色边 */
+  box-shadow: inset 0 2px 0 var(--af-node-accent);
 }
 
 .af-node__kind {
+  font-family: var(--af-mono);
   font-size: 10px;
-  color: var(--af-text-faint);
+  font-weight: 700;
+  color: var(--af-bg);
+  background: var(--af-primary);
+  padding: 1px 5px;
   text-transform: uppercase;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
+  flex: none;
 }
 
 .af-node__title {
