@@ -41,11 +41,11 @@ beforeEach(() => {
 })
 
 describe('空状态文案与按钮一致', () => {
-  it('工作流列表空状态引用右上角真实按钮文案「＋ 新建工作流」', async () => {
+  it('工作流列表空状态引用右上角真实按钮文案「⊕ 新建图纸」', async () => {
     const wrapper = mount(WorkflowListView)
     await flushPromises()
-    expect(wrapper.text()).toContain('还没有工作流，点击右上角「＋ 新建工作流」开始。')
-    expect(wrapper.findAll('button').some((b) => b.text() === '＋ 新建工作流')).toBe(true)
+    expect(wrapper.text()).toContain('还没有图纸，点击右上角「⊕ 新建图纸」开始。')
+    expect(wrapper.findAll('button').some((b) => b.text() === '⊕ 新建图纸')).toBe(true)
   })
 
   it('工作流列表筛选无结果时给出清空筛选按钮', async () => {

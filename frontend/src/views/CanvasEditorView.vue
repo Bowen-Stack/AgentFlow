@@ -2978,19 +2978,34 @@ onBeforeUnmount(() => {
   border-color: var(--af-danger);
 }
 
+/* 装配管线：青色实线，默认通电流动；这是工程蓝图的核心签名动作 */
 .af-flow .vue-flow__edge-path {
-  stroke: var(--af-neutral);
-  stroke-width: 1.5;
+  stroke: var(--af-accent);
+  stroke-width: 1.6;
+  stroke-dasharray: 6 5;
+  animation: af-pipe-flow 1.2s linear infinite;
+}
+
+@keyframes af-pipe-flow {
+  to { stroke-dashoffset: -22; }
 }
 
 .af-flow .vue-flow__edge:hover .vue-flow__edge-path {
-  stroke: var(--af-accent);
+  stroke: var(--af-run);
+  stroke-width: 2;
 }
 
 .af-flow .vue-flow__edge.selected .vue-flow__edge-path,
 .af-flow .vue-flow__edge.selected:hover .vue-flow__edge-path {
-  stroke: var(--af-accent);
-  stroke-width: 2.5;
+  stroke: var(--af-primary);
+  stroke-width: 2.6;
+  stroke-dasharray: none;
+  animation: none;
+  filter: drop-shadow(0 0 3px var(--af-primary-glow));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .af-flow .vue-flow__edge-path { animation: none; stroke-dasharray: none; }
 }
 
 /* 分支节点缺少分支标签的历史连线：红色虚线，选中条同时给出文字错误 */

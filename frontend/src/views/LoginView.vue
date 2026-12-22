@@ -134,10 +134,10 @@ async function submit(): Promise<void> {
             AgentFlow
           </div>
           <h1 class="af-login__h1">
-            把智能体流程<br>装订成册。
+            把智能体流程<br>绘成一张装配图。
           </h1>
           <p class="af-login__sub">
-            每个模块是一章分隔卡，每次执行是一页可重放的记录。登录即翻开你的工作手册。
+            每个节点是一个标注部件，每次执行是一条可回放的管线。登录即摊开你的图纸。
           </p>
           <div class="af-login__modules">
             <div

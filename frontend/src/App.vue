@@ -15,21 +15,19 @@ interface ModuleTab {
   label: string
   to: string
   hue: string
-  weight: number
+  no: string
   names: string[]
-  /** 浅色模块卡上用墨字标签（白字对比度不足）。 */
-  ink?: boolean
 }
 
 const tabs: ModuleTab[] = [
-  { label: '工作流', to: '/workflows', hue: 'var(--af-mod-workflow)', weight: 2.2, ink: true, names: ['workflows', 'editor', 'versions', 'triggers'] },
-  { label: '执行', to: '/executions', hue: 'var(--af-mod-execution)', weight: 1.5, ink: true, names: ['executions', 'execution-detail'] },
-  { label: '审批', to: '/approvals', hue: 'var(--af-mod-governance)', weight: 1.05, names: ['approvals'] },
-  { label: '连接器', to: '/connectors', hue: 'var(--af-mod-connector)', weight: 1.2, names: ['connectors'] },
-  { label: '知识库', to: '/knowledge', hue: 'var(--af-mod-knowledge)', weight: 1.0, names: ['knowledge'] },
-  { label: '评测', to: '/evals', hue: 'var(--af-mod-eval)', weight: 0.95, names: ['evals'] },
-  { label: '用量', to: '/usage', hue: 'var(--af-mod-usage)', weight: 0.85, names: ['usage'] },
-  { label: '管理', to: '/admin', hue: 'var(--af-mod-admin)', weight: 0.8, names: ['admin'] },
+  { label: '工作流', to: '/workflows', hue: 'var(--af-mod-workflow)', no: '01', names: ['workflows', 'editor', 'versions', 'triggers'] },
+  { label: '执行', to: '/executions', hue: 'var(--af-mod-execution)', no: '02', names: ['executions', 'execution-detail'] },
+  { label: '审批', to: '/approvals', hue: 'var(--af-mod-governance)', no: '03', names: ['approvals'] },
+  { label: '连接器', to: '/connectors', hue: 'var(--af-mod-connector)', no: '04', names: ['connectors'] },
+  { label: '知识库', to: '/knowledge', hue: 'var(--af-mod-knowledge)', no: '05', names: ['knowledge'] },
+  { label: '评测', to: '/evals', hue: 'var(--af-mod-eval)', no: '06', names: ['evals'] },
+  { label: '用量', to: '/usage', hue: 'var(--af-mod-usage)', no: '07', names: ['usage'] },
+  { label: '管理', to: '/admin', hue: 'var(--af-mod-admin)', no: '08', names: ['admin'] },
 ]
 
 const activeTab = computed(() => tabs.find((t) => t.names.includes(String(route.name))) ?? tabs[0])
@@ -92,10 +90,18 @@ async function logout() {
       :style="moduleStyle"
     >
       <div class="af-board-mod">
+        <!-- 图纸内框（细双线） -->
+        <span class="af-sheet-frame" aria-hidden="true" />
         <div class="af-leaf af-leaf--shell">
           <span class="af-punch af-punch--p1" />
           <span class="af-punch af-punch--p2" />
           <router-view :key="auth.currentSpaceId ?? ''" />
+        </div>
+        <!-- 图纸标题栏（右下角） -->
+        <div class="af-title-block" aria-hidden="true">
+          <div><span>图号</span><b>AF-V0.6</b></div>
+          <div><span>分区</span><b>{{ activeTab.no }} / {{ activeTab.label }}</b></div>
+          <div><span>比例</span><b>1:1</b></div>
         </div>
       </div>
       <nav class="af-rail">
@@ -104,11 +110,11 @@ async function logout() {
           :key="t.to"
           :to="t.to"
           class="af-tab"
-          :class="{ 'af-tab--active': activeTab.to === t.to, 'af-tab--ink': t.ink }"
-          :style="{ background: t.hue, flex: t.weight }"
+          :class="{ 'af-tab--active': activeTab.to === t.to }"
+          :style="{ '--af-module': t.hue }"
         >
-          <span class="af-tab__hole" />
           <span class="af-tab__lbl">{{ t.label }}</span>
+          <span class="af-tab__no">{{ t.no }}</span>
         </router-link>
       </nav>
     </div>
@@ -138,17 +144,53 @@ async function logout() {
   flex: 1;
   min-width: 0;
   overflow: auto;
-  padding: 24px 28px 24px 24px;
+  padding: 26px 30px 30px 26px;
+  position: relative;
+}
+
+/* 图纸内框：距边缘 10px 的细线框，四角留定位十字 */
+.af-sheet-frame {
+  position: absolute;
+  inset: 10px;
+  border: 1px solid var(--af-border);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.af-sheet-frame::before,
+.af-sheet-frame::after {
+  content: '';
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border-color: var(--af-accent);
+  border-style: solid;
+}
+
+.af-sheet-frame::before {
+  top: -1px;
+  left: -1px;
+  border-width: 1px 0 0 1px;
+}
+
+.af-sheet-frame::after {
+  bottom: -1px;
+  right: -1px;
+  border-width: 0 1px 1px 0;
 }
 
 .af-leaf--shell {
   min-height: 100%;
-  padding: 30px 40px 26px 64px;
+  padding: 32px 40px 30px 60px;
+  position: relative;
+  z-index: 1;
 }
 
+/* 定位角标 */
 .af-punch {
   position: absolute;
   left: 24px;
+  transform: rotate(45deg);
 }
 
 .af-punch--p1 {
@@ -159,6 +201,39 @@ async function logout() {
   top: 74%;
 }
 
+/* 图纸标题栏 */
+.af-title-block {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 2;
+  display: flex;
+  font-family: var(--af-mono);
+  font-size: 10px;
+  border: 1px solid var(--af-border-strong);
+  background: var(--af-bg);
+}
+
+.af-title-block div {
+  padding: 5px 10px;
+  border-right: 1px solid var(--af-border);
+  display: flex;
+  gap: 8px;
+}
+
+.af-title-block div:last-child {
+  border-right: 0;
+}
+
+.af-title-block span {
+  color: var(--af-text-faint);
+}
+
+.af-title-block b {
+  color: var(--af-accent);
+  font-weight: 600;
+}
+
 .af-rail {
   width: 64px;
 }
@@ -166,17 +241,37 @@ async function logout() {
 .af-tab {
   text-decoration: none;
   min-height: 0;
+  border-radius: 0;
+  padding: 12px 0 10px;
+  flex: 1;
+  justify-content: center;
+  color: var(--af-text-dim);
+  background: var(--af-surface);
+  border-top: 1px solid var(--af-border);
+  border-bottom: 1px solid var(--af-border);
 }
 
 .af-tab:hover {
   text-decoration: none;
-  filter: brightness(1.04);
+  background: var(--af-raised);
+  color: var(--af-text);
 }
 
 .af-tab--active {
-  width: 92px;
-  margin-left: -28px;
+  background: var(--af-raised);
+  color: var(--af-accent);
+  width: 76px;
+  margin-left: -12px;
   z-index: 2;
+}
+
+.af-tab__no {
+  font-family: var(--af-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  margin-top: 8px;
+  color: var(--af-module);
 }
 
 @media (max-width: 1024px) {
@@ -192,10 +287,11 @@ async function logout() {
   }
 
   .af-tab {
-    border-radius: var(--af-radius-tab) var(--af-radius-tab) 0 0;
+    border-left: 0 !important;
     flex-direction: row;
     padding: 8px 10px;
     gap: 8px;
+    border-radius: 0;
   }
 
   .af-tab .af-tab__lbl {
@@ -203,13 +299,17 @@ async function logout() {
     letter-spacing: 1px;
   }
 
-  .af-tab .af-tab__hole {
-    margin-bottom: 0;
+  .af-tab__no {
+    margin-top: 0;
   }
 
   .af-tab--active {
     width: auto;
     margin-left: 0;
+  }
+
+  .af-title-block {
+    display: none;
   }
 }
 </style>

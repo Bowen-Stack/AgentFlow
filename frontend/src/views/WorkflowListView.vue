@@ -78,30 +78,34 @@ onMounted(() => load())
     <div class="af-home__content">
       <div class="af-headrow">
         <div>
+          <div class="af-dwg-no">DWG NO. AF-2206 / REV C · 装配图目录</div>
           <h1 class="af-h1">
-            工作流目录
+            工作流装配图目录
           </h1>
           <p class="af-intro">
-            把 Agent 编排成可审查、可重放的流程。
+            把 Agent 编排成可审查、可重放的装配流程。每一张图纸标注节点依赖与用量耗时。
           </p>
         </div>
         <div
           v-if="canEdit"
-          class="af-create"
+          class="af-head-actions"
         >
-          <input
-            v-model="newName"
-            class="af-input"
-            placeholder="新工作流名称"
-            @keyup.enter="create"
-          >
-          <button
-            class="af-btn af-btn--primary"
-            :disabled="creating || !newName.trim()"
-            @click="create"
-          >
-            ＋ 新建工作流
-          </button>
+          <span class="af-stamp">APPROVED FOR RUN</span>
+          <div class="af-create">
+            <input
+              v-model="newName"
+              class="af-input"
+              placeholder="新图纸名称"
+              @keyup.enter="create"
+            >
+            <button
+              class="af-btn af-btn--primary"
+              :disabled="creating || !newName.trim()"
+              @click="create"
+            >
+              ⊕ 新建图纸
+            </button>
+          </div>
         </div>
         <span
           v-else-if="isViewer"
@@ -172,7 +176,7 @@ onMounted(() => load())
         <thead>
           <tr>
             <th style="width: 36%">
-              名称
+              部件 / 图纸名称
             </th>
             <th>状态</th>
             <th>版本</th>
@@ -194,6 +198,7 @@ onMounted(() => load())
                 class="af-dot"
                 :class="{ 'af-dot--filled': selectedId === wf.id }"
               />
+              <span class="af-part-no">{{ String(items.indexOf(wf) + 1).padStart(2, '0') }}</span>
               <router-link
                 :to="{ name: 'editor', params: { id: wf.id } }"
                 class="af-name"
@@ -251,7 +256,7 @@ onMounted(() => load())
                 </button>
               </template>
               <template v-else-if="canEdit">
-                还没有工作流，点击右上角「＋ 新建工作流」开始。
+                还没有图纸，点击右上角「⊕ 新建图纸」开始。
               </template>
               <template v-else>
                 还没有工作流；只读成员可以查看，新建需要编辑权限。
@@ -262,7 +267,7 @@ onMounted(() => load())
       </table>
 
       <div class="af-leaffoot">
-        <span>leaf 03 / 工作流 · 最近同步 {{ formatInstant(new Date().toISOString()) }}</span>
+        <span>SHEET 01 / 装配图目录 · 最近同步 {{ formatInstant(new Date().toISOString()) }}</span>
         <button
           v-if="nextCursor"
           class="af-btn af-btn--sm"
@@ -276,19 +281,19 @@ onMounted(() => load())
 
     <aside class="af-margin">
       <div class="af-mhead">
-        01 · 目录
+        01 / 目录
       </div>
       <p class="af-mnote">
-        全部工作流按更新时间排序；选中行以实孔标记。查询、新建与发布都从这里进入。
+        全部图纸按更新时间排序；选中行以青色角标标记。查询、新建与发布都从这里进入。
       </p>
       <div class="af-mhead">
-        02 · 视图
+        02 / 视图
       </div>
       <p class="af-mnote">
-        表格视图之外，进入画布可查看节点依赖与子图分页（页层下钻）。
+        表格视图之外，进入装配画布可查看节点依赖与子图分页（图纸下层展开）。
       </p>
       <div class="af-mhead">
-        03 · 图例
+        03 / 图例
       </div>
       <div class="af-legend">
         <div>
@@ -300,7 +305,7 @@ onMounted(() => load())
         <div>
           <span
             class="af-sw"
-            style="background: var(--af-accent)"
+            style="background: var(--af-primary)"
           />草稿 · 编辑中
         </div>
         <div>
@@ -335,18 +340,45 @@ onMounted(() => load())
   gap: 20px;
 }
 
+.af-dwg-no {
+  font-family: var(--af-mono);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--af-text-faint);
+  margin-bottom: 6px;
+}
+
 .af-h1 {
-  font-size: 36px;
+  font-size: 34px;
   line-height: 1.05;
   letter-spacing: 0.02em;
   margin: 0;
 }
 
 .af-intro {
-  font-size: 15px;
+  font-size: 14px;
   color: var(--af-text-dim);
   margin: 8px 0 0;
-  font-style: italic;
+  max-width: 62ch;
+}
+
+.af-head-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.af-stamp {
+  font-family: var(--af-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: var(--af-accent);
+  border: 1.5px solid var(--af-accent);
+  padding: 4px 11px;
+  transform: rotate(-2deg);
+  opacity: 0.9;
 }
 
 .af-create {
@@ -387,14 +419,24 @@ onMounted(() => load())
   display: inline-block;
   width: 9px;
   height: 9px;
-  border-radius: 50%;
-  border: 1.5px solid var(--af-ink);
-  margin-right: 10px;
-  vertical-align: 1px;
+  border: 1.5px solid var(--af-accent);
+  transform: rotate(45deg);
+  margin-right: 12px;
+  vertical-align: 0;
 }
 
 .af-dot--filled {
-  background: var(--af-ink);
+  background: var(--af-accent);
+}
+
+.af-part-no {
+  font-family: var(--af-mono);
+  font-size: 10px;
+  color: var(--af-bg);
+  background: var(--af-primary);
+  padding: 1px 5px;
+  margin-right: 9px;
+  vertical-align: 1px;
 }
 
 .af-name {
