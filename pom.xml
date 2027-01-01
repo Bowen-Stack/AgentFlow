@@ -26,9 +26,9 @@
         <spring-boot.version>3.5.16</spring-boot.version>
         <!-- 以下为 Boot 3.5.16 BOM 尚未包含修复的组件版本覆盖（均保持 Java 17 兼容）。 -->
         <tomcat.version>10.1.63</tomcat.version>
-        <netty.version>4.1.142.Final</netty.version>
-        <jackson.version>2.21.10</jackson.version>
-        <log4j2.version>2.25.6</log4j2.version>
+        <netty.version>4.2.22.Final</netty.version>
+        <jackson.version>2.23.1</jackson.version>
+        <log4j2.version>2.26.1</log4j2.version>
         <grpc.version>1.86.0</grpc.version>
         <bouncycastle.version>1.87</bouncycastle.version>
         <commons-lang3.version>3.22.0</commons-lang3.version>
@@ -45,7 +45,7 @@
         <!-- 10.x 为 Java 11 基线；14.x 要求 Java 21，与本项目 Java 17 不兼容 -->
         <checkstyle.version>10.26.1</checkstyle.version>
         <!-- 2.10.x 是 Spring Boot 3.5.x 线（该版本即构建于 3.5.16）；3.x 对应 Boot 4，不适用 -->
-        <springdoc.version>2.10.1</springdoc.version>
+        <springdoc.version>2.10.3</springdoc.version>
         <!-- 文档导入解析：PDFBox 3.0.x 用 Loader.loadPDF（3.x 起废弃 PDDocument.load） -->
         <pdfbox.version>3.0.8</pdfbox.version>
         <!-- POI 5.5.x 为 Java 8 基线的维护线；6.0.0 起要求 JDK 17+，暂留 5.5.x 降低迁移面 -->
@@ -229,7 +229,7 @@
             <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-enforcer-plugin</artifactId>
-                    <version>3.7.0</version>
+                    <version>3.8.0</version>
                 <executions>
                     <execution>
                         <id>enforce-java-maven</id>
