@@ -43,7 +43,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # ---------- 3. Java 运行时公共层（非 root + readiness 探针） ----------
-FROM eclipse-temurin:17-jre-jammy@sha256:c6a5dd70fb24f4e07ef88cbda8efb613a5a649a1af071a41de8eaabd1ee6b5da AS java-base
+FROM eclipse-temurin:17-jre-jammy@sha256:5a08413e590b6e5a47435cd77447bd965c76317a627dcc9b8239a43db5bde096 AS java-base
 USER root
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl \
